@@ -10,6 +10,7 @@ release cycle.
 crates/assay/Cargo.toml ──bump──►   release.yml             ──►   assay-lua-v<X.Y.Z>
                                     (assay binary)                 ├── assay-linux-x86_64
                                                                    ├── assay-darwin-aarch64
+                                                                   ├── <binary>.sha256 (one per binary)
                                                                    └── lua-checksums.txt
                                                                               ▲
                                                                               │ GET binary

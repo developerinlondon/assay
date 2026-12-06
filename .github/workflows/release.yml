@@ -355,6 +355,7 @@ jobs:
           cd artifacts
           chmod +x assay-engine-* 2>/dev/null || true
           sha256sum assay-engine-* > ../engine-checksums.txt
+          for f in assay-engine-linux-x86_64 assay-engine-darwin-aarch64; do sha256sum "$f" > "$f.sha256"; done
           cd ..
           cat engine-checksums.txt
 
@@ -404,6 +405,8 @@ jobs:
             --notes-file "../notes.md" \
             assay-engine-linux-x86_64 \
             assay-engine-darwin-aarch64 \
+            assay-engine-linux-x86_64.sha256 \
+            assay-engine-darwin-aarch64.sha256 \
             ../engine-checksums.txt
 
       - uses: docker/login-action@v4
@@ -565,6 +568,7 @@ jobs:
           cd artifacts
           chmod +x assay-linux-x86_64 assay-darwin-aarch64 2>/dev/null || true
           sha256sum assay-linux-x86_64 assay-darwin-aarch64 > ../lua-checksums.txt
+          for f in assay-linux-x86_64 assay-darwin-aarch64; do sha256sum "$f" > "$f.sha256"; done
           cd ..
           cat lua-checksums.txt
 
@@ -611,6 +615,8 @@ jobs:
             --notes-file "../notes.md" \
             assay-linux-x86_64 \
             assay-darwin-aarch64 \
+            assay-linux-x86_64.sha256 \
+            assay-darwin-aarch64.sha256 \
             ../lua-checksums.txt
 
       - uses: docker/login-action@v4
