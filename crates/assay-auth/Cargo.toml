@@ -1,6 +1,6 @@
 [package]
 name = "assay-auth"
-version = "0.6.5"
+version = "0.6.6"
 categories = ["authentication", "cryptography", "asynchronous"]
 edition = "2024"
 keywords = ["oidc", "zanzibar", "passkey", "biscuit", "auth"]
@@ -43,7 +43,7 @@ auth-oidc-provider = [
   "dep:sha2",
   "dep:subtle",
 ]
-auth-passkey = ["dep:webauthn-rs", "auth-session"]
+auth-passkey = ["dep:webauthn-rs", "dep:sha2", "auth-session"]
 auth-password = ["dep:argon2", "dep:password-hash"]
 auth-recovery = ["auth-password", "auth-session", "dep:lettre", "dep:sha2"]
 auth-jwt = ["dep:jsonwebtoken", "dep:ed25519-dalek", "dep:rand_core_06"]
@@ -90,12 +90,8 @@ password-hash = { version = "0.5", optional = true }
 rand_core_06 = { package = "rand_core", version = "0.6", optional = true, features = ["getrandom"] }
 sha2 = { version = "0.10", optional = true }
 subtle = { version = "2", optional = true }
-# `danger-allow-state-serialisation` enables serde on the in-flight
-# `PasskeyRegistration` / `PasskeyAuthentication` state types so we can
-# stash them server-side between ceremony start and finish (we round-trip
-# via JSON in the assay session payload). The "danger-" name reflects
-# webauthn-rs's caution that callers MUST keep these blobs server-side
-# only — the session router never returns them to the user agent.
+# Ceremony state is serialised only to park it in auth.passkey_ceremonies
+# between start and finish; clients receive a nonce, never the state.
 webauthn-rs = { version = "0.5", optional = true, features = ["danger-allow-state-serialisation"] }
 
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "any"], optional = true }
@@ -107,6 +103,9 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 
 [dev-dependencies]
 rstest = "0.26"
+# Software authenticator for driving full register/auth ceremonies in tests.
+# Pinned to the webauthn-rs-core release webauthn-rs resolves to.
+webauthn-authenticator-rs = { version = "=0.5.4", features = ["softpasskey"] }
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

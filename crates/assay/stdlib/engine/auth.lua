@@ -6,10 +6,10 @@
 --- @quickref c:login(email, password) -> {user_id, email, csrf_token} | Password login
 --- @quickref c:logout() -> nil | Revoke the current session cookie
 --- @quickref c:whoami() -> User|nil | Resolve the current session
---- @quickref c.passkey:start_register(...) | Start a passkey registration
---- @quickref c.passkey:finish_register(...) | Complete a passkey registration
---- @quickref c.passkey:start_auth(...) | Start a passkey authentication
---- @quickref c.passkey:finish_auth(...) | Complete a passkey authentication
+--- @quickref c.passkey:start_register(user_id?, user_name?, display_name?) -> {challenge, nonce} | Start registering a passkey for the session's own user (session cookie required)
+--- @quickref c.passkey:finish_register(user_id?, reg_response, nonce) -> {credential_id} | Store the passkey on the session's own user (session cookie required)
+--- @quickref c.passkey:start_auth(user_id) -> {challenge, nonce} | Start a passkey authentication
+--- @quickref c.passkey:finish_auth(response, nonce) -> {user_id, email, csrf_token} | Complete a passkey authentication and start a session
 --- @quickref c.oidc:start(provider_slug) -> {redirect_url} | Start federated SSO
 --- @quickref c.oidc:complete(provider_slug, code, state) | Complete federated SSO
 --- @quickref c.biscuit:public_pem() -> string | Engine's biscuit root public key (PEM)
@@ -149,31 +149,35 @@ function M.client(opts)
 
   c.passkey = {}
 
+  -- Registration always enrols the user the session cookie belongs to;
+  -- without a session the engine answers 401. `user_id` may be nil, and
+  -- if given must be that same user (403 otherwise). Names default to the
+  -- user record's email and display name.
+  --
+  -- Each start returns a single-use `nonce` naming ceremony state the
+  -- engine keeps for up to five minutes; pass it to the matching finish.
   function c.passkey:start_register(user_id, user_name, display_name)
     return post(AUTH .. "/passkey/register/start", {
       user_id = user_id,
-      user_name = user_name or user_id,
-      display_name = display_name or user_id,
+      user_name = user_name,
+      display_name = display_name,
     })
   end
 
-  function c.passkey:finish_register(user_id, reg_response, state)
+  function c.passkey:finish_register(user_id, reg_response, nonce)
     return post(AUTH .. "/passkey/register/finish", {
       user_id = user_id,
       response = reg_response,
-      state = state,
+      nonce = nonce,
     })
   end
 
-  function c.passkey:start_auth(user_id, passkeys)
-    return post(AUTH .. "/passkey/auth/start", {
-      user_id = user_id,
-      passkeys = json.array(passkeys or {}),
-    })
+  function c.passkey:start_auth(user_id)
+    return post(AUTH .. "/passkey/auth/start", { user_id = user_id })
   end
 
-  function c.passkey:finish_auth(response, state)
-    return post(AUTH .. "/passkey/auth/finish", { response = response, state = state })
+  function c.passkey:finish_auth(response, nonce)
+    return post(AUTH .. "/passkey/auth/finish", { response = response, nonce = nonce })
   end
 
   -- ===== OIDC client (federated SSO consumer side) =====

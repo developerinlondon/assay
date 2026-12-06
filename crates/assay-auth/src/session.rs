@@ -224,6 +224,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::ctx::AuthCtx;
+use crate::passkey::PasskeyManager;
+use crate::passkey::ceremony::{Ceremony, CeremonyState};
 
 /// Build the session router. Generic over a parent state `S` from
 /// which `AuthCtx` is extractable via `axum::extract::FromRef`.
@@ -318,19 +320,39 @@ async fn logout_delete(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Respon
     response
 }
 
-async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response {
-    let sid = match parse_cookie(&headers, SESSION_COOKIE) {
-        Some(s) => s,
-        None => return unauthorized("no session"),
+/// Resolve the request's `assay_session` cookie to its live user, or the
+/// 401 response to return instead.
+async fn session_user(
+    ctx: &AuthCtx,
+    headers: &HeaderMap,
+) -> std::result::Result<crate::store::User, Response> {
+    let Some(sid) = parse_cookie(headers, SESSION_COOKIE) else {
+        return Err(unauthorized("no session"));
     };
     let mgr = SessionManager::with_default_duration(ctx.sessions.clone());
     let session = match mgr.resolve(&sid).await {
         Ok(Some(s)) => s,
-        _ => return unauthorized("session unknown"),
+        _ => return Err(unauthorized("session unknown")),
     };
-    let user = match ctx.users.get_user_by_id(&session.user_id).await {
-        Ok(Some(u)) => u,
-        _ => return unauthorized("user unknown"),
+    match ctx.users.get_user_by_id(&session.user_id).await {
+        Ok(Some(u)) => Ok(u),
+        _ => Err(unauthorized("user unknown")),
+    }
+}
+
+/// A `user_id` in a passkey registration body is accepted only when it
+/// names the session's own user.
+fn reject_foreign_user_id(claimed: Option<&str>, user: &crate::store::User) -> Option<Response> {
+    match claimed {
+        Some(id) if id != user.id => Some(forbidden("user_id does not match the session")),
+        _ => None,
+    }
+}
+
+async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response {
+    let user = match session_user(&ctx, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
     };
     (
         StatusCode::OK,
@@ -346,60 +368,104 @@ async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response 
 
 #[derive(Deserialize)]
 struct PasskeyRegisterStartBody {
-    user_id: String,
-    user_name: String,
-    display_name: String,
+    user_id: Option<String>,
+    user_name: Option<String>,
+    display_name: Option<String>,
 }
 
 async fn passkey_register_start(
     State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
     Json(body): Json<PasskeyRegisterStartBody>,
 ) -> Response {
+    let user = match session_user(&ctx, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    if let Some(resp) = reject_foreign_user_id(body.user_id.as_deref(), &user) {
+        return resp;
+    }
     let Some(mgr) = ctx.passkeys.as_ref() else {
         return svc_unavailable("passkey manager not configured");
     };
-    let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, body.user_id.as_bytes());
+    let user_name = body
+        .user_name
+        .or_else(|| user.email.clone())
+        .unwrap_or_else(|| user.id.clone());
+    let display_name = body
+        .display_name
+        .or_else(|| user.display_name.clone())
+        .unwrap_or_else(|| user_name.clone());
+    let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, user.id.as_bytes());
     match mgr
-        .start_registration(
-            uuid,
-            &body.user_name,
-            &body.display_name,
-            Some(&body.user_id),
-        )
+        .start_registration(uuid, &user_name, &display_name, Some(&user.id))
         .await
     {
         Ok((challenge, state)) => {
-            let state_blob = serde_json::to_string(&state).unwrap_or_default();
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "challenge": challenge,
-                    "state": state_blob,
-                })),
-            )
-                .into_response()
+            ceremony_started(mgr, &user.id, CeremonyState::Register(state), &challenge).await
         }
         Err(e) => bad_request(&format!("start_registration: {e}")),
     }
 }
 
+/// Park the ceremony state server-side and answer with its nonce plus the
+/// options the browser needs.
+async fn ceremony_started(
+    mgr: &PasskeyManager,
+    user_id: &str,
+    state: CeremonyState,
+    challenge: &impl serde::Serialize,
+) -> Response {
+    let nonce = match mgr.park_ceremony(user_id, state).await {
+        Ok(n) => n,
+        Err(e) => return ceremony_store_error(&e),
+    };
+    (
+        StatusCode::OK,
+        Json(json!({"nonce": nonce, "challenge": challenge})),
+    )
+        .into_response()
+}
+
+fn ceremony_store_error(e: &anyhow::Error) -> Response {
+    tracing::error!(error = %format!("{e:#}"), "passkey ceremony store");
+    server_error("passkey ceremony store unavailable")
+}
+
+fn invalid_ceremony() -> Response {
+    bad_request("invalid or expired passkey ceremony")
+}
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PasskeyRegisterFinishBody {
-    user_id: String,
-    state: String,
+    user_id: Option<String>,
+    nonce: String,
     response: serde_json::Value,
 }
 
 async fn passkey_register_finish(
     State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
     Json(body): Json<PasskeyRegisterFinishBody>,
 ) -> Response {
+    let user = match session_user(&ctx, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    if let Some(resp) = reject_foreign_user_id(body.user_id.as_deref(), &user) {
+        return resp;
+    }
     let Some(mgr) = ctx.passkeys.as_ref() else {
         return svc_unavailable("passkey manager not configured");
     };
-    let state: webauthn_rs::prelude::PasskeyRegistration = match serde_json::from_str(&body.state) {
-        Ok(s) => s,
-        Err(e) => return bad_request(&format!("decode state: {e}")),
+    let state = match mgr.take_ceremony(&body.nonce).await {
+        Ok(Some(Ceremony {
+            user_id,
+            state: CeremonyState::Register(state),
+        })) if user_id == user.id => state,
+        Ok(_) => return invalid_ceremony(),
+        Err(e) => return ceremony_store_error(&e),
     };
     let response: webauthn_rs::prelude::RegisterPublicKeyCredential =
         match serde_json::from_value(body.response) {
@@ -414,7 +480,7 @@ async fn passkey_register_finish(
         Ok(c) => c,
         Err(e) => return server_error(&format!("serialise passkey: {e}")),
     };
-    if let Err(e) = ctx.users.add_passkey(&body.user_id, &cred).await {
+    if let Err(e) = ctx.users.add_passkey(&user.id, &cred).await {
         return server_error(&format!("persist passkey: {e}"));
     }
     (
@@ -463,21 +529,17 @@ async fn passkey_auth_start(
         }
     }
     match mgr.start_authentication_with(&creds) {
-        Ok((challenge, state)) => (
-            StatusCode::OK,
-            Json(json!({
-                "challenge": challenge,
-                "state": serde_json::to_string(&state).unwrap_or_default(),
-            })),
-        )
-            .into_response(),
+        Ok((challenge, state)) => {
+            ceremony_started(mgr, &body.user_id, CeremonyState::Auth(state), &challenge).await
+        }
         Err(e) => bad_request(&format!("start_authentication: {e}")),
     }
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PasskeyAuthFinishBody {
-    state: String,
+    nonce: String,
     response: serde_json::Value,
 }
 
@@ -488,10 +550,13 @@ async fn passkey_auth_finish(
     let Some(mgr) = ctx.passkeys.as_ref() else {
         return svc_unavailable("passkey manager not configured");
     };
-    let state: webauthn_rs::prelude::PasskeyAuthentication = match serde_json::from_str(&body.state)
-    {
-        Ok(s) => s,
-        Err(e) => return bad_request(&format!("decode state: {e}")),
+    let (bound_user, state) = match mgr.take_ceremony(&body.nonce).await {
+        Ok(Some(Ceremony {
+            user_id,
+            state: CeremonyState::Auth(state),
+        })) => (user_id, state),
+        Ok(_) => return invalid_ceremony(),
+        Err(e) => return ceremony_store_error(&e),
     };
     let response: webauthn_rs::prelude::PublicKeyCredential =
         match serde_json::from_value(body.response) {
@@ -499,7 +564,7 @@ async fn passkey_auth_finish(
             Err(e) => return bad_request(&format!("decode response: {e}")),
         };
     // Verify the assertion. The library enforces the sign-counter here:
-    // the in-progress `state` was built from the server-resolved stored
+    // the in-progress state was built from the server-resolved stored
     // `Passkey` carrying its persisted counter, so a regression (clone /
     // replay) surfaces as an error and this fails closed.
     let result = match mgr.finish_authentication(&state, &response) {
@@ -515,6 +580,9 @@ async fn passkey_auth_finish(
         Ok(None) => return unauthorized("unknown credential"),
         Err(e) => return server_error(&format!("get passkey: {e}")),
     };
+    if user_id != bound_user {
+        return unauthorized("unknown credential");
+    }
 
     // Persist the sign-counter bump (+ backup-state) so the NEXT
     // authentication enforces against the new value. `update_credential`
@@ -570,6 +638,9 @@ fn parse_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 
 fn unauthorized(msg: &str) -> Response {
     (StatusCode::UNAUTHORIZED, Json(json!({"error": msg}))).into_response()
+}
+fn forbidden(msg: &str) -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({"error": msg}))).into_response()
 }
 fn bad_request(msg: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"error": msg}))).into_response()
@@ -946,13 +1017,24 @@ mod tests {
         }
     }
 
-    fn test_passkey_manager(users: Arc<dyn UserStore>) -> PasskeyManager {
+    const TEST_ORIGIN: &str = "http://localhost:3000";
+
+    async fn test_passkey_manager(users: Arc<dyn UserStore>) -> PasskeyManager {
+        let pool = crate::passkey::ceremony::migrated_sqlite_pool().await;
+        test_passkey_manager_on(users, pool)
+    }
+
+    fn test_passkey_manager_on(
+        users: Arc<dyn UserStore>,
+        pool: sqlx::SqlitePool,
+    ) -> PasskeyManager {
         let cfg = PasskeyConfig {
             rp_id: "localhost".to_string(),
             rp_name: "Assay Test".to_string(),
-            origin: Url::parse("http://localhost:3000").unwrap(),
+            origin: Url::parse(TEST_ORIGIN).unwrap(),
         };
-        PasskeyManager::new(cfg, users).unwrap()
+        let ceremonies = crate::passkey::ceremony::SqliteCeremonyStore::new(pool).into_dyn();
+        PasskeyManager::new(cfg, users, ceremonies).unwrap()
     }
 
     async fn body_json(resp: Response) -> serde_json::Value {
@@ -999,7 +1081,8 @@ mod tests {
     async fn auth_start_uses_server_store_not_client_input() {
         let users: Arc<dyn UserStore> = Arc::new(MemUserStore::default());
         let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
-        let ctx = AuthCtx::new(users.clone(), sessions).with_passkeys(test_passkey_manager(users));
+        let ctx =
+            AuthCtx::new(users.clone(), sessions).with_passkeys(test_passkey_manager(users).await);
 
         let resp = passkey_auth_start(
             State(ctx),
@@ -1115,6 +1198,555 @@ mod tests {
         assert!(
             mgr.resolve(&listed[0].id).await.unwrap().is_some(),
             "minted session resolves"
+        );
+    }
+
+    // ---- Passkey registration is bound to the session's user ----------
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    /// Users `user_a` and `user_b`, a live session for `user_a`, and a
+    /// passkey-enabled ctx. Returns the concrete store so tests can see
+    /// what was persisted.
+    async fn registration_fixture() -> (Arc<MemUserStore>, AuthCtx, String) {
+        let users = Arc::new(MemUserStore::default());
+        for (id, email) in [("user_a", "a@example.com"), ("user_b", "b@example.com")] {
+            users
+                .create_user(&User {
+                    id: id.to_string(),
+                    email: Some(email.to_string()),
+                    email_verified: true,
+                    display_name: None,
+                    created_at: now_secs(),
+                })
+                .await
+                .unwrap();
+        }
+        let dyn_users: Arc<dyn UserStore> = users.clone();
+        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
+        let session = SessionManager::with_default_duration(sessions.clone())
+            .create("user_a")
+            .await
+            .unwrap();
+        let ctx = AuthCtx::new(dyn_users.clone(), sessions)
+            .with_passkeys(test_passkey_manager(dyn_users).await);
+        (users, ctx, session.id)
+    }
+
+    async fn post_json(
+        ctx: AuthCtx,
+        path: &str,
+        session_id: Option<&str>,
+        body: serde_json::Value,
+    ) -> Response {
+        let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+        if let Some(sid) = session_id {
+            req = req.header(header::COOKIE, format!("{SESSION_COOKIE}={sid}"));
+        }
+        router::<AuthCtx>()
+            .with_state(ctx)
+            .oneshot(req.body(Body::from(body.to_string())).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn stored_passkey_count(users: &MemUserStore) -> usize {
+        users.passkeys.lock().unwrap().values().map(Vec::len).sum()
+    }
+
+    #[tokio::test]
+    async fn register_start_without_a_session_is_unauthorized() {
+        let (_, ctx, _) = registration_fixture().await;
+        let body = json!({"user_id": "user_b", "user_name": "b", "display_name": "b"});
+
+        let resp = post_json(ctx.clone(), "/passkey/register/start", None, body.clone()).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let resp = post_json(ctx, "/passkey/register/start", Some("not-a-session"), body).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn register_finish_without_a_session_is_unauthorized_and_stores_nothing() {
+        let (users, ctx, _) = registration_fixture().await;
+        let body = json!({"user_id": "user_b", "nonce": "pkc_x", "response": {}});
+
+        let resp = post_json(ctx.clone(), "/passkey/register/finish", None, body.clone()).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        let resp = post_json(ctx, "/passkey/register/finish", Some("not-a-session"), body).await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(stored_passkey_count(&users), 0);
+    }
+
+    #[tokio::test]
+    async fn register_start_for_another_user_is_forbidden() {
+        let (_, ctx, sid) = registration_fixture().await;
+        let body = json!({"user_id": "user_b", "user_name": "b", "display_name": "b"});
+
+        let resp = post_json(ctx, "/passkey/register/start", Some(&sid), body).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn register_finish_for_another_user_is_forbidden_and_stores_nothing() {
+        let (users, ctx, sid) = registration_fixture().await;
+        let body = json!({"user_id": "user_b", "nonce": "pkc_x", "response": {}});
+
+        let resp = post_json(ctx, "/passkey/register/finish", Some(&sid), body).await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(stored_passkey_count(&users), 0);
+    }
+
+    /// The ceremony is always for the session's user: the WebAuthn user
+    /// handle is derived from the session user id, and the names default
+    /// from the user record when the body omits them.
+    #[tokio::test]
+    async fn register_start_with_a_session_registers_the_session_user() {
+        let (_, ctx, sid) = registration_fixture().await;
+        let expected_handle = data_encoding::BASE64URL_NOPAD
+            .encode(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, b"user_a").as_bytes());
+
+        for body in [json!({}), json!({"user_id": "user_a"})] {
+            let resp = post_json(ctx.clone(), "/passkey/register/start", Some(&sid), body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body = body_json(resp).await;
+            let user = &body["challenge"]["publicKey"]["user"];
+            assert_eq!(user["id"], expected_handle.as_str(), "{body}");
+            assert_eq!(user["name"], "a@example.com", "{body}");
+            assert!(body["nonce"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+    }
+
+    // ---- Passkey ceremony state is held server-side --------------------
+
+    use crate::passkey::ceremony::{CEREMONY_TTL, CeremonyLimits};
+    use sha2::Digest;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Moves the ceremony probe and reads the ceremony table.
+    struct Probe {
+        secs: Arc<AtomicU64>,
+        pool: sqlx::SqlitePool,
+    }
+
+    impl Probe {
+        fn advance(&self, secs: u64) {
+            self.secs.fetch_add(secs, Ordering::SeqCst);
+        }
+
+        async fn pending(&self) -> i64 {
+            sqlx::query_scalar("SELECT COUNT(*) FROM auth.passkey_ceremonies")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+    }
+
+    const INVALID_CEREMONY: &str = "invalid or expired passkey ceremony";
+
+    /// A stored credential `auth/start` can rebuild into a `Passkey`.
+    const TEST_PASSKEY_JSON: &str = r#"{"cred":{"cred_id":"uZcVDBVS68E_MtAgeQpElJxldF_6cY9sSvbWqx_qRh8wiu42lyRBRmh5yFeD_r9k130dMbFHBHI9RTFgdJQIzQ","cred":{"type_":"ES256","key":{"EC_EC2":{"curve":"SECP256R1","x":[194,126,127,109,252,23,131,21,252,6,223,99,44,254,140,27,230,17,94,5,133,28,104,41,144,69,171,149,161,26,200,243],"y":[143,123,183,156,24,178,21,248,117,159,162,69,171,52,188,252,26,59,6,47,103,92,19,58,117,103,249,0,219,8,95,196]}}},"counter":0,"user_verified":false,"backup_eligible":false,"backup_state":false,"registration_policy":"preferred","extensions":{"cred_protect":"NotRequested","hmac_create_secret":"NotRequested"},"attestation":{"data":"None","metadata":"None"},"attestation_format":"none"}}"#;
+
+    /// `registration_fixture` plus a passkey stored for `user_a`, and a
+    /// ceremony store whose probe the test advances by hand.
+    async fn ceremony_fixture(
+        total: i64,
+        per_user: i64,
+    ) -> (Arc<MemUserStore>, AuthCtx, String, Probe) {
+        let (users, ctx, sid) = registration_fixture().await;
+        users
+            .add_passkey(
+                "user_a",
+                &PasskeyCred {
+                    credential_id: vec![1, 2, 3],
+                    public_key: vec![],
+                    sign_count: 0,
+                    transports: vec![],
+                    created_at: now_secs(),
+                    passkey_json: Some(TEST_PASSKEY_JSON.to_string()),
+                },
+            )
+            .await
+            .unwrap();
+        let secs = Arc::new(AtomicU64::new(0));
+        let tick = secs.clone();
+        let pool = crate::passkey::ceremony::migrated_sqlite_pool().await;
+        let dyn_users: Arc<dyn UserStore> = users.clone();
+        let mgr = test_passkey_manager_on(dyn_users, pool.clone()).with_ceremony_clock(
+            CeremonyLimits { total, per_user },
+            Arc::new(move || 1_000_000.0 + tick.load(Ordering::SeqCst) as f64),
+        );
+        let mut ctx = ctx;
+        ctx.passkeys = Some(mgr);
+        (users, ctx, sid, Probe { secs, pool })
+    }
+
+    fn start_body(path: &str) -> serde_json::Value {
+        if path == AUTH_START {
+            json!({"user_id": "user_a"})
+        } else {
+            json!({})
+        }
+    }
+
+    async fn start(ctx: &AuthCtx, path: &str, sid: Option<&str>) -> (StatusCode, String) {
+        let resp = post_json(ctx.clone(), path, sid, start_body(path)).await;
+        let status = resp.status();
+        let nonce = body_json(resp).await["nonce"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        (status, nonce)
+    }
+
+    /// Posts a finish with a well-formed nonce and a response the library
+    /// cannot decode; returns the status and the error text.
+    async fn finish(
+        ctx: &AuthCtx,
+        path: &str,
+        sid: Option<&str>,
+        nonce: &str,
+    ) -> (StatusCode, String) {
+        let resp = post_json(
+            ctx.clone(),
+            path,
+            sid,
+            json!({"nonce": nonce, "response": {}}),
+        )
+        .await;
+        let status = resp.status();
+        let error = body_json(resp).await["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        (status, error)
+    }
+
+    const REG_START: &str = "/passkey/register/start";
+    const REG_FINISH: &str = "/passkey/register/finish";
+    const AUTH_START: &str = "/passkey/auth/start";
+    const AUTH_FINISH: &str = "/passkey/auth/finish";
+
+    #[tokio::test]
+    async fn start_returns_a_nonce_and_never_the_ceremony_state() {
+        let (_, ctx, sid, probe) = ceremony_fixture(10, 10).await;
+        for path in [REG_START, AUTH_START] {
+            let resp = post_json(ctx.clone(), path, Some(&sid), start_body(path)).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{path}");
+            let body = body_json(resp).await;
+            let nonce = body["nonce"].as_str().unwrap();
+            assert!(nonce.len() >= 4 + 22, "nonce carries >= 128 bits: {nonce}");
+            assert!(body.get("state").is_none(), "{body}");
+            let hash = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(nonce.as_bytes()));
+            let stored: Vec<String> =
+                sqlx::query_scalar("SELECT nonce_hash FROM auth.passkey_ceremonies")
+                    .fetch_all(&probe.pool)
+                    .await
+                    .unwrap();
+            assert!(stored.contains(&hash), "stored under the nonce's hash");
+            assert!(!stored.iter().any(|h| h == nonce), "raw nonce never stored");
+            assert!(
+                body["challenge"]["publicKey"]["challenge"].is_string(),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn finish_with_an_unknown_nonce_is_refused() {
+        let (_, ctx, sid, _) = ceremony_fixture(10, 10).await;
+        let (status, error) = finish(&ctx, REG_FINISH, Some(&sid), "pkc_unknown").await;
+        assert_eq!(
+            (status, error.as_str()),
+            (StatusCode::BAD_REQUEST, INVALID_CEREMONY)
+        );
+        let (status, error) = finish(&ctx, AUTH_FINISH, None, "pkc_unknown").await;
+        assert_eq!(
+            (status, error.as_str()),
+            (StatusCode::BAD_REQUEST, INVALID_CEREMONY)
+        );
+    }
+
+    /// The first finish gets past the nonce (and fails on the response);
+    /// the second finds the nonce already spent.
+    #[tokio::test]
+    async fn a_nonce_cannot_be_used_twice() {
+        let (_, ctx, sid, _) = ceremony_fixture(10, 10).await;
+        for (start_path, finish_path) in [(REG_START, REG_FINISH), (AUTH_START, AUTH_FINISH)] {
+            let (_, nonce) = start(&ctx, start_path, Some(&sid)).await;
+            let (_, first) = finish(&ctx, finish_path, Some(&sid), &nonce).await;
+            assert!(
+                first.starts_with("decode response"),
+                "{finish_path}: {first}"
+            );
+            let (status, second) = finish(&ctx, finish_path, Some(&sid), &nonce).await;
+            assert_eq!(
+                (status, second.as_str()),
+                (StatusCode::BAD_REQUEST, INVALID_CEREMONY)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_expired_nonce_is_refused() {
+        let (_, ctx, sid, probe) = ceremony_fixture(10, 10).await;
+        for (start_path, finish_path) in [(REG_START, REG_FINISH), (AUTH_START, AUTH_FINISH)] {
+            let (_, nonce) = start(&ctx, start_path, Some(&sid)).await;
+            probe.advance(CEREMONY_TTL.as_secs());
+            let (status, error) = finish(&ctx, finish_path, Some(&sid), &nonce).await;
+            assert_eq!(
+                (status, error.as_str()),
+                (StatusCode::BAD_REQUEST, INVALID_CEREMONY)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_nonce_only_finishes_its_own_kind_of_ceremony() {
+        let (_, ctx, sid, _) = ceremony_fixture(10, 10).await;
+        let (_, reg_nonce) = start(&ctx, REG_START, Some(&sid)).await;
+        let (_, error) = finish(&ctx, AUTH_FINISH, Some(&sid), &reg_nonce).await;
+        assert_eq!(error, INVALID_CEREMONY);
+
+        let (_, auth_nonce) = start(&ctx, AUTH_START, None).await;
+        let (_, error) = finish(&ctx, REG_FINISH, Some(&sid), &auth_nonce).await;
+        assert_eq!(error, INVALID_CEREMONY);
+    }
+
+    #[tokio::test]
+    async fn a_registration_started_by_one_user_cannot_be_finished_by_another() {
+        let (_, ctx, sid_a, _) = ceremony_fixture(10, 10).await;
+        let sid_b = SessionManager::with_default_duration(ctx.sessions.clone())
+            .create("user_b")
+            .await
+            .unwrap()
+            .id;
+        let (_, nonce) = start(&ctx, REG_START, Some(&sid_a)).await;
+        let (status, error) = finish(&ctx, REG_FINISH, Some(&sid_b), &nonce).await;
+        assert_eq!(
+            (status, error.as_str()),
+            (StatusCode::BAD_REQUEST, INVALID_CEREMONY)
+        );
+        // The attempt spent the nonce, so user A cannot use it either.
+        let (_, error) = finish(&ctx, REG_FINISH, Some(&sid_a), &nonce).await;
+        assert_eq!(error, INVALID_CEREMONY);
+    }
+
+    #[tokio::test]
+    async fn finish_refuses_a_client_supplied_state_field() {
+        for raw in [
+            json!({"state": "{}", "response": {}}),
+            json!({"nonce": "pkc_x", "state": "{}", "response": {}}),
+        ] {
+            assert!(
+                serde_json::from_value::<PasskeyAuthFinishBody>(raw.clone()).is_err(),
+                "{raw}"
+            );
+            assert!(
+                serde_json::from_value::<PasskeyRegisterFinishBody>(raw.clone()).is_err(),
+                "{raw}"
+            );
+        }
+        let (_, ctx, _, _) = ceremony_fixture(10, 10).await;
+        let (_, nonce) = start(&ctx, AUTH_START, None).await;
+        let resp = post_json(
+            ctx.clone(),
+            AUTH_FINISH,
+            None,
+            json!({"nonce": nonce, "state": "{}", "response": {}}),
+        )
+        .await;
+        assert!(resp.status().is_client_error(), "{}", resp.status());
+        assert!(
+            !set_cookie_values(&resp)
+                .iter()
+                .any(|c| c.starts_with(SESSION_COOKIE))
+        );
+    }
+
+    async fn assert_spent(ctx: &AuthCtx, path: &str, sid: Option<&str>, nonce: &str) {
+        let (_, error) = finish(ctx, path, sid, nonce).await;
+        assert_eq!(error, INVALID_CEREMONY, "{nonce}");
+    }
+
+    async fn assert_live(ctx: &AuthCtx, path: &str, sid: Option<&str>, nonce: &str) {
+        let (_, error) = finish(ctx, path, sid, nonce).await;
+        assert!(error.starts_with("decode response"), "{nonce}: {error}");
+    }
+
+    /// Past the per-user limit a user's oldest ceremony of the same kind is
+    /// evicted. Unauthenticated auth starts never evict the user's own
+    /// session-bound registration, nor another user's ceremony.
+    #[tokio::test]
+    async fn pending_ceremonies_per_user_are_bounded() {
+        let (_, ctx, sid_a, probe) = ceremony_fixture(10, 2).await;
+        let sid_b = SessionManager::with_default_duration(ctx.sessions.clone())
+            .create("user_b")
+            .await
+            .unwrap()
+            .id;
+        let (_, other) = start(&ctx, REG_START, Some(&sid_b)).await;
+        let (_, own_registration) = start(&ctx, REG_START, Some(&sid_a)).await;
+        let mut nonces = Vec::new();
+        for _ in 0..3 {
+            probe.advance(1);
+            nonces.push(start(&ctx, AUTH_START, None).await.1);
+        }
+        assert_eq!(probe.pending().await, 4);
+        assert_spent(&ctx, AUTH_FINISH, None, &nonces[0]).await;
+        assert_live(&ctx, AUTH_FINISH, None, &nonces[2]).await;
+        assert_live(&ctx, REG_FINISH, Some(&sid_b), &other).await;
+        assert_live(&ctx, REG_FINISH, Some(&sid_a), &own_registration).await;
+    }
+
+    /// At the global limit the oldest ceremony is evicted instead of the
+    /// new one being refused, so a full map never locks everyone out.
+    #[tokio::test]
+    async fn pending_ceremonies_are_bounded_by_evicting_the_oldest() {
+        let (_, ctx, _, probe) = ceremony_fixture(2, 10).await;
+        let mut nonces = Vec::new();
+        for _ in 0..3 {
+            probe.advance(1);
+            let (status, nonce) = start(&ctx, AUTH_START, None).await;
+            assert_eq!(status, StatusCode::OK);
+            nonces.push(nonce);
+        }
+        assert_eq!(probe.pending().await, 2);
+        assert_spent(&ctx, AUTH_FINISH, None, &nonces[0]).await;
+        assert_live(&ctx, AUTH_FINISH, None, &nonces[2]).await;
+    }
+
+    #[tokio::test]
+    async fn expired_ceremonies_are_purged_when_another_starts() {
+        let (_, ctx, sid, probe) = ceremony_fixture(10, 10).await;
+        start(&ctx, AUTH_START, None).await;
+        start(&ctx, REG_START, Some(&sid)).await;
+        assert_eq!(probe.pending().await, 2);
+        probe.advance(CEREMONY_TTL.as_secs());
+        start(&ctx, AUTH_START, None).await;
+        assert_eq!(probe.pending().await, 1);
+    }
+
+    // ---- Full ceremonies against a software authenticator --------------
+
+    use webauthn_authenticator_rs::WebauthnAuthenticator;
+    use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+    use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse};
+
+    type SoftAuthenticator = WebauthnAuthenticator<SoftPasskey>;
+
+    fn soft_authenticator() -> SoftAuthenticator {
+        WebauthnAuthenticator::new(SoftPasskey::new(true))
+    }
+
+    /// Registers a soft passkey for the session's user through the HTTP API.
+    async fn soft_register(ctx: &AuthCtx, sid: &str, authenticator: &mut SoftAuthenticator) {
+        let start = body_json(post_json(ctx.clone(), REG_START, Some(sid), json!({})).await).await;
+        let options: CreationChallengeResponse =
+            serde_json::from_value(start["challenge"].clone()).unwrap();
+        let credential = authenticator
+            .do_registration(Url::parse(TEST_ORIGIN).unwrap(), options)
+            .unwrap();
+        let resp = post_json(
+            ctx.clone(),
+            REG_FINISH,
+            Some(sid),
+            json!({"nonce": start["nonce"], "response": credential}),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// Starts authentication for `user_a` and has the soft passkey answer.
+    async fn soft_assert(
+        ctx: &AuthCtx,
+        authenticator: &mut SoftAuthenticator,
+    ) -> (serde_json::Value, serde_json::Value) {
+        let start =
+            body_json(post_json(ctx.clone(), AUTH_START, None, start_body(AUTH_START)).await).await;
+        let options: RequestChallengeResponse =
+            serde_json::from_value(start["challenge"].clone()).unwrap();
+        let assertion = authenticator
+            .do_authentication(Url::parse(TEST_ORIGIN).unwrap(), options)
+            .unwrap();
+        (
+            start["nonce"].clone(),
+            serde_json::to_value(assertion).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_soft_passkey_registers_and_then_logs_in() {
+        let (users, ctx, sid) = registration_fixture().await;
+        let mut authenticator = soft_authenticator();
+        soft_register(&ctx, &sid, &mut authenticator).await;
+        assert_eq!(users.list_passkeys("user_a").await.unwrap().len(), 1);
+
+        let (nonce, assertion) = soft_assert(&ctx, &mut authenticator).await;
+        let resp = post_json(
+            ctx.clone(),
+            AUTH_FINISH,
+            None,
+            json!({"nonce": nonce, "response": assertion}),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            set_cookie_values(&resp)
+                .iter()
+                .any(|c| c.starts_with(SESSION_COOKIE))
+        );
+        assert_eq!(body_json(resp).await["user_id"], "user_a");
+
+        // The same assertion cannot be replayed under its spent nonce.
+        let resp = post_json(
+            ctx,
+            AUTH_FINISH,
+            None,
+            json!({"nonce": nonce, "response": assertion}),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// A credential that changed owner between start and finish does not
+    /// log anyone in: the session goes only to the user bound at start.
+    #[tokio::test]
+    async fn auth_finish_refuses_a_credential_no_longer_owned_by_the_bound_user() {
+        let (users, ctx, sid) = registration_fixture().await;
+        let mut authenticator = soft_authenticator();
+        soft_register(&ctx, &sid, &mut authenticator).await;
+        let (nonce, assertion) = soft_assert(&ctx, &mut authenticator).await;
+
+        let moved = users.passkeys.lock().unwrap().remove("user_a").unwrap();
+        users
+            .passkeys
+            .lock()
+            .unwrap()
+            .insert("user_b".to_string(), moved);
+
+        let resp = post_json(
+            ctx.clone(),
+            AUTH_FINISH,
+            None,
+            json!({"nonce": nonce, "response": assertion}),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            !set_cookie_values(&resp)
+                .iter()
+                .any(|c| c.starts_with(SESSION_COOKIE))
+        );
+        assert!(
+            ctx.sessions
+                .list_for_user("user_b")
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 }

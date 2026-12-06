@@ -361,7 +361,11 @@ async fn build_auth_ctx_pg(
     }
 
     #[cfg(feature = "auth-passkey")]
-    if let Some(passkey_mgr) = build_passkey_manager(cfg, users.clone()) {
+    if let Some(passkey_mgr) = build_passkey_manager(
+        cfg,
+        users.clone(),
+        assay_auth::passkey::ceremony::PostgresCeremonyStore::new(pool.clone()).into_dyn(),
+    ) {
         ctx = ctx.with_passkeys(passkey_mgr);
     }
 
@@ -475,7 +479,11 @@ async fn build_auth_ctx_sqlite(
     }
 
     #[cfg(feature = "auth-passkey")]
-    if let Some(passkey_mgr) = build_passkey_manager(cfg, users.clone()) {
+    if let Some(passkey_mgr) = build_passkey_manager(
+        cfg,
+        users.clone(),
+        assay_auth::passkey::ceremony::SqliteCeremonyStore::new(pool.clone()).into_dyn(),
+    ) {
         ctx = ctx.with_passkeys(passkey_mgr);
     }
 
@@ -659,6 +667,7 @@ fn oidc_public_url(cfg: &EngineConfig) -> anyhow::Result<url::Url> {
 fn build_passkey_manager(
     cfg: &EngineConfig,
     users: Arc<dyn assay_auth::store::UserStore>,
+    ceremonies: Arc<dyn assay_auth::passkey::ceremony::PasskeyCeremonyStore>,
 ) -> Option<assay_auth::passkey::PasskeyManager> {
     let url = match parse_auth_public_url(cfg) {
         Ok(u) => u,
@@ -684,7 +693,7 @@ fn build_passkey_manager(
             .unwrap_or_else(|| "Assay".to_string()),
         origin: url,
     };
-    match assay_auth::passkey::PasskeyManager::new(pk_cfg, users) {
+    match assay_auth::passkey::PasskeyManager::new(pk_cfg, users, ceremonies) {
         Ok(m) => Some(m),
         Err(e) => {
             tracing::warn!(?e, "passkeys disabled — manager construction failed");

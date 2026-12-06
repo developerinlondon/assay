@@ -69,7 +69,9 @@ pub const MODULE_NAME: &str = "auth";
 ///               SQLite uses `ADD COLUMN` with duplicate-column
 ///               tolerance (same pattern as V5). Already present in the
 ///               V1 `CREATE TABLE` for fresh deployments.
-pub const MIGRATION_VERSION: i32 = 7;
+/// V8: adds `auth.passkey_ceremonies`, the server-side state of passkey
+///               ceremonies between start and finish, keyed by nonce hash.
+pub const MIGRATION_VERSION: i32 = 8;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -686,9 +688,48 @@ pub const SQLITE_DDL_V7: &[(&str, &str)] = &[(
     "ALTER TABLE auth.passkeys ADD COLUMN passkey_json TEXT",
 )];
 
+pub const PG_DDL_V8: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.passkey_ceremonies (
+    nonce_hash  TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL CHECK (kind IN ('register', 'auth')),
+    user_id     TEXT NOT NULL,
+    state_json  TEXT NOT NULL,
+    created_at  DOUBLE PRECISION NOT NULL,
+    expires_at  DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_passkey_ceremonies_expires
+    ON auth.passkey_ceremonies (expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_passkey_ceremonies_user
+    ON auth.passkey_ceremonies (user_id, expires_at);
+"#;
+
+pub const SQLITE_DDL_V8: &[(&str, &str)] = &[
+    (
+        "passkey_ceremonies",
+        "CREATE TABLE IF NOT EXISTS auth.passkey_ceremonies (
+            nonce_hash  TEXT PRIMARY KEY,
+            kind        TEXT NOT NULL CHECK (kind IN ('register', 'auth')),
+            user_id     TEXT NOT NULL,
+            state_json  TEXT NOT NULL,
+            created_at  REAL NOT NULL,
+            expires_at  REAL NOT NULL
+        )",
+    ),
+    (
+        "idx_passkey_ceremonies_expires",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_passkey_ceremonies_expires \
+         ON passkey_ceremonies (expires_at)",
+    ),
+    (
+        "idx_passkey_ceremonies_user",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_passkey_ceremonies_user \
+         ON passkey_ceremonies (user_id, expires_at)",
+    ),
+];
+
 /// Postgres migration runner.
 ///
-/// Applies every DDL pack V1–V7 in order. Splits each pack into
+/// Applies every DDL pack V1–V8 in order. Splits each pack into
 /// individual statements (sqlx requires one statement per `query`),
 /// executes each, then records `(MODULE_NAME, MIGRATION_VERSION)` into
 /// `engine.migrations`. Idempotent: every CREATE uses `IF NOT EXISTS`
@@ -706,7 +747,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .context("acquire schema migration advisory lock")?;
     for ddl in [
-        PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7,
+        PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -731,7 +772,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 /// SQLite migration runner.
 ///
 /// Caller must have ATTACHed the auth database as `auth` before
-/// calling. Applies every DDL pack V1–V7 in order. Each DDL chunk is
+/// calling. Applies every DDL pack V1–V8 in order. Each DDL chunk is
 /// executed as its own statement; the per-table failure context names
 /// the table that broke so engine boot logs are actionable. Idempotent:
 /// CREATEs use `IF NOT EXISTS`; `ALTER TABLE … ADD COLUMN` statements
@@ -760,7 +801,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
-    for (label, stmt) in SQLITE_DDL_V6 {
+    for (label, stmt) in SQLITE_DDL_V6.iter().chain(SQLITE_DDL_V8) {
         sqlx::query(stmt)
             .execute(pool)
             .await

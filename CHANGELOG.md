@@ -2,6 +2,49 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.20.25 — 2026-12-05
+
+### Changed
+
+- **`assay.engine.auth` passkey registration enrols the session's own user.**
+  `c.passkey:start_register` and `c.passkey:finish_register` keep their positional arguments, but
+  `user_id` may now be nil and the client must hold a session (`session_cookie`). The engine answers
+  401 without one and 403 when `user_id` names another user. `user_name` and `display_name` no
+  longer default to `user_id`; the engine fills them from the user record.
+- **`assay.engine.auth` passkey ceremonies carry a nonce instead of state.** `start_register` and
+  `start_auth` return `{challenge, nonce}`; pass `nonce` as the last argument of `finish_register`
+  and `finish_auth`. `start_auth` takes only `user_id`; its old `passkeys` argument was ignored by
+  the engine and is gone.
+
+## assay-engine 0.5.24 — 2026-12-05
+
+### Fixed
+
+- Ships assay-auth 0.6.6: passkey registration is bound to an authenticated session, and passkey
+  ceremony state stays on the server.
+
+## assay-auth 0.6.6 — 2026-12-05
+
+### Fixed
+
+- **Passkey registration was not bound to an authenticated session.** `POST /passkey/register/start`
+  and `/passkey/register/finish` now require a live `assay_session`, resolved by the same lookup
+  `/whoami` uses, and answer 401 without one. The credential is always registered to and stored on
+  the session's user. `user_id` in the body is optional and kept for compatibility; one naming a
+  different user is refused with 403. `user_name` and `display_name` are optional and default to the
+  user's email and display name.
+- **Passkey ceremony state was held by the client.** `/passkey/register/start` and
+  `/passkey/auth/start` now keep the ceremony state on the server and return a single-use `nonce` in
+  place of `state`. Both finish endpoints take `nonce` and refuse a body that carries `state`. A
+  nonce lasts at most five minutes, is spent by its first finish attempt whether or not verification
+  succeeds, finishes only the kind of ceremony that issued it, and for registration only under the
+  session of the user who started it; any of these failing is the same 400. Pending ceremonies are
+  stored in the auth database (new table `auth.passkey_ceremonies`, auth schema version 8) under a
+  SHA-256 of the nonce, so any engine instance sharing the database can finish a ceremony. Expired
+  rows are purged whenever a ceremony starts, and rows are capped in total and per user, with the
+  oldest evicted at a cap. `PasskeyManager::new` now takes the ceremony store as a third argument
+  (`passkey::ceremony::PostgresCeremonyStore` or `SqliteCeremonyStore`).
+
 ## assay-lua 0.20.24 — 2026-11-11
 
 ### Fixed

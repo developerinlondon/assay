@@ -5,12 +5,13 @@
 //! touching the library's verbose builder surface.
 //!
 //! In-progress state ([`PasskeyRegistration`], [`PasskeyAuthentication`])
-//! is short-lived (~5 min). For phase 5 the manager just returns it; the
-//! caller (phase 8 HTTP handlers) parks it however they want — typically
-//! the session payload. A dedicated table is overkill for state that
-//! lives less than a request round-trip.
+//! never leaves the server: the HTTP handlers park it in the manager's
+//! [`ceremony`] store and give the client a single-use nonce instead.
+
+pub mod ceremony;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use url::Url;
 use uuid::Uuid;
@@ -22,6 +23,7 @@ use webauthn_rs::prelude::{
 
 use crate::error::{Error, Result};
 use crate::store::UserStore;
+use ceremony::{CEREMONY_TTL, CeremonyLimits, Clock, PasskeyCeremonyStore};
 
 /// Operator-supplied relying-party config. `rp_id` is the host (no
 /// scheme, no port — e.g. `"app.example.com"`); `rp_name` is the
@@ -46,14 +48,23 @@ pub struct PasskeyManager {
     webauthn: Arc<Webauthn>,
     users: Arc<dyn UserStore>,
     config: PasskeyConfig,
+    ceremonies: Arc<dyn PasskeyCeremonyStore>,
+    ceremony_ttl: Duration,
+    ceremony_limits: CeremonyLimits,
+    clock: Clock,
 }
 
 impl PasskeyManager {
     /// Build the manager from operator config + the auth user store.
     /// Errors if the rp_id / origin fail [`webauthn_rs`]'s validation
     /// (e.g. mismatched host, missing TLD on a bare `localhost`-ish
-    /// origin in production).
-    pub fn new(config: PasskeyConfig, users: Arc<dyn UserStore>) -> Result<Self> {
+    /// origin in production). `ceremonies` holds in-flight ceremony state
+    /// between start and finish.
+    pub fn new(
+        config: PasskeyConfig,
+        users: Arc<dyn UserStore>,
+        ceremonies: Arc<dyn PasskeyCeremonyStore>,
+    ) -> Result<Self> {
         let webauthn = WebauthnBuilder::new(&config.rp_id, &config.origin)
             .map_err(|e| Error::Passkey(format!("WebauthnBuilder::new: {e}")))?
             .rp_name(&config.rp_name)
@@ -63,7 +74,18 @@ impl PasskeyManager {
             webauthn: Arc::new(webauthn),
             users,
             config,
+            ceremonies,
+            ceremony_ttl: CEREMONY_TTL,
+            ceremony_limits: CeremonyLimits::default(),
+            clock: Arc::new(ceremony::wall_clock),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_ceremony_clock(mut self, limits: CeremonyLimits, clock: Clock) -> Self {
+        self.ceremony_limits = limits;
+        self.clock = clock;
+        self
     }
 
     /// Borrow the operator config — handy for `/well-known/...` style
@@ -80,8 +102,7 @@ impl PasskeyManager {
     }
 
     /// Step 1 of registration. Returns the challenge to ship to the
-    /// browser plus the in-progress state to round-trip via the session.
-    /// The state is short-lived; do NOT persist it long-term.
+    /// browser plus the in-progress state, which must stay server-side.
     ///
     /// `user_unique_id` is the [`Uuid`] [`webauthn_rs`] uses internally
     /// — typically a deterministic UUIDv5 derived from the user's
@@ -152,8 +173,8 @@ impl PasskeyManager {
     /// Step 1 of authentication. Loads the user's stored passkeys via
     /// [`UserStore::list_passkeys`] (caller passes the user_id) and
     /// asks [`webauthn_rs`] for a fresh challenge. Returns the challenge
-    /// to ship to the browser plus the in-progress state to round-trip
-    /// via the session.
+    /// to ship to the browser plus the in-progress state, which must stay
+    /// server-side.
     ///
     /// Errors with [`Error::Passkey`] when the user has no registered
     /// passkeys — callers should fall back to a different auth method
@@ -448,6 +469,27 @@ mod tests {
         }
     }
 
+    /// These tests never reach the ceremony store.
+    struct NoCeremonies;
+
+    #[async_trait::async_trait]
+    impl ceremony::PasskeyCeremonyStore for NoCeremonies {
+        async fn insert(
+            &self,
+            _row: &ceremony::CeremonyRow,
+            _limits: ceremony::CeremonyLimits,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("no ceremony store in this test")
+        }
+        async fn take(
+            &self,
+            _nonce_hash: &str,
+            _now: f64,
+        ) -> anyhow::Result<Option<ceremony::CeremonyRow>> {
+            anyhow::bail!("no ceremony store in this test")
+        }
+    }
+
     fn manager() -> PasskeyManager {
         let cfg = PasskeyConfig {
             rp_id: "localhost".to_string(),
@@ -455,7 +497,7 @@ mod tests {
             origin: Url::parse("http://localhost:3000").unwrap(),
         };
         let users: Arc<dyn UserStore> = Arc::new(MemUserStore(Mutex::new(HashMap::new())));
-        PasskeyManager::new(cfg, users).unwrap()
+        PasskeyManager::new(cfg, users, Arc::new(NoCeremonies)).unwrap()
     }
 
     #[test]

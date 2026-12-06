@@ -38,49 +38,59 @@ rp_name = "Acme Identity"      # defaults to "Assay"</code></pre>
         <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
       </thead>
       <tbody>
-        <tr><td>POST</td><td><code>/auth/passkey/register/start</code></td><td>Begin registration ceremony — returns <code>publicKey</code> options + opaque <code>state</code></td></tr>
-        <tr><td>POST</td><td><code>/auth/passkey/register/finish</code></td><td>Verify the browser's <code>navigator.credentials.create()</code> response, persist the credential</td></tr>
-        <tr><td>POST</td><td><code>/auth/passkey/auth/start</code></td><td>Begin authentication ceremony — returns challenge + allowed credentials</td></tr>
+        <tr><td>POST</td><td><code>/auth/passkey/register/start</code></td><td>Begin registration for the signed-in user (session cookie required) — returns <code>publicKey</code> options + a single-use <code>nonce</code></td></tr>
+        <tr><td>POST</td><td><code>/auth/passkey/register/finish</code></td><td>Verify the browser's <code>navigator.credentials.create()</code> response, persist the credential on the signed-in user (session cookie required)</td></tr>
+        <tr><td>POST</td><td><code>/auth/passkey/auth/start</code></td><td>Begin authentication ceremony — returns challenge + allowed credentials + a single-use <code>nonce</code></td></tr>
         <tr><td>POST</td><td><code>/auth/passkey/auth/finish</code></td><td>Verify the browser's <code>navigator.credentials.get()</code> response, mint a session</td></tr>
       </tbody>
     </table>
 
     <h2>Lua API — <code>assay.auth.passkey</code></h2>
-    <p>The <code>assay.auth</code> stdlib module exposes the same ceremonies. The
-      <code>state</code> blob round-trips opaquely between start and finish — keep it in the
-      session/local storage on the browser side and pass it back unchanged.</p>
+    <p>The <code>assay.auth</code> stdlib module exposes the same ceremonies. Ceremony state
+      stays on the engine: each start returns a <code>nonce</code> that the matching finish
+      sends back. A nonce is valid for one finish attempt within five minutes, only for the
+      kind of ceremony that issued it, and, for registration, only with the session that
+      started it.</p>
+    <p>Pending ceremonies are stored in the auth database, so a finish can reach any engine
+      instance that shares it. <code>/auth/passkey/auth/start</code> needs no session, so
+      rate-limit it per client at the edge.</p>
 
     <pre><code>local auth = require("assay.auth")
 local c    = auth.client({ engine_url = "http://localhost:3000" })
 
--- 1. Registration
-local opts, state = c.passkey:start_register(user_id, user_name, display_name)
--- ship `opts` to the browser → navigator.credentials.create(opts)
+-- 1. Registration: enrols the user the session cookie belongs to.
+--    Without a session the engine answers 401; a user_id naming anyone
+--    else answers 403. Names default to the user's email / display name.
+local reg = auth.client({ engine_url = "http://localhost:3000", session_cookie = sid })
+local start = reg.passkey:start_register()
+-- ship `start.challenge` to the browser → navigator.credentials.create(...)
 -- collect `reg_response` from the browser
-local cred = c.passkey:finish_register(reg_response, state)
--- credential is now stored in auth.passkeys for `user_id`
+local cred = reg.passkey:finish_register(nil, reg_response, start.nonce)
+-- credential is now stored in auth.passkeys for the session's user
 
 -- 2. Authentication
-local challenge, state2 = c.passkey:start_auth(user_id)
--- ship `challenge` to the browser → navigator.credentials.get(challenge)
+local auth_start = c.passkey:start_auth(user_id)
+-- ship `auth_start.challenge` to the browser → navigator.credentials.get(...)
 -- collect `auth_response` from the browser
-local sess = c.passkey:finish_auth(auth_response, state2)
--- sess = { session_id, csrf_token, user }</code></pre>
+local sess = c.passkey:finish_auth(auth_response, auth_start.nonce)
+-- sess = { user_id, email, csrf_token }</code></pre>
 
     <h2>Browser side (JS sketch)</h2>
-    <pre><code>// Registration
+    <pre><code>// Registration — the signed-in user's session cookie goes with the request
 const start = await fetch("/auth/passkey/register/start", {
   method: "POST",
+  credentials: "same-origin",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ user_id, user_name, display_name }),
+  body: JSON.stringify({}),
 }).then(r =&gt; r.json());
 
-const cred = await navigator.credentials.create({ publicKey: start.options });
+const cred = await navigator.credentials.create(start.challenge);
 
 await fetch("/auth/passkey/register/finish", {
   method: "POST",
+  credentials: "same-origin",
   headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ reg_response: cred, state: start.state }),
+  body: JSON.stringify({ response: cred, nonce: start.nonce }),
 });
 
 // Authentication mirrors the same shape with auth/start + auth/finish,
@@ -94,6 +104,13 @@ public_key      BLOB / BYTEA
 sign_count      INTEGER       -- monotonic, replay-protection
 transports      TEXT          -- JSON array (usb, nfc, ble, internal, hybrid)
 created_at      REAL / DOUBLE PRECISION</code></pre>
+    <p>Ceremonies between start and finish live in <code>auth.passkey_ceremonies</code>:</p>
+    <pre><code>nonce_hash      TEXT          PRIMARY KEY  -- SHA-256 of the nonce; the nonce is never stored
+kind            TEXT          -- register | auth
+user_id         TEXT          -- the user fixed at start
+state_json      TEXT          -- webauthn ceremony state, never sent to the client
+created_at      REAL / DOUBLE PRECISION
+expires_at      REAL / DOUBLE PRECISION  -- start + 5 minutes</code></pre>
 
     <p>The dashboard's <strong>Users</strong> pane shows every credential per user, with the
       ability to remove a single key (e.g. when a device is lost). Removing a user cascades to
