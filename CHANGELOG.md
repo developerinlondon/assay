@@ -2,6 +2,17 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.22.1 — Unreleased
+
+### Added
+
+- **`assay.agents` command transport.** Entries with `transport = "command"` dispatch by running
+  a local command instead of a webhook POST: the usual `{agent, request, why, reply_path}` JSON
+  goes to a request file, and the entry's `command` string runs with `{request_file}` and
+  `{reply_path}` placeholders (shell-quoted). Sync replies read the command's stdout; file replies
+  read the reply file. A nonzero exit fails with `command_error`. This lets local CLI agents be
+  askable through the same catalog as webhook bots.
+
 ## assay-lua 0.22.0 — 2026-12-11
 
 ### Added

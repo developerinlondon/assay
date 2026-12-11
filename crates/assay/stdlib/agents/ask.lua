@@ -1,5 +1,5 @@
 --- @module assay.agents.ask
---- @description Ask a catalog agent and read its reply. Phase one dispatches the webhook transport: resolve the URL and any bearer token from references (environment, file, or Vault/OpenBao), POST JSON {agent, request, why, reply_path}, then hand back the reply by the entry's mode (sync body or a file the agent writes).
+--- @description Ask a catalog agent and read its reply. Two transports dispatch: webhook resolves the URL and any bearer token from references (environment, file, or Vault/OpenBao) and POSTs JSON {agent, request, why, reply_path}; command writes that JSON to a request file and runs the entry's command string with {request_file} and {reply_path} placeholders substituted (shell-quoted). Both hand back the reply by the entry's mode (sync body/stdout, or a file the agent writes).
 --- @category saas
 --- @keywords agents, ask, webhook, reply, grokbot, dispatch, bearer, vault, openbao, ref
 --- @quickref M.ask(id_or_entry, opts, catalog?) -> {status, reply_path?, reply?} | nil, err | opts.request required; opts.agent names the caller; opts.reply_path overrides the file-mode default; opts.wait (seconds) polls a file-mode reply before returning
@@ -36,6 +36,20 @@ end
 
 local function trimmed(content)
   return content:gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", [['\'']]) .. "'"
+end
+
+local function write_file(path, content)
+  local fh = io.open(path, "w")
+  if not fh then
+    return false
+  end
+  fh:write(content)
+  fh:close()
+  return true
 end
 
 local function resolve_vault(v, field)
@@ -175,16 +189,11 @@ function M.ask(target, opts, cat)
     entry = found
   end
 
-  if entry.transport ~= "webhook" then
+  if entry.transport ~= "webhook" and entry.transport ~= "command" then
     return fail(
       "not_dispatchable",
       ("agent %s is advertise-only (no dispatch transport)"):format(entry.id)
     )
-  end
-
-  local url, uerr = resolve_ref(entry.url_from or entry.url)
-  if not url then
-    return nil, uerr
   end
 
   local caller = opts.agent or entry.agent_default or "assay"
@@ -208,30 +217,86 @@ function M.ask(target, opts, cat)
   body.why = opts.why or ""
   body.reply_path = reply_path
 
-  local headers = { ["Content-Type"] = "application/json" }
-  local authorization, aerr = auth_header(entry)
-  if not authorization and aerr then
-    return nil, aerr
-  end
-  if authorization then
-    headers.Authorization = authorization
-  end
+  local result
+  if entry.transport == "webhook" then
+    local url, uerr = resolve_ref(entry.url_from or entry.url)
+    if not url then
+      return nil, uerr
+    end
 
-  local ok, resp = pcall(function() return http.post(url, body, { headers = headers }) end)
-  if not ok then
-    return fail("http_error", ("agent %s: POST failed: %s"):format(entry.id, tostring(resp)))
-  end
-  if resp.status < 200 or resp.status >= 300 then
-    return fail(
-      "http_status",
-      ("agent %s: webhook answered HTTP %d"):format(entry.id, resp.status),
-      { status = resp.status }
+    local headers = { ["Content-Type"] = "application/json" }
+    local authorization, aerr = auth_header(entry)
+    if not authorization and aerr then
+      return nil, aerr
+    end
+    if authorization then
+      headers.Authorization = authorization
+    end
+
+    local ok, resp = pcall(function() return http.post(url, body, { headers = headers }) end)
+    if not ok then
+      return fail("http_error", ("agent %s: POST failed: %s"):format(entry.id, tostring(resp)))
+    end
+    if resp.status < 200 or resp.status >= 300 then
+      return fail(
+        "http_status",
+        ("agent %s: webhook answered HTTP %d"):format(entry.id, resp.status),
+        { status = resp.status }
+      )
+    end
+
+    result = { status = resp.status, agent = entry.id, reply_path = reply_path }
+    if reply_cfg.mode == "sync" then
+      result.reply = resp.body
+    end
+  else
+    -- Command transport: the payload goes to a request file (the same JSON
+    -- a webhook would POST), and the entry's command runs with the file
+    -- and reply paths substituted, shell-quoted. Sync replies read stdout;
+    -- file replies are read by the poll below.
+    if shell == nil or shell.exec == nil then
+      return fail(
+        "command_unavailable",
+        ("agent %s: command transport needs shell.exec, not available in this runtime"):format(entry.id)
+      )
+    end
+    local req_dir = entry.request_dir or reply_cfg.dir or "/tmp"
+    local request_path = ("%s/%s-%s-request-%s.json"):format(
+      req_dir,
+      slug(caller),
+      slug(entry.id),
+      os.date("%Y%m%d-%H%M%S")
     )
-  end
+    local payload_ok, payload = pcall(json.encode, body)
+    if not payload_ok or type(payload) ~= "string" then
+      return fail("bad_payload", ("agent %s: could not serialize the request payload"):format(entry.id))
+    end
+    if not write_file(request_path, payload) then
+      return fail(
+        "request_write_failed",
+        ("agent %s: could not write request file %s"):format(entry.id, request_path)
+      )
+    end
+    local cmd = entry.command
+    cmd = cmd:gsub("{request_file}", function() return shell_quote(request_path) end)
+    cmd = cmd:gsub("{reply_path}", function() return shell_quote(reply_path or "") end)
+    local timeout = opts.timeout or entry.timeout or 600
+    local ok, r = pcall(function() return shell.exec(cmd, { timeout = timeout }) end)
+    if not ok or type(r) ~= "table" then
+      return fail("command_error", ("agent %s: command failed to run: %s"):format(entry.id, tostring(r)))
+    end
+    if r.status ~= 0 then
+      return fail(
+        "command_error",
+        ("agent %s: command exited %s: %s"):format(entry.id, tostring(r.status), tostring(r.stderr or ""):sub(1, 300)),
+        { status = r.status }
+      )
+    end
 
-  local result = { status = resp.status, agent = entry.id, reply_path = reply_path }
-  if reply_cfg.mode == "sync" then
-    result.reply = resp.body
+    result = { status = r.status, agent = entry.id, reply_path = reply_path }
+    if reply_cfg.mode == "sync" then
+      result.reply = r.stdout
+    end
   end
   if reply_cfg.mode == "file" and opts.wait and opts.wait > 0 then
     local deadline = time() + opts.wait
