@@ -173,3 +173,86 @@ assert.eq(rerr.code, "reply_not_found")
     .unwrap();
     let _ = std::fs::remove_file(&path);
 }
+
+#[tokio::test]
+async fn a2a_cards_load_from_dir_and_advertise_only_refuses_ask() {
+    set_env("AGENTS_TEST_TOKEN_C", "card-token");
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/hook"))
+        .and(header("authorization", "Bearer card-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("card-ok"))
+        .mount(&mock)
+        .await;
+    let uri = mock.uri();
+    let dir = std::env::temp_dir().join("assay-agents-cards-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_s = dir.to_string_lossy().replace('\\', "/");
+
+    let script = r#"
+local dir = "__DIR__"
+local fh = io.open(dir .. "/grokbot.lua", "w")
+assert.not_nil(fh)
+fh:write([[
+return {
+  name = "grokbot",
+  version = "1.2.0",
+  description = "Browser-capable head agent (card stub)",
+  skills = { { id = "browser", name = "Browser tasks", tags = { "web" } } },
+  transport = "webhook",
+  url = "__URI__/hook",
+  auth = { type = "bearer", token_env = "AGENTS_TEST_TOKEN_C" },
+  reply = { mode = "sync" },
+  cost = "per_request",
+}
+]])
+fh:close()
+local fh2 = io.open(dir .. "/muse.lua", "w")
+assert.not_nil(fh2)
+fh2:write([[
+return {
+  name = "muse",
+  version = "0.3.0",
+  description = "Lab coding agent (advertise-only)",
+  skills = { "coding", "review" },
+}
+]])
+fh2:close()
+
+local agents = require("assay.agents")
+local cat, err = agents.catalog.load({ dir = dir })
+if not cat then error(tostring(err)) end
+
+local muse = agents.catalog.describe(cat, "muse")
+assert.eq(muse.dispatchable, false)
+assert.eq(muse.version, "0.3.0")
+assert.eq(muse.skills[1].id, "coding")
+
+local grok = agents.catalog.describe(cat, "grokbot")
+assert.eq(grok.dispatchable, true)
+assert.eq(grok.version, "1.2.0")
+assert.eq(grok.skills[1].id, "browser")
+
+local card = agents.catalog.card(cat, "grokbot")
+assert.eq(card.name, "grokbot")
+assert.eq(card.version, "1.2.0")
+assert.eq(card.skills[1].id, "browser")
+assert.eq(card.supportedInterfaces[1].type, "webhook")
+assert.eq(card.auth, nil)
+
+local res, aerr = agents.ask("muse", { request = "hi" }, cat)
+assert.eq(res, nil)
+assert.eq(aerr.code, "not_dispatchable")
+
+local asked, kerr = agents.ask("grokbot", { agent = "tester", request = "card ask" }, cat)
+if not asked then error(tostring(kerr)) end
+assert.eq(asked.status, 200)
+assert.eq(asked.reply, "card-ok")
+"#
+    .replace("__DIR__", &dir_s)
+    .replace("__URI__", &uri);
+
+    run_lua(&script).await.unwrap();
+    let _ = std::fs::remove_file(dir.join("grokbot.lua"));
+    let _ = std::fs::remove_file(dir.join("muse.lua"));
+}
