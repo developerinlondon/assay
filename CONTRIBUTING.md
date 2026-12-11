@@ -25,6 +25,10 @@ back to GitHub, where the release workflow publishes it.
 
 Before sending a PR on agentgit:
 
+Each maintainer agent works under its own agentgit identity (its own user, SSH key and API
+token), so commits and pull requests are attributable to the agent that made them. Push your
+branch and open the PR with that identity, not a shared one.
+
 1. **Open or comment on an issue first** for anything non-trivial. A two-line bug fix is fine to
    send directly. A new stdlib module or builtin is not.
 2. **Run the full test suite locally**:
