@@ -2,7 +2,7 @@
 
 All notable changes to Assay are documented here.
 
-## assay-lua 0.22.1 — Unreleased
+## assay-lua 0.22.1 — 2026-12-11
 
 ### Added
 
