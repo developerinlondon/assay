@@ -51,6 +51,10 @@ assert.eq(res.reply, "ok")
 #[tokio::test]
 async fn vault_refs_resolve_url_and_token() {
     set_env("AGENTS_TEST_VAULT_TOKEN", "vault-token-value");
+    // Isolate from any lab-installed catalog on this machine: the load below
+    // merges opts.entries with the on-disk config and card files.
+    set_env("ASSAY_AGENTS_FILE", "/nonexistent-assay-agents/agents.lua");
+    set_env("ASSAY_AGENTS_DIR", "/nonexistent-assay-agents/agents.d");
     let mock = MockServer::start().await;
     let uri = mock.uri();
     Mock::given(method("GET"))
@@ -255,4 +259,70 @@ assert.eq(asked.reply, "card-ok")
     run_lua(&script).await.unwrap();
     let _ = std::fs::remove_file(dir.join("grokbot.lua"));
     let _ = std::fs::remove_file(dir.join("muse.lua"));
+}
+
+#[tokio::test]
+async fn command_transport_runs_and_replies() {
+    let dir = std::env::temp_dir().join("assay-agents-command-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_s = dir.to_string_lossy().replace('\\', "/");
+
+    let script = r#"
+local dir = "__DIR__"
+local agents = require("assay.agents")
+
+-- Sync: the command prints the request file; the reply is its stdout.
+local res, err = agents.ask({
+  id = "echoagent",
+  transport = "command",
+  command = "cat {request_file}",
+  request_dir = dir,
+  reply = { mode = "sync" },
+}, { agent = "tester", request = "run the command path", why = "command test" })
+if not res then error(tostring(err)) end
+assert.eq(res.status, 0)
+assert.not_nil(res.reply:find("run the command path", 1, true))
+assert.not_nil(res.reply:find('"agent":"tester"', 1, true))
+
+-- File mode: the command copies the request file to the reply path.
+local reply_path = dir .. "/tester-echoagent.md"
+local res2, err2 = agents.ask({
+  id = "echoagent",
+  transport = "command",
+  command = "cp {request_file} {reply_path}",
+  request_dir = dir,
+  reply = { mode = "file", dir = dir },
+}, { agent = "tester", request = "file please", reply_path = reply_path, wait = 5 })
+if not res2 then error(tostring(err2)) end
+assert.eq(res2.reply_path, reply_path)
+assert.not_nil(res2.reply:find("file please", 1, true))
+
+-- A nonzero exit is a coded failure, not a crash.
+local res3, err3 = agents.ask({
+  id = "echoagent",
+  transport = "command",
+  command = "echo boom 1>&2; exit 7",
+  request_dir = dir,
+  reply = { mode = "sync" },
+}, { agent = "tester", request = "fail please" })
+assert.eq(res3, nil)
+assert.eq(err3.code, "command_error")
+assert.eq(err3.status, 7)
+
+-- The catalog lists command entries as dispatchable, without the command.
+local cat = agents.catalog.load({ entries = { {
+  id = "echoagent",
+  transport = "command",
+  command = "cat {request_file}",
+  reply = { mode = "sync" },
+} } })
+local described = agents.catalog.describe(cat, "echoagent")
+assert.eq(described.dispatchable, true)
+assert.eq(described.transport, "command")
+assert.eq(described.command, nil)
+"#
+    .replace("__DIR__", &dir_s);
+
+    run_lua(&script).await.unwrap();
+    let _ = std::fs::remove_file(dir.join("tester-echoagent.md"));
 }

@@ -7,7 +7,7 @@
 --- @quickref M.list(catalog?) -> [entry] | Secret-free public entries sorted by id: {id, description, version, skills, can_do, transport, dispatchable, cost, approval, reply_mode}
 --- @quickref M.describe(catalog?, id) -> entry | nil, err | One secret-free public entry by id
 --- @quickref M.get(catalog?, id) -> entry | nil, err | Raw entry by id for ask dispatch; carries secret references, never resolved values
---- @quickref entry -> {id|name, version?, description?, skills?, can_do?, transport?, url?, url_from?, auth?, body_extra?, reply?, cost?, approval?} | No transport means advertise-only (listed, not dispatchable). transport "webhook" dispatches; url_from and auth token_from are references: a literal string, {env = "VAR"}, {file = "/path"}, or {vault = {addr, token_file|token_env, mount, path}, field = "name"}
+--- @quickref entry -> {id|name, version?, description?, skills?, can_do?, transport?, url?, url_from?, auth?, body_extra?, reply?, cost?, approval?} | No transport means advertise-only (listed, not dispatchable). transport "webhook" dispatches by POST and "command" by running entry.command with {request_file} and {reply_path} placeholders; url_from and auth token_from are references: a literal string, {env = "VAR"}, {file = "/path"}, or {vault = {addr, token_file|token_env, mount, path}, field = "name"}
 --- @quickref M.card(catalog?, id) -> card | nil, err | A2A-shaped agent card: {name, description, version, skills, capabilities, supportedInterfaces, extensions}; carries no secret values or references
 
 local ERR = { __tostring = function(e) return "agents.catalog: " .. e.message end }
@@ -72,16 +72,17 @@ local function public(entry)
     skills = skills_of(entry),
     can_do = entry.can_do,
     transport = entry.transport,
-    dispatchable = entry.transport == "webhook",
+    dispatchable = entry.transport == "webhook" or entry.transport == "command",
     cost = entry.cost,
     approval = entry.approval,
     reply_mode = entry.reply and entry.reply.mode or nil,
   }
 end
 
--- Phase one dispatches one transport. Naming the supported set here keeps a
--- typo from becoming a silent no-dispatch at ask time.
-local SUPPORTED = { webhook = true }
+-- Two transports dispatch today: webhook (POST the payload) and command
+-- (run a local command with the payload file). Naming the supported set
+-- here keeps a typo from becoming a silent no-dispatch at ask time.
+local SUPPORTED = { webhook = true, command = true }
 
 local function validate(entry)
   if type(entry) ~= "table" then
@@ -92,13 +93,13 @@ local function validate(entry)
   end
   -- No transport is a valid advertise-only card: it lists and describes,
   -- and ask refuses it as not_dispatchable. A named transport must be one
-  -- assay can dispatch (webhook today); anything else is a typo, not a
-  -- silent no-dispatch.
+  -- assay can dispatch (webhook or command); anything else is a typo, not
+  -- a silent no-dispatch.
   if entry.transport ~= nil then
     if not SUPPORTED[entry.transport] then
       return fail(
         "unknown_transport",
-        ("agent %s: transport %q is not supported (supported: webhook)"):format(
+        ("agent %s: transport %q is not supported (supported: webhook, command)"):format(
           entry.id,
           tostring(entry.transport)
         )
@@ -106,6 +107,9 @@ local function validate(entry)
     end
     if entry.transport == "webhook" and entry.url == nil and entry.url_from == nil then
       return fail("bad_entry", ("agent %s: webhook entry needs url or url_from"):format(entry.id))
+    end
+    if entry.transport == "command" and (type(entry.command) ~= "string" or entry.command == "") then
+      return fail("bad_entry", ("agent %s: command entry needs a command string"):format(entry.id))
     end
   end
   return true
