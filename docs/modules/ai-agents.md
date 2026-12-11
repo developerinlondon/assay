@@ -293,3 +293,11 @@ Scripts can register or override entries for one session with `agents.register(e
 `agents.catalog.load({ entries = { ... } })`. Failures return coded errors
 (`unknown_agent`, `missing_request`, `http_status`, `secret_ref_unresolved`, and similar) as the
 second value, so callers branch on `err.code` instead of matching message text.
+
+Each agent can also maintain its own A2A-style card file in
+`~/.config/assay/agents.d/<agent>.lua` (or `ASSAY_AGENTS_DIR`). The catalog merges those files in
+sorted filename order after the main config file, so an agent updates its advertised skills and
+version without editing shared config. A card uses A2A names (`name`, `skills`, `version`,
+`supportedInterfaces`) or plain entry names (`id`, `can_do`, `transport`). An entry with no
+transport is advertise-only: `agents.list()` and `agents.card(catalog, id)` describe it, while
+`agents.ask` refuses it with `not_dispatchable`. Cards never carry secret values or references.

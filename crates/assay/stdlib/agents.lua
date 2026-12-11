@@ -7,6 +7,7 @@
 --- @quickref M.reply({path}) -> content | nil, err | Read a reply file at an explicit path
 --- @quickref M.list(catalog?) -> [entry] | Secret-free catalog listing sorted by id
 --- @quickref M.register(entry) -> true | nil, err | Register one entry for this session
+--- @quickref M.card(catalog?, id) -> card | nil, err | A2A-shaped agent card for one entry, secret-free
 --- @quickref M.resolve_ref(ref) -> string | nil, err | Resolve a secret reference (literal, env, file, or Vault/OpenBao field)
 
 local catalog = require("assay.agents.catalog")
@@ -33,6 +34,10 @@ end
 
 function M.load(opts)
   return catalog.load(opts)
+end
+
+function M.card(cat, id)
+  return catalog.card(cat, id)
 end
 
 return M

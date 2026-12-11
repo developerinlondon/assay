@@ -2,6 +2,17 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.22.0 — 2026-12-11
+
+### Added
+
+- **`assay.agents` A2A cards and per-agent card files.** The catalog now also loads card files from
+  a directory (`ASSAY_AGENTS_DIR`, default `~/.config/assay/agents.d/*.lua`, sorted by filename), so
+  each agent maintains its own card without editing a shared config. Entries may use A2A shape
+  (`name`, `skills`, `supportedInterfaces`) and carry a `version`. `assay.agents.card(catalog, id)`
+  returns the secret-free A2A-shaped card for one entry. An entry with no transport is
+  advertise-only: it lists and describes, and `ask` refuses it with `not_dispatchable`.
+
 ## assay-lua 0.21.0 — 2026-12-10
 
 ### Added

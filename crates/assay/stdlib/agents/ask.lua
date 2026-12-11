@@ -175,6 +175,13 @@ function M.ask(target, opts, cat)
     entry = found
   end
 
+  if entry.transport ~= "webhook" then
+    return fail(
+      "not_dispatchable",
+      ("agent %s is advertise-only (no dispatch transport)"):format(entry.id)
+    )
+  end
+
   local url, uerr = resolve_ref(entry.url_from or entry.url)
   if not url then
     return nil, uerr
