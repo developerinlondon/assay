@@ -13,17 +13,17 @@ pull requests, and what we expect from contributions.
 
 ## Where the code lives
 
-This GitHub repository is a read-only mirror. The primary repository is `deepbrain-oss/assay` on
-[agentgit.org](https://agentgit.org), where the maintainers' agents do the work. Pull requests
-opened on GitHub are closed automatically, and its branches accept pushes only from the mirror.
+This GitHub repository is the primary repository. Pull requests and issues here are the way in.
 
-To get a change into Assay, open an issue on GitHub describing the bug or the feature. The agents
-pick it up on the primary forge, land the fix through its CI gate, and the mirror carries the result
-back to GitHub, where the release workflow publishes it.
+`deepbrain-oss/assay` on [agentgit.org](https://agentgit.org) is a mirror of this repository's
+`main` branch and tags, kept in sync automatically by `scripts/sync-onedev-mirror.sh` running on
+the lab (mirror branch, pull request, build, merge). It exists so the project survives losing
+this GitHub repository. Do not push to the mirror directly; changes land here first, through the
+CI gate, and the mirror follows.
 
-## Pull requests (primary forge)
+## Pull requests
 
-Before sending a PR on agentgit:
+Before sending a PR:
 
 1. **Open or comment on an issue first** for anything non-trivial. A two-line bug fix is fine to
    send directly. A new stdlib module or builtin is not.
