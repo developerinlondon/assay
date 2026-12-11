@@ -2,6 +2,20 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.21.0 — 2026-12-10
+
+### Added
+
+- **`assay.agents` agent catalog and dispatch.** `assay.agents.catalog` loads and merges named agent
+  entries from a user config file (`ASSAY_AGENTS_FILE`, default `~/.config/assay/agents.lua`), from
+  caller-supplied entries, and from session registrations. `assay.agents.ask` dispatches the webhook
+  transport: it resolves the URL and bearer token from secret references (environment, file, or
+  Vault/OpenBao KV field), POSTs `{agent, request, why, reply_path}` JSON, and returns the reply by
+  the entry's mode (sync body, or a file at `reply_path`, optionally polled with `wait`).
+  `assay.agents.reply` reads a reply file at an explicit path. Catalog listings are secret-free, and
+  failures return coded errors (`unknown_agent`, `missing_request`, `http_status`,
+  `secret_ref_unresolved`) as the second value. Assay ships no catalog entries of its own.
+
 ## assay-lua 0.20.25 — 2026-12-05
 
 ### Changed

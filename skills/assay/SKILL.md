@@ -318,6 +318,7 @@ Client modules follow `require("assay.<name>")` then `M.client(url, opts)`.
 | `assay.postgres`     | Postgres helpers: users, databases, grants, Vault integration                                           |
 | `assay.unleash`      | Feature flags: projects, environments, features, strategies, tokens                                     |
 | `assay.openclaw`     | OpenClaw AI agent — invoke tools, state, diff, approve, LLM tasks                                       |
+| `assay.agents`       | Agent catalog + dispatch — ask catalog agents by secret reference, secret-free listings, coded errors |
 | `assay.gitlab`       | GitLab REST API v4 — projects, repos, commits, MRs, pipelines, registry                                 |
 | `assay.github`       | GitHub REST API — PRs, issues, actions, repos, GraphQL                                                  |
 | `assay.n8n`          | n8n public REST API — workflows, executions, credentials, idempotent reconcilers                        |
