@@ -261,10 +261,10 @@ local smart_buckets = email_triage.categorize_llm(emails, oc)
 
 One catalog of the agents an assay client can ask, so unlike systems (a webhook bot, an agent
 platform, an MCP server) sit behind one `ask` call. Entries live in a user config file
-(`ASSAY_AGENTS_FILE`, default `~/.config/assay/agents.lua`); assay ships no entries of its own.
-An entry carries a description, capabilities, a transport, and secret references only — URLs and
-tokens resolve at ask time from the environment, a file, or Vault/OpenBao, and catalog listings
-never contain secret values.
+(`ASSAY_AGENTS_FILE`, default `~/.config/assay/agents.lua`); assay ships no entries of its own. An
+entry carries a description, capabilities, a transport, and secret references only — URLs and tokens
+resolve at ask time from the environment, a file, or Vault/OpenBao, and catalog listings never
+contain secret values.
 
 ```lua
 local agents = require("assay.agents")
@@ -285,19 +285,19 @@ assert(res, tostring(err))
 local text = res.reply or agents.reply({ path = res.reply_path })
 ```
 
-A config file returns `{ agents = { entry, ... } }`. The webhook transport (the only one in
-this version) POSTs `{agent, request, why, reply_path}` JSON with an optional bearer header.
-Secret references look like `{ env = "MY_TOKEN" }`, `{ file = "/path/to/token" }`, or
+A config file returns `{ agents = { entry, ... } }`. The webhook transport (the only one in this
+version) POSTs `{agent, request, why, reply_path}` JSON with an optional bearer header. Secret
+references look like `{ env = "MY_TOKEN" }`, `{ file = "/path/to/token" }`, or
 `{ vault = { addr = ..., token_file = ..., mount = "secrets", path = "bots/mybot" }, field = "url" }`.
 Scripts can register or override entries for one session with `agents.register(entry)` or
-`agents.catalog.load({ entries = { ... } })`. Failures return coded errors
-(`unknown_agent`, `missing_request`, `http_status`, `secret_ref_unresolved`, and similar) as the
-second value, so callers branch on `err.code` instead of matching message text.
+`agents.catalog.load({ entries = { ... } })`. Failures return coded errors (`unknown_agent`,
+`missing_request`, `http_status`, `secret_ref_unresolved`, and similar) as the second value, so
+callers branch on `err.code` instead of matching message text.
 
-Each agent can also maintain its own A2A-style card file in
-`~/.config/assay/agents.d/<agent>.lua` (or `ASSAY_AGENTS_DIR`). The catalog merges those files in
-sorted filename order after the main config file, so an agent updates its advertised skills and
-version without editing shared config. A card uses A2A names (`name`, `skills`, `version`,
-`supportedInterfaces`) or plain entry names (`id`, `can_do`, `transport`). An entry with no
-transport is advertise-only: `agents.list()` and `agents.card(catalog, id)` describe it, while
-`agents.ask` refuses it with `not_dispatchable`. Cards never carry secret values or references.
+Each agent can also maintain its own A2A-style card file in `~/.config/assay/agents.d/<agent>.lua`
+(or `ASSAY_AGENTS_DIR`). The catalog merges those files in sorted filename order after the main
+config file, so an agent updates its advertised skills and version without editing shared config. A
+card uses A2A names (`name`, `skills`, `version`, `supportedInterfaces`) or plain entry names (`id`,
+`can_do`, `transport`). An entry with no transport is advertise-only: `agents.list()` and
+`agents.card(catalog, id)` describe it, while `agents.ask` refuses it with `not_dispatchable`. Cards
+never carry secret values or references.
