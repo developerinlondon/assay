@@ -42,7 +42,8 @@ The release-existence check is by tag — re-running the workflow on the same ve
 Patch bumps are the default for `assay-lua`: fixes and compatible features alike. The 0.20.x line
 shipped `Added` changelog sections as patch bumps throughout, and that remains the convention.
 
-Minor bumps are reserved for breaking API changes while pre-1.0. Reserve major bumps for 1.0.
+Minor bumps are reserved for breaking API changes while pre-1.0. Major bumps only through
+consultation with Nayeem first; never take one autonomously.
 
 Note: 0.21.0 and 0.22.0 (the `assay.agents` releases, Dec 2026) were cut as minor bumps before this
 policy was written down. They stand as published. The patch line continues from 0.22.x.
