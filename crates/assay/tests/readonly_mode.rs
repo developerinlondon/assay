@@ -590,7 +590,7 @@ async fn readonly_blocks_stdlib_mutators_reached_through_require() {
 
         -- reads are untouched
         assert.eq(type(os_lib.time()), "number")
-        local handle = io_lib.open("/etc/hostname", "r")
+        local handle = io_lib.open("/etc/hosts", "r")
         assert.eq(handle ~= nil, true)
         if handle then handle:close() end
     "#;
