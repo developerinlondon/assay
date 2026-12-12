@@ -273,7 +273,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if !personal_path_allowed(&caller_of(caller), &user_id) {
+    if !personal_path_allowed(&caller_of(caller.clone()), &user_id) {
         return forbidden();
     }
     let pv = match vault.personal_vaults.as_ref() {
@@ -308,7 +308,19 @@ where
         )
         .await
     {
-        Ok(item) => (StatusCode::CREATED, axum::Json(item)).into_response(),
+        Ok(item) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.item.create",
+                vec![
+                    ("item_id", serde_json::json!(item.id.clone())),
+                    ("parent", serde_json::json!("personal")),
+                ],
+            )
+            .await;
+            (StatusCode::CREATED, axum::Json(item)).into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -469,7 +481,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, true).await {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller.clone()), &id, true).await {
         return r;
     }
     let store = match vault.collections.as_ref() {
@@ -492,7 +504,19 @@ where
         .upsert_member(&id, &body.user_id, &wrapped, role)
         .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.collection.member_upsert",
+                vec![
+                    ("collection_id", serde_json::json!(id)),
+                    ("user_id", serde_json::json!(body.user_id)),
+                ],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -528,7 +552,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, true).await {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller.clone()), &id, true).await {
         return r;
     }
     let store = match vault.collections.as_ref() {
@@ -536,7 +560,19 @@ where
         None => return unavailable("collections"),
     };
     match store.remove_member(&id, &user_id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.collection.member_remove",
+                vec![
+                    ("collection_id", serde_json::json!(id)),
+                    ("user_id", serde_json::json!(user_id)),
+                ],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => vault_err_to_response(VaultError::NotFound),
         Err(e) => vault_err_to_response(e),
     }
@@ -556,7 +592,9 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = guard_collection(&vault, &caller_of(caller), &collection_id, false).await {
+    if let Err(r) =
+        guard_collection(&vault, &caller_of(caller.clone()), &collection_id, false).await
+    {
         return r;
     }
     let items = match vault.items.as_ref() {
@@ -580,7 +618,19 @@ where
         )
         .await
     {
-        Ok(item) => (StatusCode::CREATED, axum::Json(item)).into_response(),
+        Ok(item) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.item.create",
+                vec![
+                    ("item_id", serde_json::json!(item.id.clone())),
+                    ("collection_id", serde_json::json!(collection_id)),
+                ],
+            )
+            .await;
+            (StatusCode::CREATED, axum::Json(item)).into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -650,7 +700,7 @@ where
         Ok(None) => return vault_err_to_response(VaultError::NotFound),
         Err(e) => return vault_err_to_response(e),
     };
-    if let Err(r) = guard_item(&vault, &caller_of(caller), &existing).await {
+    if let Err(r) = guard_item(&vault, &caller_of(caller.clone()), &existing).await {
         return r;
     }
     let (ct, nonce) = match decode_pair(&body.ciphertext_b64, &body.nonce_b64) {
@@ -668,7 +718,16 @@ where
         )
         .await
     {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.item.update",
+                vec![("item_id", serde_json::json!(id))],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => vault_err_to_response(VaultError::NotFound),
         Err(e) => vault_err_to_response(e),
     }
@@ -692,11 +751,20 @@ where
         Ok(None) => return vault_err_to_response(VaultError::NotFound),
         Err(e) => return vault_err_to_response(e),
     };
-    if let Err(r) = guard_item(&vault, &caller_of(caller), &existing).await {
+    if let Err(r) = guard_item(&vault, &caller_of(caller.clone()), &existing).await {
         return r;
     }
     match store.delete_item(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.item.delete",
+                vec![("item_id", serde_json::json!(id))],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => vault_err_to_response(VaultError::NotFound),
         Err(e) => vault_err_to_response(e),
     }

@@ -65,13 +65,15 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.share.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("share"),
     };
+    let audit_kind = body.target_kind.clone();
+    let audit_id = body.target_id.clone();
     let target = match body.target_kind.as_str() {
         "item" => ShareTarget::Item(body.target_id),
         "vault" => ShareTarget::Vault(body.target_id),
@@ -90,15 +92,27 @@ where
             max_uses: body.max_uses,
         },
     ) {
-        Ok(m) => (
-            StatusCode::CREATED,
-            axum::Json(MintResponse {
-                token: m.token,
-                revocation_ids: m.revocation_ids,
-                expires_at: m.expires_at,
-            }),
-        )
-            .into_response(),
+        Ok(m) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.share.mint",
+                vec![
+                    ("target_kind", serde_json::json!(audit_kind)),
+                    ("target_id", serde_json::json!(audit_id)),
+                ],
+            )
+            .await;
+            (
+                StatusCode::CREATED,
+                axum::Json(MintResponse {
+                    token: m.token,
+                    revocation_ids: m.revocation_ids,
+                    expires_at: m.expires_at,
+                }),
+            )
+                .into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -119,6 +133,16 @@ where
                 ShareTarget::Vault(id) => ("vault", id),
                 ShareTarget::Collection(id) => ("collection", id),
             };
+            crate::router::audit(
+                &vault,
+                None,
+                "vault.share.redeem",
+                vec![
+                    ("target_kind", serde_json::json!(kind)),
+                    ("target_id", serde_json::json!(id.clone())),
+                ],
+            )
+            .await;
             axum::Json(RedeemResponse {
                 target_kind: kind.to_string(),
                 target_id: id,
@@ -138,7 +162,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.share.as_ref() {
@@ -146,7 +170,16 @@ where
         None => return unavailable("share"),
     };
     match svc.revoke(&body.revocation_id, &body.reason).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.share.revoke",
+                vec![("revocation_id", serde_json::json!(body.revocation_id))],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }

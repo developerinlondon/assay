@@ -50,7 +50,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.dynamic.as_ref() {
@@ -59,7 +59,19 @@ where
     };
     let ttl = body.map(|b| b.0.ttl_secs).unwrap_or_else(default_ttl);
     match svc.issue(&provider, &role, ttl).await {
-        Ok(lease) => (StatusCode::CREATED, axum::Json(lease)).into_response(),
+        Ok(lease) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.dynamic.lease.issue",
+                vec![
+                    ("provider", serde_json::json!(provider)),
+                    ("role", serde_json::json!(role)),
+                ],
+            )
+            .await;
+            (StatusCode::CREATED, axum::Json(lease)).into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -100,7 +112,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.dynamic.as_ref() {
@@ -108,7 +120,16 @@ where
         None => return unavailable("dynamic"),
     };
     match svc.revoke(&id).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.dynamic.lease.revoke",
+                vec![("lease_id", serde_json::json!(id))],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }

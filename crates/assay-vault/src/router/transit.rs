@@ -76,7 +76,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.transit.as_ref() {
@@ -85,7 +85,16 @@ where
     };
     let algo = body.and_then(|b| b.0.algo);
     match svc.create_key(&name, algo.as_deref()).await {
-        Ok(()) => StatusCode::CREATED.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.transit.create",
+                vec![("key", serde_json::json!(name))],
+            )
+            .await;
+            StatusCode::CREATED.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -120,7 +129,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.transit.as_ref() {
@@ -128,7 +137,19 @@ where
         None => return service_unavailable("transit"),
     };
     match svc.rotate(&name).await {
-        Ok(version) => axum::Json(RotateResponse { name, version }).into_response(),
+        Ok(version) => {
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.transit.rotate",
+                vec![
+                    ("key", serde_json::json!(name.clone())),
+                    ("version", serde_json::json!(version)),
+                ],
+            )
+            .await;
+            axum::Json(RotateResponse { name, version }).into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -143,7 +164,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.transit.as_ref() {
@@ -159,7 +180,16 @@ where
         }
     };
     match svc.encrypt(&name, &plaintext).await {
-        Ok(ciphertext) => axum::Json(EncryptResponse { ciphertext }).into_response(),
+        Ok(ciphertext) => {
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.transit.encrypt",
+                vec![("key", serde_json::json!(name))],
+            )
+            .await;
+            axum::Json(EncryptResponse { ciphertext }).into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -174,7 +204,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let svc = match vault.transit.as_ref() {
@@ -182,10 +212,19 @@ where
         None => return service_unavailable("transit"),
     };
     match svc.decrypt(&name, &body.ciphertext).await {
-        Ok(plaintext) => axum::Json(DecryptResponse {
-            plaintext_b64: data_encoding::BASE64.encode(&plaintext),
-        })
-        .into_response(),
+        Ok(plaintext) => {
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.transit.decrypt",
+                vec![("key", serde_json::json!(name))],
+            )
+            .await;
+            axum::Json(DecryptResponse {
+                plaintext_b64: data_encoding::BASE64.encode(&plaintext),
+            })
+            .into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }

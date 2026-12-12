@@ -161,6 +161,60 @@ fn seal_method(unseal: &assay_vault::crypto::Unseal) -> assay_vault::crypto::Sea
     }
 }
 
+#[cfg(all(feature = "vault", feature = "backend-postgres"))]
+struct PgAuditSink(assay_domain::engine::PgEngineSchema);
+
+#[cfg(all(feature = "vault", feature = "backend-postgres"))]
+#[async_trait::async_trait]
+impl assay_vault::audit::Sink for PgAuditSink {
+    fn name(&self) -> &str {
+        "engine-audit"
+    }
+    fn filter(&self) -> &str {
+        "vault.*"
+    }
+    async fn forward(
+        &self,
+        event: &assay_vault::audit::AuditEvent,
+    ) -> assay_vault::error::Result<()> {
+        let details = serde_json::json!({
+            "fields": serde_json::to_value(&event.fields).unwrap_or(serde_json::Value::Null),
+            "at": event.at,
+        });
+        self.0
+            .audit(event.actor.as_deref(), &event.event, &details)
+            .await
+            .map_err(assay_vault::error::VaultError::Backend)
+    }
+}
+
+#[cfg(all(feature = "vault", feature = "backend-sqlite"))]
+struct SqliteAuditSink(assay_domain::engine::SqliteEngineSchema);
+
+#[cfg(all(feature = "vault", feature = "backend-sqlite"))]
+#[async_trait::async_trait]
+impl assay_vault::audit::Sink for SqliteAuditSink {
+    fn name(&self) -> &str {
+        "engine-audit"
+    }
+    fn filter(&self) -> &str {
+        "vault.*"
+    }
+    async fn forward(
+        &self,
+        event: &assay_vault::audit::AuditEvent,
+    ) -> assay_vault::error::Result<()> {
+        let details = serde_json::json!({
+            "fields": serde_json::to_value(&event.fields).unwrap_or(serde_json::Value::Null),
+            "at": event.at,
+        });
+        self.0
+            .audit(event.actor.as_deref(), &event.event, &details)
+            .await
+            .map_err(assay_vault::error::VaultError::Backend)
+    }
+}
+
 /// Build the vault context iff the runtime `engine.modules.vault.enabled`
 /// row is TRUE. Loads the master KEK from `vault.kek_metadata` (or seeds
 /// a fresh one on first boot) and composes the per-feature stores
@@ -186,6 +240,9 @@ async fn build_vault_ctx_pg(
     // available here.
     let mut ctx = assay_vault::VaultCtx::new()
         .with_kek_method(kek, seal_method(&unseal))
+        .with_audit_sinks(vec![std::sync::Arc::new(PgAuditSink(
+            assay_domain::engine::PgEngineSchema::new(pool.clone()),
+        ))])
         .with_kv(assay_vault::store::postgres::PgKvStore::new(pool.clone()))
         .with_transit(assay_vault::store::postgres::PgTransitStore::new(
             pool.clone(),
@@ -251,6 +308,9 @@ async fn build_vault_ctx_sqlite(
         .map_err(|e| anyhow::anyhow!("vault KEK bootstrap (sqlite): {e:#}"))?;
     let mut ctx = assay_vault::VaultCtx::new()
         .with_kek_method(kek, seal_method(&unseal))
+        .with_audit_sinks(vec![std::sync::Arc::new(SqliteAuditSink(
+            assay_domain::engine::SqliteEngineSchema::new(pool.clone()),
+        ))])
         .with_kv(assay_vault::store::sqlite::SqliteKvStore::new(pool.clone()))
         .with_transit(assay_vault::store::sqlite::SqliteTransitStore::new(
             pool.clone(),

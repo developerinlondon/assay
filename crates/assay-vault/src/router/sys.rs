@@ -55,7 +55,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     let store = match vault.seal_store.as_ref() {
@@ -85,6 +85,16 @@ where
                 threshold: body.threshold,
                 shares_count: body.shares_count,
             };
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.sys.init",
+                vec![
+                    ("threshold", serde_json::json!(body.threshold)),
+                    ("shares_count", serde_json::json!(body.shares_count)),
+                ],
+            )
+            .await;
             (StatusCode::CREATED, axum::Json(resp)).into_response()
         }
         Err(e) => vault_err_to_response(e),
@@ -132,12 +142,13 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     if let Err(e) = vault.seal_state.seal() {
         return vault_err_to_response(e);
     }
+    crate::router::audit(&vault, caller, "vault.sys.seal", vec![]).await;
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -161,7 +172,7 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    if let Err(r) = require_admin(caller) {
+    if let Err(r) = require_admin(caller.clone()) {
         return r;
     }
     #[cfg(feature = "vault-sealing-shamir")]
@@ -175,15 +186,18 @@ where
             }
         };
         match vault.seal_state.submit_shamir_share(share_bytes) {
-            Ok(st) => axum::Json(SealStatusResponse {
-                sealed: st.sealed,
-                method: st.method.as_column().to_string(),
-                kid: st.kid,
-                shares_progress: st.shares_progress,
-                share_threshold: st.share_threshold,
-                share_count: st.share_count,
-            })
-            .into_response(),
+            Ok(st) => {
+                crate::router::audit(&vault, caller.clone(), "vault.sys.unseal", vec![]).await;
+                axum::Json(SealStatusResponse {
+                    sealed: st.sealed,
+                    method: st.method.as_column().to_string(),
+                    kid: st.kid,
+                    shares_progress: st.shares_progress,
+                    share_threshold: st.share_threshold,
+                    share_count: st.share_count,
+                })
+                .into_response()
+            }
             Err(e) => vault_err_to_response(e),
         }
     }

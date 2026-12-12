@@ -107,6 +107,7 @@ assay-domain = { path = "../assay-domain", version = "0.2.5" }
 assay-vault = { path = "../assay-vault", version = "0.5", optional = true, default-features = false }
 assay-workflow = { path = "../assay-workflow", version = "0.4" }
 
+async-trait = "0.1"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"], optional = true }
 tokio = { version = "1", features = ["full"] }

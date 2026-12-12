@@ -100,18 +100,31 @@ where
     };
     match kv
         .put_for_tenant(
-            &tenant_of(caller),
+            &tenant_of(caller.clone()),
             &path,
             body.data.as_bytes(),
             body.custom_md,
         )
         .await
     {
-        Ok(version) => (
-            StatusCode::CREATED,
-            axum::Json(PutResponse { path, version }),
-        )
-            .into_response(),
+        Ok(version) => {
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.kv.put",
+                vec![
+                    ("path", serde_json::json!(path)),
+                    ("tenant_id", serde_json::json!(tenant_of(caller.clone()))),
+                    ("version", serde_json::json!(version)),
+                ],
+            )
+            .await;
+            (
+                StatusCode::CREATED,
+                axum::Json(PutResponse { path, version }),
+            )
+                .into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -130,11 +143,20 @@ where
         Some(k) => k,
         None => return service_unavailable("kv"),
     };
-    match kv
-        .get_for_tenant(&tenant_of(caller), &path, q.version)
-        .await
-    {
+    let tenant = tenant_of(caller.clone());
+    match kv.get_for_tenant(&tenant, &path, q.version).await {
         Ok(read) => {
+            crate::router::audit(
+                &vault,
+                caller.clone(),
+                "vault.kv.get",
+                vec![
+                    ("path", serde_json::json!(read.path.clone())),
+                    ("tenant_id", serde_json::json!(tenant)),
+                    ("version", serde_json::json!(read.version)),
+                ],
+            )
+            .await;
             let data = match String::from_utf8(read.plaintext) {
                 Ok(s) => s,
                 Err(e) => {
@@ -179,10 +201,22 @@ where
         }
     };
     match kv
-        .soft_delete_for_tenant(&tenant_of(caller), &path, version)
+        .soft_delete_for_tenant(&tenant_of(caller.clone()), &path, version)
         .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.kv.delete",
+                vec![
+                    ("path", serde_json::json!(path)),
+                    ("version", serde_json::json!(version)),
+                ],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -210,10 +244,22 @@ where
         }
     };
     match kv
-        .destroy_for_tenant(&tenant_of(caller), &path, version)
+        .destroy_for_tenant(&tenant_of(caller.clone()), &path, version)
         .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.kv.destroy",
+                vec![
+                    ("path", serde_json::json!(path)),
+                    ("version", serde_json::json!(version)),
+                ],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
@@ -241,10 +287,22 @@ where
         }
     };
     match kv
-        .undelete_for_tenant(&tenant_of(caller), &path, version)
+        .undelete_for_tenant(&tenant_of(caller.clone()), &path, version)
         .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.kv.undelete",
+                vec![
+                    ("path", serde_json::json!(path)),
+                    ("version", serde_json::json!(version)),
+                ],
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => vault_err_to_response(e),
     }
 }
