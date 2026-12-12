@@ -5,15 +5,15 @@
 //! biscuit + revocation table are the access controls.
 
 use axum::Router;
-use axum::extract::{FromRef, Path, State};
+use axum::extract::{Extension, FromRef, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 
-use crate::ctx::VaultCtx;
+use crate::ctx::{VaultCaller, VaultCtx};
 use crate::error::VaultError;
-use crate::router::vault_err_to_response;
+use crate::router::{require_admin, vault_err_to_response};
 use crate::share::{ShareCaveats, ShareTarget};
 
 pub fn router<S>() -> Router<S>
@@ -58,12 +58,16 @@ struct RevokeBody {
 
 async fn mint_share<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     axum::Json(body): axum::Json<MintBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let svc = match vault.share.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("share"),
@@ -127,12 +131,16 @@ where
 
 async fn revoke_share<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     axum::Json(body): axum::Json<RevokeBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let svc = match vault.share.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("share"),

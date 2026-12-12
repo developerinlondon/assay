@@ -5,14 +5,14 @@
 //! land — the dispatcher routes by `provider_name` from the URL.
 
 use axum::Router;
-use axum::extract::{FromRef, Path, Query, State};
+use axum::extract::{Extension, FromRef, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
 
-use crate::ctx::VaultCtx;
-use crate::router::vault_err_to_response;
+use crate::ctx::{VaultCaller, VaultCtx};
+use crate::router::{require_admin, vault_err_to_response};
 
 pub fn router<S>() -> Router<S>
 where
@@ -42,6 +42,7 @@ struct ListLeasesQuery {
 
 async fn issue_lease<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path((provider, role)): Path<(String, String)>,
     body: Option<axum::Json<IssueBody>>,
 ) -> Response
@@ -49,6 +50,9 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let svc = match vault.dynamic.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("dynamic"),
@@ -65,11 +69,18 @@ struct ListQuery {
     provider: Option<String>,
 }
 
-async fn list_leases<S>(State(vault): State<VaultCtx>, Query(q): Query<ListQuery>) -> Response
+async fn list_leases<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Query(q): Query<ListQuery>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let svc = match vault.dynamic.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("dynamic"),
@@ -80,11 +91,18 @@ where
     }
 }
 
-async fn revoke_lease<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn revoke_lease<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let svc = match vault.dynamic.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("dynamic"),
