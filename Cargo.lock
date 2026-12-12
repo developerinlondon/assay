@@ -331,6 +331,7 @@ dependencies = [
  "assay-domain",
  "assay-vault",
  "assay-workflow",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "clap",

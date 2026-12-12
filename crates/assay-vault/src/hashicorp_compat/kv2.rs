@@ -61,10 +61,24 @@ where
         Ok(kv) => kv,
         Err(response) => return *response,
     };
-    let tenant_id = kv_tenant_of(caller);
+    let tenant_id = kv_tenant_of(caller.clone());
     let path = normalize_path(&path);
     let read = match kv.get_for_tenant(&tenant_id, path, q.version).await {
-        Ok(read) => read,
+        Ok(read) => {
+            crate::router::audit(
+                &vault,
+                caller,
+                "vault.kv.get",
+                vec![
+                    ("path", serde_json::json!(path)),
+                    ("tenant_id", serde_json::json!(tenant_id)),
+                    ("version", serde_json::json!(read.version)),
+                    ("source", serde_json::json!("hashicorp")),
+                ],
+            )
+            .await;
+            read
+        }
         Err(e) => return vault_error(e),
     };
     let metadata = version_metadata(&read, custom_metadata(kv, &tenant_id, path).await);

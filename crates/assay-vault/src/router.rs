@@ -93,6 +93,24 @@ where
     gate(r)
 }
 
+pub(crate) async fn audit(
+    vault: &crate::ctx::VaultCtx,
+    caller: Option<axum::extract::Extension<crate::ctx::VaultCaller>>,
+    event: &str,
+    fields: Vec<(&str, serde_json::Value)>,
+) {
+    let mut ev = crate::audit::AuditEvent::now(event.to_string());
+    ev.actor = match caller {
+        Some(axum::extract::Extension(crate::ctx::VaultCaller::User(u))) => Some(u),
+        Some(axum::extract::Extension(crate::ctx::VaultCaller::Admin)) => Some("admin".to_string()),
+        None => None,
+    };
+    for (k, v) in fields {
+        ev.fields.insert(k.to_string(), v);
+    }
+    vault.audit.dispatch(&ev).await;
+}
+
 pub(crate) fn require_admin(
     caller: Option<axum::extract::Extension<crate::ctx::VaultCaller>>,
 ) -> Result<(), Response> {

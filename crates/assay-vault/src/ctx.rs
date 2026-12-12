@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use crate::audit::{Sink, SinkRegistry};
 use crate::crypto::KekHandle;
 use crate::crypto::seal_state::SealState;
 use crate::crypto::sealing::SealingMethod;
@@ -80,6 +81,9 @@ pub struct VaultCtx {
     /// startup. None when no sealing backend is wired (tests + slim
     /// builds without sharks).
     pub seal_store: Option<DynSealStore>,
+    /// Audit sink fan-out. Empty by default (dispatch is a no-op);
+    /// engine boot wires the `engine.audit` table sink.
+    pub audit: SinkRegistry,
     #[cfg(feature = "vault-kv")]
     pub kv: Option<KvService<DynKvStore>>,
     #[cfg(feature = "vault-transit")]
@@ -120,6 +124,7 @@ impl Default for VaultCtx {
             kek,
             seal_state,
             seal_store: None,
+            audit: SinkRegistry::new(),
             #[cfg(feature = "vault-kv")]
             kv: None,
             #[cfg(feature = "vault-transit")]
@@ -189,6 +194,11 @@ impl VaultCtx {
     /// a unified loader builds the state from `vault.kek_metadata`.
     pub fn with_seal_state(mut self, seal_state: SealState) -> Self {
         self.seal_state = seal_state;
+        self
+    }
+
+    pub fn with_audit_sinks(mut self, sinks: Vec<std::sync::Arc<dyn Sink>>) -> Self {
+        self.audit = SinkRegistry::from_sinks(sinks);
         self
     }
 

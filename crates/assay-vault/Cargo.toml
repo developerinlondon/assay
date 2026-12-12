@@ -164,6 +164,7 @@ syslog = { version = "7", optional = true }
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "any"], optional = true }
 
 [dev-dependencies]
+async-trait = "0.1"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
