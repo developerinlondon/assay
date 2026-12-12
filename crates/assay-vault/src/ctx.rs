@@ -25,6 +25,29 @@ use crate::transit::{TransitService, TransitStore};
 /// Composes into the engine's central state struct via
 /// `axum::extract::FromRef`. Cheap to clone — every service is
 /// `Arc`-shared underneath the type-erased trait object.
+/// Caller identity from the engine gate middleware: admin api-key
+/// collapses to [`VaultCaller::Admin`]; a trusted JWT to
+/// [`VaultCaller::User`] carrying its `sub`. Handlers enforce
+/// per-user ownership against this. No extension inserted (legacy
+/// pass-through embedders) is treated as `Admin`.
+#[derive(Clone, Debug)]
+pub enum VaultCaller {
+    /// Operator admin api-key — unrestricted.
+    Admin,
+    /// Trusted JWT bearer — `sub` claim is the user identifier.
+    User(String),
+}
+
+impl VaultCaller {
+    /// The caller's user id, or `None` for the admin caller.
+    pub fn user_id(&self) -> Option<&str> {
+        match self {
+            VaultCaller::Admin => None,
+            VaultCaller::User(u) => Some(u),
+        }
+    }
+}
+
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct VaultCtx {

@@ -35,6 +35,29 @@ where
 /// — there's no server-side AEAD on these items, the type-specific
 /// `encString`-format strings inside are already pre-encrypted by the
 /// client).
+async fn caller_owns_cipher(vault: &VaultCtx, user_id: &str, item: &crate::items::Item) -> bool {
+    if let Some(vault_id) = item.vault_id.as_deref() {
+        return match vault.personal_vaults.as_ref() {
+            Some(store) => match store.get_by_id(vault_id).await {
+                Ok(Some(v)) => v.owner_user == user_id,
+                _ => false,
+            },
+            None => false,
+        };
+    }
+    if let Some(collection_id) = item.collection_id.as_deref() {
+        let Some(store) = vault.collections.as_ref() else {
+            return false;
+        };
+        return match store.get_collection(collection_id).await {
+            Ok(Some(c)) if c.created_by == user_id => true,
+            Ok(Some(_)) => matches!(store.is_member(collection_id, user_id).await, Ok(true)),
+            _ => false,
+        };
+    }
+    false
+}
+
 fn pack_cipher_blob(input: &CipherInput) -> Vec<u8> {
     serde_json::to_vec(input).unwrap_or_default()
 }
@@ -154,6 +177,9 @@ where
         Ok(None) => return super::not_found(),
         Err(e) => return super::vault_err(e),
     };
+    if !caller_owns_cipher(&vault, &user_id, &item).await {
+        return super::forbidden();
+    }
     let unpacked = unpack_cipher_blob(&item.ciphertext);
     let cipher = Cipher {
         id: item.id,
@@ -187,7 +213,7 @@ where
     VaultCtx: FromRef<S>,
     AuthCtx: FromRef<S>,
 {
-    let _user_id = match super::extract_user_id(&auth, &headers).await {
+    let user_id = match super::extract_user_id(&auth, &headers).await {
         Ok(uid) => uid,
         Err(r) => return r,
     };
@@ -195,6 +221,14 @@ where
         Some(s) => s.clone(),
         None => return super::service_unavailable("items"),
     };
+    let existing = match items.get_item(&id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return super::not_found(),
+        Err(e) => return super::vault_err(e),
+    };
+    if !caller_owns_cipher(&vault, &user_id, &existing).await {
+        return super::forbidden();
+    }
     let blob = pack_cipher_blob(&input);
     let nonce: Vec<u8> = Vec::new();
     let updated = match items
@@ -227,7 +261,7 @@ where
     VaultCtx: FromRef<S>,
     AuthCtx: FromRef<S>,
 {
-    let _user_id = match super::extract_user_id(&auth, &headers).await {
+    let user_id = match super::extract_user_id(&auth, &headers).await {
         Ok(uid) => uid,
         Err(r) => return r,
     };
@@ -235,6 +269,14 @@ where
         Some(s) => s.clone(),
         None => return super::service_unavailable("items"),
     };
+    let existing = match items.get_item(&id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return super::not_found(),
+        Err(e) => return super::vault_err(e),
+    };
+    if !caller_owns_cipher(&vault, &user_id, &existing).await {
+        return super::forbidden();
+    }
     match items.delete_item(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => super::not_found(),
