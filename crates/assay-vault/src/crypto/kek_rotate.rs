@@ -124,36 +124,62 @@ fn seal_new_kek(
     }
 }
 
+/// Pick the unwrap/wrap handles for one KV row during rotation.
+/// Rows written before per-realm keys carry the master kid even in
+/// a user realm; those unwrap under the old master and rewrap
+/// under the new realm handle. Legacy-realm rows stay on the
+/// master handle at both ends.
+fn rotation_handles(
+    old: &KekHandle,
+    new: &KekHandle,
+    tenant_id: &str,
+    kek_kid: &str,
+) -> (KekHandle, KekHandle) {
+    let old_realm = old.realm_handle(tenant_id);
+    let old_handle = if kek_kid == old_realm.kid() {
+        old_realm
+    } else {
+        old.clone()
+    };
+    (old_handle, new.realm_handle(tenant_id))
+}
+
 #[cfg(feature = "backend-postgres")]
 async fn rewrap_kv_postgres(pool: &sqlx::PgPool, old: &KekHandle, new: &KekHandle) -> Result<u64> {
     let mut count = 0u64;
+    let realm_prefix = format!("{}#realm:%", old.kid());
     loop {
-        let batch: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(
-            "SELECT path, version, wrapped_dek
+        let batch: Vec<(String, String, i64, Vec<u8>, String)> = sqlx::query_as(
+            "SELECT tenant_id, path, version, wrapped_dek, kek_kid
                FROM vault.kv
-              WHERE kek_kid = $1 AND destroyed = FALSE
-              ORDER BY path, version
+              WHERE (kek_kid = $1 OR kek_kid LIKE $2) AND destroyed = FALSE
+              ORDER BY tenant_id, path, version
               LIMIT 500",
         )
         .bind(old.kid())
+        .bind(&realm_prefix)
         .fetch_all(pool)
         .await
         .map_err(|e| VaultError::Backend(anyhow::anyhow!("kv rewrap select: {e}")))?;
         if batch.is_empty() {
             break;
         }
-        for (path, version, wrapped_dek) in &batch {
-            let dek = Zeroizing::new(old.unwrap_dek(&WrappedDek::from_bytes(wrapped_dek.clone()))?);
-            let rewrapped = new.wrap_dek(&dek)?;
+        for (tenant_id, path, version, wrapped_dek, kek_kid) in &batch {
+            let (old_handle, new_handle) = rotation_handles(old, new, tenant_id, kek_kid);
+            let dek = Zeroizing::new(
+                old_handle.unwrap_dek(&WrappedDek::from_bytes(wrapped_dek.clone()))?,
+            );
+            let rewrapped = new_handle.wrap_dek(&dek)?;
             sqlx::query(
                 "UPDATE vault.kv
-                    SET wrapped_dek = $3, kek_kid = $4
-                  WHERE path = $1 AND version = $2",
+                    SET wrapped_dek = $4, kek_kid = $5
+                  WHERE tenant_id = $1 AND path = $2 AND version = $3",
             )
+            .bind(tenant_id)
             .bind(path)
             .bind(version)
             .bind(rewrapped.as_bytes())
-            .bind(new.kid())
+            .bind(new_handle.kid())
             .execute(pool)
             .await
             .map_err(|e| VaultError::Backend(anyhow::anyhow!("kv rewrap update: {e}")))?;
@@ -257,31 +283,37 @@ async fn rewrap_kv_sqlite(
     new: &KekHandle,
 ) -> Result<u64> {
     let mut count = 0u64;
+    let realm_prefix = format!("{}#realm:%", old.kid());
     loop {
-        let batch: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(
-            "SELECT path, version, wrapped_dek
+        let batch: Vec<(String, String, i64, Vec<u8>, String)> = sqlx::query_as(
+            "SELECT tenant_id, path, version, wrapped_dek, kek_kid
                FROM vault.kv
-              WHERE kek_kid = ? AND destroyed = 0
-              ORDER BY path, version
+              WHERE (kek_kid = ? OR kek_kid LIKE ?) AND destroyed = 0
+              ORDER BY tenant_id, path, version
               LIMIT 500",
         )
         .bind(old.kid())
+        .bind(&realm_prefix)
         .fetch_all(pool)
         .await
         .map_err(|e| VaultError::Backend(anyhow::anyhow!("kv rewrap select: {e}")))?;
         if batch.is_empty() {
             break;
         }
-        for (path, version, wrapped_dek) in &batch {
-            let dek = Zeroizing::new(old.unwrap_dek(&WrappedDek::from_bytes(wrapped_dek.clone()))?);
-            let rewrapped = new.wrap_dek(&dek)?;
+        for (tenant_id, path, version, wrapped_dek, kek_kid) in &batch {
+            let (old_handle, new_handle) = rotation_handles(old, new, tenant_id, kek_kid);
+            let dek = Zeroizing::new(
+                old_handle.unwrap_dek(&WrappedDek::from_bytes(wrapped_dek.clone()))?,
+            );
+            let rewrapped = new_handle.wrap_dek(&dek)?;
             sqlx::query(
                 "UPDATE vault.kv
                     SET wrapped_dek = ?, kek_kid = ?
-                  WHERE path = ? AND version = ?",
+                  WHERE tenant_id = ? AND path = ? AND version = ?",
             )
             .bind(rewrapped.as_bytes())
-            .bind(new.kid())
+            .bind(new_handle.kid())
+            .bind(tenant_id)
             .bind(path)
             .bind(version)
             .execute(pool)

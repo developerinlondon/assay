@@ -173,7 +173,8 @@ impl<S: KvStore> KvService<S> {
         custom_md: Value,
     ) -> Result<i64> {
         validate_path(path)?;
-        let kek = self.seal_state.require_unsealed()?;
+        let master = self.seal_state.require_unsealed()?;
+        let kek = master.realm_handle(tenant_id);
         let dek = random_dek();
         let nonce = random_nonce();
         let aad = path_aad(tenant_id, path);
@@ -211,7 +212,8 @@ impl<S: KvStore> KvService<S> {
         version: Option<i64>,
     ) -> Result<KvRead> {
         validate_path(path)?;
-        let kek = self.seal_state.require_unsealed()?;
+        let master = self.seal_state.require_unsealed()?;
+        let kek = master.realm_handle(tenant_id);
         let row = match version {
             Some(v) => self.store.get_row(tenant_id, path, v).await?,
             None => self.store.get_latest_row(tenant_id, path).await?,
@@ -220,18 +222,22 @@ impl<S: KvStore> KvService<S> {
         if row.destroyed {
             return Err(VaultError::NotFound);
         }
-        if row.kek_kid != kek.kid() {
-            // Row was wrapped under a different KEK kid than the
-            // currently-active one. KEK rotation (Phase 2 follow-up)
-            // re-wraps every DEK; until that ships, refuse rather than
-            // silently fail.
+        // Rows in a user realm written before per-realm keys shipped
+        // were wrapped under the master KEK; accept that kid as a
+        // bridge. The tenant-bound AAD still stops a row moved
+        // across realms from decrypting.
+        let unwrap_kek = if row.kek_kid == kek.kid() {
+            &kek
+        } else if row.kek_kid == master.kid() {
+            &master
+        } else {
             return Err(VaultError::Crypto(format!(
                 "row encrypted with KEK {kid} but service active KEK is {active}",
                 kid = row.kek_kid,
                 active = kek.kid()
             )));
-        }
-        let dek = kek.unwrap_dek(&WrappedDek::from_bytes(row.wrapped_dek.clone()))?;
+        };
+        let dek = unwrap_kek.unwrap_dek(&WrappedDek::from_bytes(row.wrapped_dek.clone()))?;
         let aad = path_aad(tenant_id, &row.path);
         let mut nonce = [0u8; 12];
         if row.nonce.len() != nonce.len() {
