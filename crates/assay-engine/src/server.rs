@@ -280,7 +280,7 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
 /// its own authentication.
 async fn admin_bearer_middleware<S: WorkflowStore + Clone + 'static>(
     axum::extract::State(state): axum::extract::State<EngineState<S>>,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let path = request.uri().path();
@@ -293,15 +293,20 @@ async fn admin_bearer_middleware<S: WorkflowStore + Clone + 'static>(
     // If auth is configured, accept admin bearer OR trusted JWT.
     // If auth is not configured at all (no AuthCtx), only the admin
     // bearer path is available — fall back to the strict check.
-    let outcome = match state.auth.as_ref() {
-        Some(auth) => assay_auth::gate::require_admin_or_jwt(request.headers(), auth, &keys)
-            .await
-            .map(|_| ()),
-        None => assay_auth::gate::require_admin_bearer(request.headers(), &keys),
+    let caller = match state.auth.as_ref() {
+        Some(auth) => {
+            match assay_auth::gate::require_admin_or_jwt(request.headers(), auth, &keys).await {
+                Ok(None) => assay_vault::ctx::VaultCaller::Admin,
+                Ok(Some(sub)) => assay_vault::ctx::VaultCaller::User(sub),
+                Err(r) => return *r,
+            }
+        }
+        None => match assay_auth::gate::require_admin_bearer(request.headers(), &keys) {
+            Ok(()) => assay_vault::ctx::VaultCaller::Admin,
+            Err(r) => return *r,
+        },
     };
-    if let Err(r) = outcome {
-        return *r;
-    }
+    request.extensions_mut().insert(caller);
     next.run(request).await
 }
 

@@ -116,6 +116,14 @@ pub(super) fn unauthorized(reason: &'static str) -> Response {
         .into_response()
 }
 
+pub(super) fn forbidden() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        axum::Json(serde_json::json!({"error": "forbidden"})),
+    )
+        .into_response()
+}
+
 pub(super) fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,

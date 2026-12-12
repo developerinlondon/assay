@@ -3,13 +3,13 @@
 //! adds session auth so individual users can manage their own.
 
 use axum::Router;
-use axum::extract::{FromRef, Path, Query, State};
+use axum::extract::{Extension, FromRef, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde::Deserialize;
 
-use crate::ctx::VaultCtx;
+use crate::ctx::{VaultCaller, VaultCtx};
 use crate::error::VaultError;
 use crate::items::Parent;
 use crate::router::vault_err_to_response;
@@ -81,6 +81,112 @@ fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+fn caller_of(caller: Option<Extension<VaultCaller>>) -> VaultCaller {
+    caller.map(|e| e.0).unwrap_or(VaultCaller::Admin)
+}
+
+fn forbidden() -> Response {
+    vault_err_to_response(VaultError::Forbidden)
+}
+
+async fn authorize_collection(
+    vault: &VaultCtx,
+    user_id: &str,
+    collection_id: &str,
+    creator_only: bool,
+) -> Result<(), VaultError> {
+    let store = vault.collections.as_ref().ok_or(VaultError::Forbidden)?;
+    let collection = store
+        .get_collection(collection_id)
+        .await?
+        .ok_or(VaultError::Forbidden)?;
+    if collection.created_by == user_id {
+        return Ok(());
+    }
+    if !creator_only && store.is_member(collection_id, user_id).await? {
+        return Ok(());
+    }
+    Err(VaultError::Forbidden)
+}
+
+async fn authorize_parent(
+    vault: &VaultCtx,
+    caller: &VaultCaller,
+    vault_id: Option<&str>,
+    collection_id: Option<&str>,
+) -> Result<(), VaultError> {
+    let Some(user_id) = caller.user_id() else {
+        return Ok(());
+    };
+    if let Some(vault_id) = vault_id {
+        let store = vault
+            .personal_vaults
+            .as_ref()
+            .ok_or(VaultError::Forbidden)?;
+        return match store.get_by_id(vault_id).await? {
+            Some(v) if v.owner_user == user_id => Ok(()),
+            _ => Err(VaultError::Forbidden),
+        };
+    }
+    if let Some(collection_id) = collection_id {
+        return authorize_collection(vault, user_id, collection_id, false).await;
+    }
+    Err(VaultError::Forbidden)
+}
+
+async fn authorize_item(
+    vault: &VaultCtx,
+    caller: &VaultCaller,
+    item: &crate::items::Item,
+) -> Result<(), VaultError> {
+    authorize_parent(
+        vault,
+        caller,
+        item.vault_id.as_deref(),
+        item.collection_id.as_deref(),
+    )
+    .await
+}
+
+fn personal_path_allowed(caller: &VaultCaller, user_id: &str) -> bool {
+    caller.user_id().is_none_or(|u| u == user_id)
+}
+
+async fn guard_collection(
+    vault: &VaultCtx,
+    caller: &VaultCaller,
+    collection_id: &str,
+    creator_only: bool,
+) -> Result<(), Response> {
+    match caller.user_id() {
+        None => Ok(()),
+        Some(u) => authorize_collection(vault, u, collection_id, creator_only)
+            .await
+            .map_err(|e| vault_err_to_response(e)),
+    }
+}
+
+async fn guard_item(
+    vault: &VaultCtx,
+    caller: &VaultCaller,
+    item: &crate::items::Item,
+) -> Result<(), Response> {
+    authorize_item(vault, caller, item)
+        .await
+        .map_err(|e| vault_err_to_response(e))
+}
+
+async fn guard_parent(
+    vault: &VaultCtx,
+    caller: &VaultCaller,
+    vault_id: Option<&str>,
+    collection_id: Option<&str>,
+) -> Result<(), Response> {
+    authorize_parent(vault, caller, vault_id, collection_id)
+        .await
+        .map_err(|e| vault_err_to_response(e))
+}
+
 // ─────────────────────────────────────────────────────────────
 // Personal vault
 // ─────────────────────────────────────────────────────────────
@@ -92,6 +198,7 @@ struct EnsureVaultBody {
 
 async fn ensure_personal_vault<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(user_id): Path<String>,
     axum::Json(body): axum::Json<EnsureVaultBody>,
 ) -> Response
@@ -99,6 +206,9 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if !personal_path_allowed(&caller_of(caller), &user_id) {
+        return forbidden();
+    }
     let store = match vault.personal_vaults.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("personal_vaults"),
@@ -120,12 +230,16 @@ where
 
 async fn get_personal_vault<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(user_id): Path<String>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if !personal_path_allowed(&caller_of(caller), &user_id) {
+        return forbidden();
+    }
     let store = match vault.personal_vaults.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("personal_vaults"),
@@ -151,6 +265,7 @@ struct CreateItemBody {
 
 async fn create_personal_item<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(user_id): Path<String>,
     axum::Json(body): axum::Json<CreateItemBody>,
 ) -> Response
@@ -158,6 +273,9 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if !personal_path_allowed(&caller_of(caller), &user_id) {
+        return forbidden();
+    }
     let pv = match vault.personal_vaults.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("personal_vaults"),
@@ -197,12 +315,16 @@ where
 
 async fn list_personal_items<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(user_id): Path<String>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if !personal_path_allowed(&caller_of(caller), &user_id) {
+        return forbidden();
+    }
     let pv = match vault.personal_vaults.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("personal_vaults"),
@@ -235,6 +357,7 @@ struct CreateCollectionBody {
 
 async fn create_collection<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     axum::Json(body): axum::Json<CreateCollectionBody>,
 ) -> Response
 where
@@ -245,9 +368,13 @@ where
         Some(s) => s.clone(),
         None => return unavailable("collections"),
     };
+    let created_by = caller_of(caller)
+        .user_id()
+        .map(str::to_string)
+        .unwrap_or(body.created_by);
     let id = new_id();
     match store
-        .create_collection(&id, body.org_id.as_deref(), &body.name, &body.created_by)
+        .create_collection(&id, body.org_id.as_deref(), &body.name, &created_by)
         .await
     {
         Ok(c) => (StatusCode::CREATED, axum::Json(c)).into_response(),
@@ -278,11 +405,18 @@ where
     }
 }
 
-async fn get_collection<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn get_collection<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, false).await {
+        return r;
+    }
     let store = match vault.collections.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("collections"),
@@ -294,11 +428,18 @@ where
     }
 }
 
-async fn delete_collection<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn delete_collection<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, true).await {
+        return r;
+    }
     let store = match vault.collections.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("collections"),
@@ -320,6 +461,7 @@ struct UpsertMemberBody {
 
 async fn upsert_member<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(id): Path<String>,
     axum::Json(body): axum::Json<UpsertMemberBody>,
 ) -> Response
@@ -327,6 +469,9 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, true).await {
+        return r;
+    }
     let store = match vault.collections.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("collections"),
@@ -352,11 +497,18 @@ where
     }
 }
 
-async fn list_members<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn list_members<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, false).await {
+        return r;
+    }
     let store = match vault.collections.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("collections"),
@@ -369,12 +521,16 @@ where
 
 async fn remove_member<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path((id, user_id)): Path<(String, String)>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &id, true).await {
+        return r;
+    }
     let store = match vault.collections.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("collections"),
@@ -392,6 +548,7 @@ where
 
 async fn create_collection_item<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(collection_id): Path<String>,
     axum::Json(body): axum::Json<CreateItemBody>,
 ) -> Response
@@ -399,6 +556,9 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &collection_id, false).await {
+        return r;
+    }
     let items = match vault.items.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("items"),
@@ -427,12 +587,16 @@ where
 
 async fn list_collection_items<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(collection_id): Path<String>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_collection(&vault, &caller_of(caller), &collection_id, false).await {
+        return r;
+    }
     let items = match vault.items.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("items"),
@@ -443,7 +607,11 @@ where
     }
 }
 
-async fn get_item<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn get_item<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
@@ -452,15 +620,20 @@ where
         Some(s) => s.clone(),
         None => return unavailable("items"),
     };
-    match store.get_item(&id).await {
-        Ok(Some(i)) => axum::Json(i).into_response(),
-        Ok(None) => vault_err_to_response(VaultError::NotFound),
-        Err(e) => vault_err_to_response(e),
+    let item = match store.get_item(&id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return vault_err_to_response(VaultError::NotFound),
+        Err(e) => return vault_err_to_response(e),
+    };
+    if let Err(r) = guard_item(&vault, &caller_of(caller), &item).await {
+        return r;
     }
+    axum::Json(item).into_response()
 }
 
 async fn update_item<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(id): Path<String>,
     axum::Json(body): axum::Json<CreateItemBody>,
 ) -> Response
@@ -472,6 +645,14 @@ where
         Some(s) => s.clone(),
         None => return unavailable("items"),
     };
+    let existing = match store.get_item(&id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return vault_err_to_response(VaultError::NotFound),
+        Err(e) => return vault_err_to_response(e),
+    };
+    if let Err(r) = guard_item(&vault, &caller_of(caller), &existing).await {
+        return r;
+    }
     let (ct, nonce) = match decode_pair(&body.ciphertext_b64, &body.nonce_b64) {
         Ok(p) => p,
         Err(e) => return vault_err_to_response(e),
@@ -493,7 +674,11 @@ where
     }
 }
 
-async fn delete_item<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn delete_item<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
@@ -502,6 +687,14 @@ where
         Some(s) => s.clone(),
         None => return unavailable("items"),
     };
+    let existing = match store.get_item(&id).await {
+        Ok(Some(i)) => i,
+        Ok(None) => return vault_err_to_response(VaultError::NotFound),
+        Err(e) => return vault_err_to_response(e),
+    };
+    if let Err(r) = guard_item(&vault, &caller_of(caller), &existing).await {
+        return r;
+    }
     match store.delete_item(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => vault_err_to_response(VaultError::NotFound),
@@ -530,12 +723,23 @@ struct RenameFolderBody {
 
 async fn create_folder<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     axum::Json(body): axum::Json<CreateFolderBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = guard_parent(
+        &vault,
+        &caller_of(caller),
+        body.vault_id.as_deref(),
+        body.collection_id.as_deref(),
+    )
+    .await
+    {
+        return r;
+    }
     let store = match vault.folders.as_ref() {
         Some(s) => s.clone(),
         None => return unavailable("folders"),
@@ -559,7 +763,11 @@ where
     }
 }
 
-async fn get_folder<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn get_folder<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
@@ -568,15 +776,27 @@ where
         Some(s) => s.clone(),
         None => return unavailable("folders"),
     };
-    match store.get_folder(&id).await {
-        Ok(Some(f)) => axum::Json(f).into_response(),
-        Ok(None) => vault_err_to_response(VaultError::NotFound),
-        Err(e) => vault_err_to_response(e),
+    let folder = match store.get_folder(&id).await {
+        Ok(Some(f)) => f,
+        Ok(None) => return vault_err_to_response(VaultError::NotFound),
+        Err(e) => return vault_err_to_response(e),
+    };
+    if let Err(r) = guard_parent(
+        &vault,
+        &caller_of(caller),
+        folder.vault_id.as_deref(),
+        folder.collection_id.as_deref(),
+    )
+    .await
+    {
+        return r;
     }
+    axum::Json(folder).into_response()
 }
 
 async fn rename_folder<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(id): Path<String>,
     axum::Json(body): axum::Json<RenameFolderBody>,
 ) -> Response
@@ -588,6 +808,21 @@ where
         Some(s) => s.clone(),
         None => return unavailable("folders"),
     };
+    let existing = match store.get_folder(&id).await {
+        Ok(Some(f)) => f,
+        Ok(None) => return vault_err_to_response(VaultError::NotFound),
+        Err(e) => return vault_err_to_response(e),
+    };
+    if let Err(r) = guard_parent(
+        &vault,
+        &caller_of(caller),
+        existing.vault_id.as_deref(),
+        existing.collection_id.as_deref(),
+    )
+    .await
+    {
+        return r;
+    }
     match store.rename_folder(&id, &body.name).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => vault_err_to_response(VaultError::NotFound),
@@ -595,7 +830,11 @@ where
     }
 }
 
-async fn delete_folder<S>(State(vault): State<VaultCtx>, Path(id): Path<String>) -> Response
+async fn delete_folder<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(id): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
@@ -604,6 +843,21 @@ where
         Some(s) => s.clone(),
         None => return unavailable("folders"),
     };
+    let existing = match store.get_folder(&id).await {
+        Ok(Some(f)) => f,
+        Ok(None) => return vault_err_to_response(VaultError::NotFound),
+        Err(e) => return vault_err_to_response(e),
+    };
+    if let Err(r) = guard_parent(
+        &vault,
+        &caller_of(caller),
+        existing.vault_id.as_deref(),
+        existing.collection_id.as_deref(),
+    )
+    .await
+    {
+        return r;
+    }
     match store.delete_folder(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => vault_err_to_response(VaultError::NotFound),
