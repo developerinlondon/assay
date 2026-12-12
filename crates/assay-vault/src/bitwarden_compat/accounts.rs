@@ -19,6 +19,7 @@ use axum::routing::post;
 use serde::{Deserialize, Serialize};
 
 use assay_auth::AuthCtx;
+use assay_auth::state::AdminApiKeys;
 
 use crate::ctx::VaultCaller;
 
@@ -32,6 +33,7 @@ pub fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
+    AdminApiKeys: FromRef<S>,
 {
     Router::new()
         .route("/api/accounts/prelogin", post(prelogin::<S>))
@@ -98,14 +100,18 @@ struct RegisterBody {
 
 async fn register<S>(
     State(auth): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
     caller: Option<Extension<VaultCaller>>,
+    headers: axum::http::HeaderMap,
     axum::Json(body): axum::Json<RegisterBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
+    AdminApiKeys: FromRef<S>,
 {
-    if !register_allowed(caller.as_ref().map(|e| &e.0)) {
+    let bearer_is_admin = assay_auth::gate::require_admin_bearer(&headers, &keys).is_ok();
+    if !bearer_is_admin && !register_allowed(caller.as_ref().map(|e| &e.0)) {
         return error_resp(
             StatusCode::FORBIDDEN,
             "forbidden",
