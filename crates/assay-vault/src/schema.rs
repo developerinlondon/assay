@@ -64,7 +64,8 @@ CREATE SCHEMA IF NOT EXISTS vault;
 
 -- ── S1: KV v2 ─────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS vault.kv_meta (
-    path           TEXT PRIMARY KEY,
+    tenant_id      TEXT NOT NULL DEFAULT '',
+    path           TEXT NOT NULL,
     latest_version BIGINT NOT NULL DEFAULT 0,
     custom_md      JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at     DOUBLE PRECISION NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()),
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS vault.kv_meta (
 -- and `nonce`. The path-and-version pair binds the AEAD's AAD so a
 -- ciphertext relocated to a different row fails to authenticate.
 CREATE TABLE IF NOT EXISTS vault.kv (
+    tenant_id   TEXT NOT NULL DEFAULT '',
     path        TEXT NOT NULL,
     version     BIGINT NOT NULL,
     ciphertext  BYTEA NOT NULL,
@@ -85,11 +87,22 @@ CREATE TABLE IF NOT EXISTS vault.kv (
     kek_kid     TEXT NOT NULL,
     deleted_at  DOUBLE PRECISION,
     destroyed   BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at  DOUBLE PRECISION NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW()),
-    PRIMARY KEY (path, version)
+    created_at  DOUBLE PRECISION NOT NULL DEFAULT EXTRACT(EPOCH FROM NOW())
 );
 CREATE INDEX IF NOT EXISTS idx_vault_kv_path
     ON vault.kv (path);
+
+-- Realm partition: pre-existing databases gain tenant_id ('' = the
+-- legacy operator realm) and trade their single-column primary keys
+-- for tenant-scoped unique indexes. Idempotent on every boot.
+ALTER TABLE vault.kv_meta ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault.kv ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE vault.kv_meta DROP CONSTRAINT IF EXISTS kv_meta_pkey;
+ALTER TABLE vault.kv DROP CONSTRAINT IF EXISTS kv_pkey;
+CREATE UNIQUE INDEX IF NOT EXISTS kv_meta_tenant_path_key
+    ON vault.kv_meta (tenant_id, path);
+CREATE UNIQUE INDEX IF NOT EXISTS kv_tenant_path_version_key
+    ON vault.kv (tenant_id, path, version);
 
 -- ── S2: transit ───────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS vault.transit_keys (
@@ -305,16 +318,19 @@ pub const SQLITE_DDL_V1: &[(&str, &str)] = &[
     (
         "kv_meta",
         "CREATE TABLE IF NOT EXISTS vault.kv_meta (
-            path           TEXT PRIMARY KEY,
+            tenant_id      TEXT NOT NULL DEFAULT '',
+            path           TEXT NOT NULL,
             latest_version INTEGER NOT NULL DEFAULT 0,
             custom_md      TEXT NOT NULL DEFAULT '{}',
             created_at     REAL NOT NULL,
-            updated_at     REAL NOT NULL
+            updated_at     REAL NOT NULL,
+            PRIMARY KEY (tenant_id, path)
         )",
     ),
     (
         "kv",
         "CREATE TABLE IF NOT EXISTS vault.kv (
+            tenant_id   TEXT NOT NULL DEFAULT '',
             path        TEXT NOT NULL,
             version     INTEGER NOT NULL,
             ciphertext  BLOB NOT NULL,
@@ -324,7 +340,7 @@ pub const SQLITE_DDL_V1: &[(&str, &str)] = &[
             deleted_at  REAL,
             destroyed   INTEGER NOT NULL DEFAULT 0,
             created_at  REAL NOT NULL,
-            PRIMARY KEY (path, version)
+            PRIMARY KEY (tenant_id, path, version)
         )",
     ),
     (
@@ -571,12 +587,73 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
                 .with_context(|| format!("vault sqlite migrate: {label}"))?;
         }
     }
+    ensure_sqlite_kv_realm(pool).await?;
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)
         .execute(pool)
         .await
         .context("record vault migration in engine.migrations")?;
+    Ok(())
+}
+
+/// Rebuild pre-realm SQLite KV tables with tenant-scoped primary
+/// keys. SQLite cannot alter a primary key in place, so existing
+/// rows are copied into fresh tables under the legacy tenant (`''`)
+/// and the old tables are swapped out. No-op once `tenant_id`
+/// exists (fresh databases are created in the new shape directly).
+#[cfg(feature = "backend-sqlite")]
+async fn ensure_sqlite_kv_realm(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let cols: Vec<(i64, String, String, i64, Option<String>, i64)> =
+        sqlx::query_as("PRAGMA vault.table_info(kv_meta)")
+            .fetch_all(pool)
+            .await
+            .context("inspect vault.kv_meta columns")?;
+    if cols.iter().any(|(_, name, _, _, _, _)| name == "tenant_id") {
+        return Ok(());
+    }
+    for stmt in [
+        "CREATE TABLE vault.kv_meta_realm (
+            tenant_id      TEXT NOT NULL DEFAULT '',
+            path           TEXT NOT NULL,
+            latest_version INTEGER NOT NULL DEFAULT 0,
+            custom_md      TEXT NOT NULL DEFAULT '{}',
+            created_at     REAL NOT NULL,
+            updated_at     REAL NOT NULL,
+            PRIMARY KEY (tenant_id, path)
+        )",
+        "INSERT INTO vault.kv_meta_realm
+            (tenant_id, path, latest_version, custom_md, created_at, updated_at)
+         SELECT '', path, latest_version, custom_md, created_at, updated_at
+           FROM vault.kv_meta",
+        "DROP TABLE vault.kv_meta",
+        "ALTER TABLE vault.kv_meta_realm RENAME TO kv_meta",
+        "CREATE TABLE vault.kv_realm (
+            tenant_id   TEXT NOT NULL DEFAULT '',
+            path        TEXT NOT NULL,
+            version     INTEGER NOT NULL,
+            ciphertext  BLOB NOT NULL,
+            nonce       BLOB NOT NULL,
+            wrapped_dek BLOB NOT NULL,
+            kek_kid     TEXT NOT NULL,
+            deleted_at  REAL,
+            destroyed   INTEGER NOT NULL DEFAULT 0,
+            created_at  REAL NOT NULL,
+            PRIMARY KEY (tenant_id, path, version)
+        )",
+        "INSERT INTO vault.kv_realm
+            (tenant_id, path, version, ciphertext, nonce, wrapped_dek, kek_kid, deleted_at, destroyed, created_at)
+         SELECT '', path, version, ciphertext, nonce, wrapped_dek, kek_kid, deleted_at, destroyed, created_at
+           FROM vault.kv",
+        "DROP TABLE vault.kv",
+        "ALTER TABLE vault.kv_realm RENAME TO kv",
+    ] {
+        sqlx::query(stmt)
+            .execute(pool)
+            .await
+            .with_context(|| format!("vault sqlite kv realm rebuild: {}", first_line(stmt)))?;
+    }
     Ok(())
 }
 

@@ -93,6 +93,14 @@ where
     gate(r)
 }
 
+pub(crate) fn kv_tenant_of(
+    caller: Option<axum::extract::Extension<crate::ctx::VaultCaller>>,
+) -> String {
+    caller
+        .map(|e| e.0.kv_tenant().to_string())
+        .unwrap_or_else(|| crate::ctx::LEGACY_TENANT_ID.to_string())
+}
+
 /// Map a [`crate::error::VaultError`] to an HTTP response. Centralised
 /// so KV and transit handlers stay terse.
 pub(crate) fn vault_err_to_response(e: crate::error::VaultError) -> Response {

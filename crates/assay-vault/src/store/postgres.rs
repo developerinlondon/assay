@@ -40,6 +40,7 @@ mod kv {
     impl KvStore for PgKvStore {
         async fn put_row(
             &self,
+            tenant_id: &str,
             path: &str,
             ciphertext: &[u8],
             nonce: &[u8],
@@ -53,17 +54,18 @@ mod kv {
             // custom_md. `custom_md = '{}'` keeps the existing row's md
             // so a vanilla PUT with no metadata is non-destructive.
             let new_version: i64 = sqlx::query_scalar(
-                "INSERT INTO vault.kv_meta (path, latest_version, custom_md, created_at, updated_at)
-                 VALUES ($1, 1, $2, EXTRACT(EPOCH FROM NOW()), EXTRACT(EPOCH FROM NOW()))
-                 ON CONFLICT (path) DO UPDATE
+                "INSERT INTO vault.kv_meta (tenant_id, path, latest_version, custom_md, created_at, updated_at)
+                 VALUES ($1, $2, 1, $3, EXTRACT(EPOCH FROM NOW()), EXTRACT(EPOCH FROM NOW()))
+                 ON CONFLICT (tenant_id, path) DO UPDATE
                    SET latest_version = vault.kv_meta.latest_version + 1,
                        custom_md = CASE
-                                     WHEN $2::jsonb = '{}'::jsonb THEN vault.kv_meta.custom_md
-                                     ELSE vault.kv_meta.custom_md || $2::jsonb
+                                     WHEN $3::jsonb = '{}'::jsonb THEN vault.kv_meta.custom_md
+                                     ELSE vault.kv_meta.custom_md || $3::jsonb
                                    END,
                        updated_at = EXTRACT(EPOCH FROM NOW())
                  RETURNING latest_version",
             )
+            .bind(tenant_id)
             .bind(path)
             .bind(custom_md)
             .fetch_one(&mut *tx)
@@ -72,9 +74,10 @@ mod kv {
 
             sqlx::query(
                 "INSERT INTO vault.kv
-                    (path, version, ciphertext, nonce, wrapped_dek, kek_kid)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                    (tenant_id, path, version, ciphertext, nonce, wrapped_dek, kek_kid)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
+            .bind(tenant_id)
             .bind(path)
             .bind(new_version)
             .bind(ciphertext)
@@ -89,19 +92,26 @@ mod kv {
             Ok(new_version)
         }
 
-        async fn get_row(&self, path: &str, version: i64) -> VaultResult<Option<KvRow>> {
+        async fn get_row(
+            &self,
+            tenant_id: &str,
+            path: &str,
+            version: i64,
+        ) -> VaultResult<Option<KvRow>> {
             let row: Option<(Vec<u8>, Vec<u8>, Vec<u8>, String, Option<f64>, bool, f64)> =
                 sqlx::query_as(
                     "SELECT ciphertext, nonce, wrapped_dek, kek_kid, deleted_at, destroyed, created_at
                        FROM vault.kv
-                      WHERE path = $1 AND version = $2",
+                      WHERE tenant_id = $1 AND path = $2 AND version = $3",
                 )
+                .bind(tenant_id)
                 .bind(path)
                 .bind(version)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(map_err("kv get_row"))?;
             Ok(row.map(|(ct, n, wd, kk, da, dst, ca)| KvRow {
+                tenant_id: tenant_id.to_string(),
                 path: path.to_string(),
                 version,
                 ciphertext: ct,
@@ -114,21 +124,23 @@ mod kv {
             }))
         }
 
-        async fn get_latest_row(&self, path: &str) -> VaultResult<Option<KvRow>> {
+        async fn get_latest_row(&self, tenant_id: &str, path: &str) -> VaultResult<Option<KvRow>> {
             let row: Option<(i64, Vec<u8>, Vec<u8>, Vec<u8>, String, Option<f64>, bool, f64)> =
                 sqlx::query_as(
                     "SELECT version, ciphertext, nonce, wrapped_dek, kek_kid, deleted_at, destroyed, created_at
                        FROM vault.kv
-                      WHERE path = $1
+                      WHERE tenant_id = $1 AND path = $2
                         AND destroyed = FALSE
                       ORDER BY version DESC
                       LIMIT 1",
                 )
+                .bind(tenant_id)
                 .bind(path)
                 .fetch_optional(&self.pool)
                 .await
                 .map_err(map_err("kv get_latest_row"))?;
             Ok(row.map(|(v, ct, n, wd, kk, da, dst, ca)| KvRow {
+                tenant_id: tenant_id.to_string(),
                 path: path.to_string(),
                 version: v,
                 ciphertext: ct,
@@ -141,14 +153,15 @@ mod kv {
             }))
         }
 
-        async fn list_meta(&self, prefix: &str) -> VaultResult<Vec<KvMeta>> {
+        async fn list_meta(&self, tenant_id: &str, prefix: &str) -> VaultResult<Vec<KvMeta>> {
             let pattern = format!("{}%", prefix.replace('%', "\\%").replace('_', "\\_"));
             let rows: Vec<(String, i64, Value, f64, f64)> = sqlx::query_as(
                 "SELECT path, latest_version, custom_md, created_at, updated_at
                    FROM vault.kv_meta
-                  WHERE path LIKE $1 ESCAPE '\\'
+                  WHERE tenant_id = $1 AND path LIKE $2 ESCAPE '\\'
                   ORDER BY path",
             )
+            .bind(tenant_id)
             .bind(pattern)
             .fetch_all(&self.pool)
             .await
@@ -167,12 +180,13 @@ mod kv {
                 .collect())
         }
 
-        async fn read_meta(&self, path: &str) -> VaultResult<Option<KvMeta>> {
+        async fn read_meta(&self, tenant_id: &str, path: &str) -> VaultResult<Option<KvMeta>> {
             let row: Option<(i64, Value, f64, f64)> = sqlx::query_as(
                 "SELECT latest_version, custom_md, created_at, updated_at
                    FROM vault.kv_meta
-                  WHERE path = $1",
+                  WHERE tenant_id = $1 AND path = $2",
             )
+            .bind(tenant_id)
             .bind(path)
             .fetch_optional(&self.pool)
             .await
@@ -188,18 +202,21 @@ mod kv {
 
         async fn soft_delete(
             &self,
+            tenant_id: &str,
             path: &str,
             version: i64,
             deleted_at: f64,
         ) -> VaultResult<bool> {
             let n = sqlx::query(
                 "UPDATE vault.kv
-                    SET deleted_at = $3
-                  WHERE path = $1
-                    AND version = $2
+                    SET deleted_at = $4
+                  WHERE tenant_id = $1
+                    AND path = $2
+                    AND version = $3
                     AND destroyed = FALSE
                     AND deleted_at IS NULL",
             )
+            .bind(tenant_id)
             .bind(path)
             .bind(version)
             .bind(deleted_at)
@@ -210,14 +227,15 @@ mod kv {
             Ok(n > 0)
         }
 
-        async fn destroy(&self, path: &str, version: i64) -> VaultResult<bool> {
+        async fn destroy(&self, tenant_id: &str, path: &str, version: i64) -> VaultResult<bool> {
             let n = sqlx::query(
                 "UPDATE vault.kv
                     SET destroyed = TRUE,
                         ciphertext = ''::bytea,
                         wrapped_dek = ''::bytea
-                  WHERE path = $1 AND version = $2 AND destroyed = FALSE",
+                  WHERE tenant_id = $1 AND path = $2 AND version = $3 AND destroyed = FALSE",
             )
+            .bind(tenant_id)
             .bind(path)
             .bind(version)
             .execute(&self.pool)
@@ -227,15 +245,17 @@ mod kv {
             Ok(n > 0)
         }
 
-        async fn undelete(&self, path: &str, version: i64) -> VaultResult<bool> {
+        async fn undelete(&self, tenant_id: &str, path: &str, version: i64) -> VaultResult<bool> {
             let n = sqlx::query(
                 "UPDATE vault.kv
                     SET deleted_at = NULL
-                  WHERE path = $1
-                    AND version = $2
+                  WHERE tenant_id = $1
+                    AND path = $2
+                    AND version = $3
                     AND destroyed = FALSE
                     AND deleted_at IS NOT NULL",
             )
+            .bind(tenant_id)
             .bind(path)
             .bind(version)
             .execute(&self.pool)

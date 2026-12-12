@@ -10,11 +10,12 @@ use axum::routing::{any, get};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ctx::{DynKvStore, VaultCtx};
+use crate::ctx::{DynKvStore, VaultCaller, VaultCtx};
 use crate::hashicorp_compat::{
     Mount, envelope, errors, kv_unconfigured, normalize_path, not_found, rfc3339, vault_error,
 };
 use crate::kv::{KvMeta, KvRead, KvService};
+use crate::router::kv_tenant_of;
 
 pub(super) fn router<S>() -> Router<S>
 where
@@ -48,6 +49,7 @@ impl ListQuery {
 async fn read_data<S>(
     State(vault): State<VaultCtx>,
     Extension(mount): Extension<Mount>,
+    caller: Option<Extension<VaultCaller>>,
     Path((requested_mount, path)): Path<(String, String)>,
     Query(q): Query<ReadQuery>,
 ) -> Response
@@ -59,12 +61,13 @@ where
         Ok(kv) => kv,
         Err(response) => return *response,
     };
+    let tenant_id = kv_tenant_of(caller);
     let path = normalize_path(&path);
-    let read = match kv.get(path, q.version).await {
+    let read = match kv.get_for_tenant(&tenant_id, path, q.version).await {
         Ok(read) => read,
         Err(e) => return vault_error(e),
     };
-    let metadata = version_metadata(&read, custom_metadata(kv, path).await);
+    let metadata = version_metadata(&read, custom_metadata(kv, &tenant_id, path).await);
 
     // A soft-deleted version answers 404 while still describing itself, so a
     // caller can tell "deleted at T" from "never existed".
@@ -89,6 +92,7 @@ async fn metadata<S>(
     method: Method,
     State(vault): State<VaultCtx>,
     Extension(mount): Extension<Mount>,
+    caller: Option<Extension<VaultCaller>>,
     Path((requested_mount, path)): Path<(String, String)>,
     Query(q): Query<ListQuery>,
 ) -> Response
@@ -96,13 +100,23 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    metadata_impl(method, vault, requested_mount, mount, path, q).await
+    metadata_impl(
+        method,
+        vault,
+        kv_tenant_of(caller),
+        requested_mount,
+        mount,
+        path,
+        q,
+    )
+    .await
 }
 
 async fn metadata_root<S>(
     method: Method,
     State(vault): State<VaultCtx>,
     Extension(mount): Extension<Mount>,
+    caller: Option<Extension<VaultCaller>>,
     Path(requested_mount): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> Response
@@ -110,12 +124,22 @@ where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    metadata_impl(method, vault, requested_mount, mount, String::new(), q).await
+    metadata_impl(
+        method,
+        vault,
+        kv_tenant_of(caller),
+        requested_mount,
+        mount,
+        String::new(),
+        q,
+    )
+    .await
 }
 
 async fn metadata_impl(
     method: Method,
     vault: VaultCtx,
+    tenant_id: String,
     requested_mount: String,
     mount: Mount,
     path: String,
@@ -131,26 +155,26 @@ async fn metadata_impl(
     };
     let path = normalize_path(&path);
     if is_list {
-        list_children(kv, path).await
+        list_children(kv, &tenant_id, path).await
     } else {
-        read_metadata(kv, path).await
+        read_metadata(kv, &tenant_id, path).await
     }
 }
 
-async fn read_metadata(kv: &KvService<DynKvStore>, path: &str) -> Response {
-    match kv.read_meta(path).await {
+async fn read_metadata(kv: &KvService<DynKvStore>, tenant_id: &str, path: &str) -> Response {
+    match kv.read_meta_for_tenant(tenant_id, path).await {
         Ok(meta) => axum::Json(envelope(path_metadata(&meta))).into_response(),
         Err(e) => vault_error(e),
     }
 }
 
-async fn list_children(kv: &KvService<DynKvStore>, path: &str) -> Response {
+async fn list_children(kv: &KvService<DynKvStore>, tenant_id: &str, path: &str) -> Response {
     let prefix = if path.is_empty() {
         String::new()
     } else {
         format!("{path}/")
     };
-    let metas = match kv.list(&prefix).await {
+    let metas = match kv.list_for_tenant(tenant_id, &prefix).await {
         Ok(metas) => metas,
         Err(e) => return vault_error(e),
     };
@@ -223,8 +247,8 @@ fn path_metadata(meta: &KvMeta) -> Value {
     })
 }
 
-async fn custom_metadata(kv: &KvService<DynKvStore>, path: &str) -> Value {
-    match kv.read_meta(path).await {
+async fn custom_metadata(kv: &KvService<DynKvStore>, tenant_id: &str, path: &str) -> Value {
+    match kv.read_meta_for_tenant(tenant_id, path).await {
         Ok(meta) => custom_md_or_null(meta.custom_md),
         Err(_) => Value::Null,
     }

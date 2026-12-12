@@ -20,14 +20,14 @@
 //! plan-locked shape.
 
 use axum::Router;
-use axum::extract::{FromRef, Path, Query, State};
+use axum::extract::{Extension, FromRef, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ctx::{DynKvStore, VaultCtx};
+use crate::ctx::{DynKvStore, VaultCaller, VaultCtx};
 use crate::error::VaultError;
 use crate::router::vault_err_to_response;
 
@@ -58,6 +58,8 @@ struct PutBody {
     custom_md: Value,
 }
 
+use crate::router::kv_tenant_of as tenant_of;
+
 fn empty_obj() -> Value {
     Value::Object(Default::default())
 }
@@ -84,6 +86,7 @@ struct VersionQuery {
 
 async fn put_kv<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(path): Path<String>,
     axum::Json(body): axum::Json<PutBody>,
 ) -> Response
@@ -95,7 +98,15 @@ where
         Some(k) => k,
         None => return service_unavailable("kv"),
     };
-    match kv.put(&path, body.data.as_bytes(), body.custom_md).await {
+    match kv
+        .put_for_tenant(
+            &tenant_of(caller),
+            &path,
+            body.data.as_bytes(),
+            body.custom_md,
+        )
+        .await
+    {
         Ok(version) => (
             StatusCode::CREATED,
             axum::Json(PutResponse { path, version }),
@@ -107,6 +118,7 @@ where
 
 async fn get_kv<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(path): Path<String>,
     Query(q): Query<VersionQuery>,
 ) -> Response
@@ -118,7 +130,10 @@ where
         Some(k) => k,
         None => return service_unavailable("kv"),
     };
-    match kv.get(&path, q.version).await {
+    match kv
+        .get_for_tenant(&tenant_of(caller), &path, q.version)
+        .await
+    {
         Ok(read) => {
             let data = match String::from_utf8(read.plaintext) {
                 Ok(s) => s,
@@ -143,6 +158,7 @@ where
 
 async fn delete_kv<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(path): Path<String>,
     Query(q): Query<VersionQuery>,
 ) -> Response
@@ -162,7 +178,10 @@ where
             ));
         }
     };
-    match kv.soft_delete(&path, version).await {
+    match kv
+        .soft_delete_for_tenant(&tenant_of(caller), &path, version)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => vault_err_to_response(e),
     }
@@ -170,6 +189,7 @@ where
 
 async fn destroy_kv<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(path): Path<String>,
     Query(q): Query<VersionQuery>,
 ) -> Response
@@ -189,7 +209,10 @@ where
             ));
         }
     };
-    match kv.destroy(&path, version).await {
+    match kv
+        .destroy_for_tenant(&tenant_of(caller), &path, version)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => vault_err_to_response(e),
     }
@@ -197,6 +220,7 @@ where
 
 async fn undelete_kv<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     Path(path): Path<String>,
     Query(q): Query<VersionQuery>,
 ) -> Response
@@ -216,40 +240,54 @@ where
             ));
         }
     };
-    match kv.undelete(&path, version).await {
+    match kv
+        .undelete_for_tenant(&tenant_of(caller), &path, version)
+        .await
+    {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => vault_err_to_response(e),
     }
 }
 
-async fn list_kv<S>(State(vault): State<VaultCtx>, Path(prefix): Path<String>) -> Response
+async fn list_kv<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(prefix): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    list_impl(&vault, &prefix).await
+    list_impl(&vault, &tenant_of(caller), &prefix).await
 }
 
-async fn list_kv_root<S>(State(vault): State<VaultCtx>) -> Response
+async fn list_kv_root<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
-    list_impl(&vault, "").await
+    list_impl(&vault, &tenant_of(caller), "").await
 }
 
-async fn list_impl(vault: &VaultCtx, prefix: &str) -> Response {
+async fn list_impl(vault: &VaultCtx, tenant_id: &str, prefix: &str) -> Response {
     let kv = match vault.kv.as_ref() {
         Some(k) => k,
         None => return service_unavailable("kv"),
     };
-    match kv.list(prefix).await {
+    match kv.list_for_tenant(tenant_id, prefix).await {
         Ok(entries) => axum::Json(serde_json::json!({ "entries": entries })).into_response(),
         Err(e) => vault_err_to_response(e),
     }
 }
 
-async fn meta_kv<S>(State(vault): State<VaultCtx>, Path(path): Path<String>) -> Response
+async fn meta_kv<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+    Path(path): Path<String>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
@@ -258,7 +296,7 @@ where
         Some(k) => k,
         None => return service_unavailable("kv"),
     };
-    match kv.read_meta(&path).await {
+    match kv.read_meta_for_tenant(&tenant_of(caller), &path).await {
         Ok(m) => axum::Json(m).into_response(),
         Err(e) => vault_err_to_response(e),
     }
