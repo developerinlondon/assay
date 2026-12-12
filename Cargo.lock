@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "assay-engine"
-version = "0.5.24"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "assay-auth",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "assay-lua"
-version = "0.22.1"
+version = "0.22.2"
 dependencies = [
  "anyhow",
  "assay-authz",
@@ -410,7 +410,7 @@ dependencies = [
 
 [[package]]
 name = "assay-vault"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aes-gcm-siv",
  "anyhow",
