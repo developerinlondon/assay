@@ -12,18 +12,28 @@
 //! Ride on assay-auth's existing UserStore + PasswordHasher.
 
 use axum::Router;
-use axum::extract::{FromRef, State};
+use axum::extract::{Extension, FromRef, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde::{Deserialize, Serialize};
 
 use assay_auth::AuthCtx;
+use assay_auth::state::AdminApiKeys;
+
+use crate::ctx::VaultCaller;
+
+fn register_allowed(caller: Option<&VaultCaller>) -> bool {
+    // This router mounts at the engine root with no gate middleware,
+    // so an absent identity must fail closed here.
+    matches!(caller, Some(VaultCaller::Admin))
+}
 
 pub fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
+    AdminApiKeys: FromRef<S>,
 {
     Router::new()
         .route("/api/accounts/prelogin", post(prelogin::<S>))
@@ -90,12 +100,24 @@ struct RegisterBody {
 
 async fn register<S>(
     State(auth): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    caller: Option<Extension<VaultCaller>>,
+    headers: axum::http::HeaderMap,
     axum::Json(body): axum::Json<RegisterBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
+    AdminApiKeys: FromRef<S>,
 {
+    let bearer_is_admin = assay_auth::gate::require_admin_bearer(&headers, &keys).is_ok();
+    if !bearer_is_admin && !register_allowed(caller.as_ref().map(|e| &e.0)) {
+        return error_resp(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "registration is operator-only; accounts are provisioned by an administrator",
+        );
+    }
     // Conflict: user already exists.
     if let Ok(Some(_)) = auth.users.get_user_by_email(&body.email).await {
         return error_resp(
@@ -158,4 +180,18 @@ fn error_resp(status: StatusCode, code: &'static str, message: &'static str) -> 
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_requires_admin_caller() {
+        assert!(register_allowed(Some(&VaultCaller::Admin)));
+        assert!(!register_allowed(Some(&VaultCaller::User(
+            "mallory".into()
+        ))));
+        assert!(!register_allowed(None));
+    }
 }

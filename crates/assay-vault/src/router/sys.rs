@@ -6,15 +6,15 @@
 //! sealed vault if every endpoint refuses sealed access).
 
 use axum::Router;
-use axum::extract::{FromRef, State};
+use axum::extract::{Extension, FromRef, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
 
-use crate::ctx::VaultCtx;
+use crate::ctx::{VaultCaller, VaultCtx};
 use crate::error::VaultError;
-use crate::router::vault_err_to_response;
+use crate::router::{require_admin, vault_err_to_response};
 
 pub fn router<S>() -> Router<S>
 where
@@ -48,12 +48,16 @@ struct InitResponse {
 
 async fn init_op<S>(
     State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
     axum::Json(body): axum::Json<InitBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let store = match vault.seal_store.as_ref() {
         Some(s) => s.clone(),
         None => {
@@ -97,11 +101,17 @@ struct SealStatusResponse {
     share_count: Option<u8>,
 }
 
-async fn seal_status<S>(State(vault): State<VaultCtx>) -> Response
+async fn seal_status<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     let st = vault.seal_state.status();
     axum::Json(SealStatusResponse {
         sealed: st.sealed,
@@ -114,11 +124,17 @@ where
     .into_response()
 }
 
-async fn seal_op<S>(State(vault): State<VaultCtx>) -> Response
+async fn seal_op<S>(
+    State(vault): State<VaultCtx>,
+    caller: Option<Extension<VaultCaller>>,
+) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     if let Err(e) = vault.seal_state.seal() {
         return vault_err_to_response(e);
     }
@@ -138,12 +154,16 @@ async fn unseal_op<S>(
     #[cfg_attr(not(feature = "vault-sealing-shamir"), allow(unused_variables))] State(vault): State<
         VaultCtx,
     >,
+    caller: Option<Extension<VaultCaller>>,
     axum::Json(body): axum::Json<UnsealBody>,
 ) -> Response
 where
     S: Clone + Send + Sync + 'static,
     VaultCtx: FromRef<S>,
 {
+    if let Err(r) = require_admin(caller) {
+        return r;
+    }
     #[cfg(feature = "vault-sealing-shamir")]
     {
         let share_bytes = match data_encoding::BASE64.decode(body.share_b64.as_bytes()) {

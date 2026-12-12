@@ -93,6 +93,17 @@ where
     gate(r)
 }
 
+pub(crate) fn require_admin(
+    caller: Option<axum::extract::Extension<crate::ctx::VaultCaller>>,
+) -> Result<(), Response> {
+    match caller {
+        Some(axum::extract::Extension(crate::ctx::VaultCaller::User(_))) => {
+            Err(vault_err_to_response(crate::error::VaultError::Forbidden))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn kv_tenant_of(
     caller: Option<axum::extract::Extension<crate::ctx::VaultCaller>>,
 ) -> String {
@@ -122,4 +133,21 @@ pub(crate) fn vault_err_to_response(e: crate::error::VaultError) -> Response {
         })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::Extension;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn require_admin_rejects_jwt_user_only() {
+        let user = require_admin(Some(Extension(crate::ctx::VaultCaller::User(
+            "mallory".into(),
+        ))));
+        assert_eq!(user.unwrap_err().status(), StatusCode::FORBIDDEN);
+        assert!(require_admin(Some(Extension(crate::ctx::VaultCaller::Admin))).is_ok());
+        assert!(require_admin(None).is_ok());
+    }
 }

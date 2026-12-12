@@ -591,9 +591,22 @@ async fn engine_smoke_sqlite() {
     assert_eq!(body["KdfIterations"], 3);
     assert_eq!(body["KdfMemory"], 64);
 
-    // 2. Register the user.
+    // 1b. Anonymous registration is refused (operator-only route).
     let r = client2
         .post(engine2.url("/api/accounts/register"))
+        .json(&serde_json::json!({
+            "Email": "anon@example.com",
+            "MasterPasswordHash": bw_password,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403, "anonymous register must be refused");
+
+    // 2. Register the user (operator-only: admin bearer required).
+    let r = client2
+        .post(engine2.url("/api/accounts/register"))
+        .header("Authorization", admin_bearer)
         .json(&serde_json::json!({
             "Email": bw_email,
             "Name": "Smoke User",
@@ -607,6 +620,7 @@ async fn engine_smoke_sqlite() {
     // 3. Re-register the same email → 400.
     let r = client2
         .post(engine2.url("/api/accounts/register"))
+        .header("Authorization", admin_bearer)
         .json(&serde_json::json!({
             "Email": bw_email,
             "MasterPasswordHash": bw_password,
