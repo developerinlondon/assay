@@ -153,6 +153,61 @@ impl KekHandle {
         dek.copy_from_slice(&pt);
         Ok(dek)
     }
+
+    /// Derive the KEK for one tenant realm from this master KEK.
+    /// HKDF-SHA256 binds the tenant id into the info string, so each
+    /// realm wraps DEKs under its own key material, derivable
+    /// deterministically across restarts with nothing stored.
+    /// The legacy realm (`""`) returns this handle unchanged, so
+    /// pre-realm rows unwrap byte-identically with no migration.
+    pub fn realm_handle(&self, tenant_id: &str) -> KekHandle {
+        if tenant_id.is_empty() {
+            return self.clone();
+        }
+        let mut info = Vec::with_capacity(32 + tenant_id.len());
+        info.extend_from_slice(b"assay-vault-realm-kek/v1");
+        info.push(0);
+        info.extend_from_slice(tenant_id.as_bytes());
+        let derived = hkdf_sha256_32(&self.inner.key, &info);
+        KekHandle::from_bytes(format!("{}#realm:{}", self.inner.kid, tenant_id), derived)
+    }
+}
+
+/// HKDF-SHA256 (RFC 5869) for a 32-byte output: extract with a zero
+/// salt, then one expand block. Hand-rolled over `sha2` so deriving
+/// a realm key needs no extra dependency.
+fn hkdf_sha256_32(ikm: &[u8; KEY_LEN], info: &[u8]) -> [u8; KEY_LEN] {
+    let prk = hmac_sha256(&[0u8; 32], ikm);
+    let mut msg = Vec::with_capacity(info.len() + 1);
+    msg.extend_from_slice(info);
+    msg.push(1);
+    hmac_sha256(&prk, &msg)
+}
+
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK_LEN: usize = 64;
+    let mut key_block = [0u8; BLOCK_LEN];
+    if key.len() > BLOCK_LEN {
+        let hashed = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    for byte in key_block.iter_mut() {
+        *byte ^= 0x36;
+    }
+    inner.update(key_block);
+    inner.update(msg);
+    let inner_hash = inner.finalize();
+    let mut outer = Sha256::new();
+    for byte in key_block.iter_mut() {
+        *byte ^= 0x36 ^ 0x5c;
+    }
+    outer.update(key_block);
+    outer.update(inner_hash);
+    outer.finalize().into()
 }
 
 /// Content-address a KEK by hashing the public key material so different
@@ -210,6 +265,51 @@ mod tests {
         let kek_b = KekHandle::from_bytes(kid, key_b);
         let wrapped = kek_a.wrap_dek(&random_dek()).unwrap();
         assert!(kek_b.unwrap_dek(&wrapped).is_err());
+    }
+
+    #[test]
+    fn hmac_sha256_matches_known_vector() {
+        // Widely published HMAC-SHA256 test vector (key = "key").
+        let mac = hmac_sha256(b"key", b"The quick brown fox jumps over the lazy dog");
+        let hex: String = mac.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+        );
+    }
+
+    #[test]
+    fn legacy_realm_handle_is_the_master_handle() {
+        let master = KekHandle::generate_ephemeral();
+        let legacy = master.realm_handle("");
+        assert_eq!(legacy.kid(), master.kid());
+        let dek = random_dek();
+        let wrapped = master.wrap_dek(&dek).unwrap();
+        assert_eq!(legacy.unwrap_dek(&wrapped).unwrap(), dek);
+    }
+
+    #[test]
+    fn realm_handles_are_isolated_and_deterministic() {
+        let master = KekHandle::from_bytes("kek-main", [7u8; KEY_LEN]);
+        let alice = master.realm_handle("alice");
+        let bob = master.realm_handle("bob");
+        assert_eq!(alice.kid(), "kek-main#realm:alice");
+        assert_ne!(alice.kid(), bob.kid());
+        let dek = random_dek();
+        let wrapped = alice.wrap_dek(&dek).unwrap();
+        assert!(
+            bob.unwrap_dek(&wrapped).is_err(),
+            "bob must not unwrap alice"
+        );
+        assert!(
+            master.unwrap_dek(&wrapped).is_err(),
+            "master must not unwrap a realm-wrapped DEK"
+        );
+        // Same master bytes + tenant derive the same handle after a
+        // restart, so stored rows stay readable with nothing persisted.
+        let restarted = KekHandle::from_bytes("kek-main", [7u8; KEY_LEN]);
+        let alice2 = restarted.realm_handle("alice");
+        assert_eq!(alice2.unwrap_dek(&wrapped).unwrap(), dek);
     }
 
     #[test]
