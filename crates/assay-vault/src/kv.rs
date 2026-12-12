@@ -30,6 +30,7 @@ use crate::error::{Result, VaultError};
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct KvRow {
+    pub tenant_id: String,
     pub path: String,
     pub version: i64,
     pub ciphertext: Vec<u8>,
@@ -63,6 +64,7 @@ pub trait KvStore: Send + Sync + 'static {
     /// allocated version.
     async fn put_row(
         &self,
+        tenant_id: &str,
         path: &str,
         ciphertext: &[u8],
         nonce: &[u8],
@@ -74,33 +76,39 @@ pub trait KvStore: Send + Sync + 'static {
     /// Fetch a specific version. Returns None if the row never existed
     /// or was hard-destroyed (soft-deleted rows are still returned —
     /// the caller decides how to interpret `deleted_at`).
-    async fn get_row(&self, path: &str, version: i64) -> Result<Option<KvRow>>;
+    async fn get_row(&self, tenant_id: &str, path: &str, version: i64) -> Result<Option<KvRow>>;
 
     /// Fetch the latest non-destroyed row for `path`. The latest version
     /// being soft-deleted IS returned (with `deleted_at` set); call sites
     /// that want strict "live latest" semantics filter `deleted_at`
     /// themselves.
-    async fn get_latest_row(&self, path: &str) -> Result<Option<KvRow>>;
+    async fn get_latest_row(&self, tenant_id: &str, path: &str) -> Result<Option<KvRow>>;
 
     /// List path metadata under a prefix. Empty prefix lists every path.
-    async fn list_meta(&self, prefix: &str) -> Result<Vec<KvMeta>>;
+    async fn list_meta(&self, tenant_id: &str, prefix: &str) -> Result<Vec<KvMeta>>;
 
     /// Read one path's metadata.
-    async fn read_meta(&self, path: &str) -> Result<Option<KvMeta>>;
+    async fn read_meta(&self, tenant_id: &str, path: &str) -> Result<Option<KvMeta>>;
 
     /// Soft-delete: set `deleted_at`. Idempotent. Returns whether a row
     /// was modified (false = already soft-deleted or hard-destroyed).
-    async fn soft_delete(&self, path: &str, version: i64, deleted_at: f64) -> Result<bool>;
+    async fn soft_delete(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: i64,
+        deleted_at: f64,
+    ) -> Result<bool>;
 
     /// Hard-destroy: zero out the ciphertext + wrapped_dek bytes and
     /// set `destroyed = TRUE`. The row stays so an audit trail can
     /// still answer "did v3 ever exist?" — only the secret material
     /// goes. Idempotent.
-    async fn destroy(&self, path: &str, version: i64) -> Result<bool>;
+    async fn destroy(&self, tenant_id: &str, path: &str, version: i64) -> Result<bool>;
 
     /// Reverse a soft-delete. Errors if the version was hard-destroyed
     /// — destroyed material can't be undone.
-    async fn undelete(&self, path: &str, version: i64) -> Result<bool>;
+    async fn undelete(&self, tenant_id: &str, path: &str, version: i64) -> Result<bool>;
 }
 
 /// Decrypted read result.
@@ -146,20 +154,35 @@ impl<S: KvStore> KvService<S> {
             .map(|h| h.kid().to_string())
     }
 
-    /// Encrypt and store a new version of `path`. Returns the allocated
-    /// version. `custom_md` is merged into the path-level metadata; pass
-    /// `Value::Null` or `serde_json::json!({})` to leave it untouched.
+    /// Encrypt and store a new version of `path` in the legacy
+    /// operator realm. See [`KvService::put_for_tenant`].
     pub async fn put(&self, path: &str, plaintext: &[u8], custom_md: Value) -> Result<i64> {
+        self.put_for_tenant(crate::ctx::LEGACY_TENANT_ID, path, plaintext, custom_md)
+            .await
+    }
+
+    /// Encrypt and store a new version of `path` inside `tenant_id`'s
+    /// realm. Returns the allocated version. `custom_md` is merged
+    /// into the path-level metadata; pass `Value::Null` or
+    /// `serde_json::json!({})` to leave it untouched.
+    pub async fn put_for_tenant(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        plaintext: &[u8],
+        custom_md: Value,
+    ) -> Result<i64> {
         validate_path(path)?;
         let kek = self.seal_state.require_unsealed()?;
         let dek = random_dek();
         let nonce = random_nonce();
-        let aad = path_aad(path);
+        let aad = path_aad(tenant_id, path);
         let ciphertext = encrypt(&dek, &nonce, &aad, plaintext)?;
         let wrapped = kek.wrap_dek(&dek)?;
         let version = self
             .store
             .put_row(
+                tenant_id,
                 path,
                 &ciphertext,
                 &nonce,
@@ -176,11 +199,22 @@ impl<S: KvStore> KvService<S> {
     /// exist; soft-deleted versions are returned with `deleted_at` set
     /// so the caller can choose to surface "this secret was deleted".
     pub async fn get(&self, path: &str, version: Option<i64>) -> Result<KvRead> {
+        self.get_for_tenant(crate::ctx::LEGACY_TENANT_ID, path, version)
+            .await
+    }
+
+    /// Read inside `tenant_id`'s realm. See [`KvService::get`].
+    pub async fn get_for_tenant(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: Option<i64>,
+    ) -> Result<KvRead> {
         validate_path(path)?;
         let kek = self.seal_state.require_unsealed()?;
         let row = match version {
-            Some(v) => self.store.get_row(path, v).await?,
-            None => self.store.get_latest_row(path).await?,
+            Some(v) => self.store.get_row(tenant_id, path, v).await?,
+            None => self.store.get_latest_row(tenant_id, path).await?,
         };
         let row = row.ok_or(VaultError::NotFound)?;
         if row.destroyed {
@@ -198,7 +232,7 @@ impl<S: KvStore> KvService<S> {
             )));
         }
         let dek = kek.unwrap_dek(&WrappedDek::from_bytes(row.wrapped_dek.clone()))?;
-        let aad = path_aad(&row.path);
+        let aad = path_aad(tenant_id, &row.path);
         let mut nonce = [0u8; 12];
         if row.nonce.len() != nonce.len() {
             return Err(VaultError::Crypto(format!(
@@ -218,21 +252,44 @@ impl<S: KvStore> KvService<S> {
     }
 
     pub async fn list(&self, prefix: &str) -> Result<Vec<KvMeta>> {
-        self.store.list_meta(prefix).await
+        self.list_for_tenant(crate::ctx::LEGACY_TENANT_ID, prefix)
+            .await
+    }
+
+    pub async fn list_for_tenant(&self, tenant_id: &str, prefix: &str) -> Result<Vec<KvMeta>> {
+        self.store.list_meta(tenant_id, prefix).await
     }
 
     pub async fn read_meta(&self, path: &str) -> Result<KvMeta> {
+        self.read_meta_for_tenant(crate::ctx::LEGACY_TENANT_ID, path)
+            .await
+    }
+
+    pub async fn read_meta_for_tenant(&self, tenant_id: &str, path: &str) -> Result<KvMeta> {
         validate_path(path)?;
         self.store
-            .read_meta(path)
+            .read_meta(tenant_id, path)
             .await?
             .ok_or(VaultError::NotFound)
     }
 
     pub async fn soft_delete(&self, path: &str, version: i64) -> Result<()> {
+        self.soft_delete_for_tenant(crate::ctx::LEGACY_TENANT_ID, path, version)
+            .await
+    }
+
+    pub async fn soft_delete_for_tenant(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: i64,
+    ) -> Result<()> {
         validate_path(path)?;
         let now = unix_now();
-        let modified = self.store.soft_delete(path, version, now).await?;
+        let modified = self
+            .store
+            .soft_delete(tenant_id, path, version, now)
+            .await?;
         if !modified {
             return Err(VaultError::NotFound);
         }
@@ -240,8 +297,18 @@ impl<S: KvStore> KvService<S> {
     }
 
     pub async fn destroy(&self, path: &str, version: i64) -> Result<()> {
+        self.destroy_for_tenant(crate::ctx::LEGACY_TENANT_ID, path, version)
+            .await
+    }
+
+    pub async fn destroy_for_tenant(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: i64,
+    ) -> Result<()> {
         validate_path(path)?;
-        let modified = self.store.destroy(path, version).await?;
+        let modified = self.store.destroy(tenant_id, path, version).await?;
         if !modified {
             return Err(VaultError::NotFound);
         }
@@ -249,8 +316,18 @@ impl<S: KvStore> KvService<S> {
     }
 
     pub async fn undelete(&self, path: &str, version: i64) -> Result<()> {
+        self.undelete_for_tenant(crate::ctx::LEGACY_TENANT_ID, path, version)
+            .await
+    }
+
+    pub async fn undelete_for_tenant(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: i64,
+    ) -> Result<()> {
         validate_path(path)?;
-        let modified = self.store.undelete(path, version).await?;
+        let modified = self.store.undelete(tenant_id, path, version).await?;
         if !modified {
             return Err(VaultError::NotFound);
         }
@@ -263,9 +340,21 @@ impl<S: KvStore> KvService<S> {
 /// to authenticate. Phase 2 may extend this with the KEK kid; we keep
 /// it minimal for now so KV operations don't depend on KEK rotation
 /// state.
-fn path_aad(path: &str) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(b"vault.kv:".len() + path.len());
+fn path_aad(tenant_id: &str, path: &str) -> Vec<u8> {
+    // Legacy-realm rows keep the pre-realm AAD byte-for-byte so rows
+    // written before the partition still decrypt. Tenanted rows bind
+    // the tenant into the tag: a row moved across realms (or paths)
+    // fails authentication.
+    if tenant_id.is_empty() {
+        let mut buf = Vec::with_capacity(b"vault.kv:".len() + path.len());
+        buf.extend_from_slice(b"vault.kv:");
+        buf.extend_from_slice(path.as_bytes());
+        return buf;
+    }
+    let mut buf = Vec::with_capacity(b"vault.kv:".len() + tenant_id.len() + 1 + path.len());
     buf.extend_from_slice(b"vault.kv:");
+    buf.extend_from_slice(tenant_id.as_bytes());
+    buf.push(b':');
     buf.extend_from_slice(path.as_bytes());
     buf
 }
@@ -300,10 +389,19 @@ mod tests {
 
     #[test]
     fn path_aad_includes_path() {
-        let a = path_aad("foo");
-        let b = path_aad("bar");
+        let a = path_aad("", "foo");
+        let b = path_aad("", "bar");
         assert_ne!(a, b);
         assert!(a.starts_with(b"vault.kv:"));
+        assert_eq!(a, b"vault.kv:foo", "legacy AAD shape is unchanged");
+    }
+
+    #[test]
+    fn path_aad_binds_tenant() {
+        let alice = path_aad("alice", "foo");
+        let bob = path_aad("bob", "foo");
+        assert_ne!(alice, bob);
+        assert_ne!(alice, path_aad("", "foo"));
     }
 
     #[test]

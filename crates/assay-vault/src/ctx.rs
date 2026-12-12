@@ -25,6 +25,11 @@ use crate::transit::{TransitService, TransitStore};
 /// Composes into the engine's central state struct via
 /// `axum::extract::FromRef`. Cheap to clone — every service is
 /// `Arc`-shared underneath the type-erased trait object.
+/// Machine-KV realm for operator-plane rows written before per-user
+/// realms existed. Admin and in-process service callers live here;
+/// JWT callers get their own realm keyed by subject.
+pub const LEGACY_TENANT_ID: &str = "";
+
 /// Caller identity from the engine gate middleware: admin api-key
 /// collapses to [`VaultCaller::Admin`]; a trusted JWT to
 /// [`VaultCaller::User`] carrying its `sub`. Handlers enforce
@@ -45,6 +50,12 @@ impl VaultCaller {
             VaultCaller::Admin => None,
             VaultCaller::User(u) => Some(u),
         }
+    }
+
+    /// Machine-KV realm for this caller: the user id, or the legacy
+    /// operator realm (`""`) for admin / identity-less callers.
+    pub fn kv_tenant(&self) -> &str {
+        self.user_id().unwrap_or(LEGACY_TENANT_ID)
     }
 }
 
@@ -284,6 +295,7 @@ pub type DynTransitStore = Arc<dyn TransitStore>;
 impl KvStore for DynKvStore {
     async fn put_row(
         &self,
+        tenant_id: &str,
         path: &str,
         ciphertext: &[u8],
         nonce: &[u8],
@@ -292,38 +304,72 @@ impl KvStore for DynKvStore {
         custom_md: &serde_json::Value,
     ) -> crate::error::Result<i64> {
         (**self)
-            .put_row(path, ciphertext, nonce, wrapped_dek, kek_kid, custom_md)
+            .put_row(
+                tenant_id,
+                path,
+                ciphertext,
+                nonce,
+                wrapped_dek,
+                kek_kid,
+                custom_md,
+            )
             .await
     }
     async fn get_row(
         &self,
+        tenant_id: &str,
         path: &str,
         version: i64,
     ) -> crate::error::Result<Option<crate::kv::KvRow>> {
-        (**self).get_row(path, version).await
+        (**self).get_row(tenant_id, path, version).await
     }
-    async fn get_latest_row(&self, path: &str) -> crate::error::Result<Option<crate::kv::KvRow>> {
-        (**self).get_latest_row(path).await
+    async fn get_latest_row(
+        &self,
+        tenant_id: &str,
+        path: &str,
+    ) -> crate::error::Result<Option<crate::kv::KvRow>> {
+        (**self).get_latest_row(tenant_id, path).await
     }
-    async fn list_meta(&self, prefix: &str) -> crate::error::Result<Vec<crate::kv::KvMeta>> {
-        (**self).list_meta(prefix).await
+    async fn list_meta(
+        &self,
+        tenant_id: &str,
+        prefix: &str,
+    ) -> crate::error::Result<Vec<crate::kv::KvMeta>> {
+        (**self).list_meta(tenant_id, prefix).await
     }
-    async fn read_meta(&self, path: &str) -> crate::error::Result<Option<crate::kv::KvMeta>> {
-        (**self).read_meta(path).await
+    async fn read_meta(
+        &self,
+        tenant_id: &str,
+        path: &str,
+    ) -> crate::error::Result<Option<crate::kv::KvMeta>> {
+        (**self).read_meta(tenant_id, path).await
     }
     async fn soft_delete(
         &self,
+        tenant_id: &str,
         path: &str,
         version: i64,
         deleted_at: f64,
     ) -> crate::error::Result<bool> {
-        (**self).soft_delete(path, version, deleted_at).await
+        (**self)
+            .soft_delete(tenant_id, path, version, deleted_at)
+            .await
     }
-    async fn destroy(&self, path: &str, version: i64) -> crate::error::Result<bool> {
-        (**self).destroy(path, version).await
+    async fn destroy(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: i64,
+    ) -> crate::error::Result<bool> {
+        (**self).destroy(tenant_id, path, version).await
     }
-    async fn undelete(&self, path: &str, version: i64) -> crate::error::Result<bool> {
-        (**self).undelete(path, version).await
+    async fn undelete(
+        &self,
+        tenant_id: &str,
+        path: &str,
+        version: i64,
+    ) -> crate::error::Result<bool> {
+        (**self).undelete(tenant_id, path, version).await
     }
 }
 
