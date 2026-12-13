@@ -256,6 +256,8 @@ async fn stamp_instance(
             display_name: body.display_name.clone(),
             public_key: body.public_key.clone(),
             status: "active".to_string(),
+            card_signature: None,
+            card_statement: None,
             created_at: now_secs(),
         };
         match store.create_instance(&instance).await {
@@ -495,16 +497,137 @@ async fn did_document_handler(
     }
 }
 
-/// Public DID publisher surface: `GET /{tenant}/{slug}/did.json`,
-/// which is where `did:web:agentid.rs:<tenant>:<slug>` resolves.
-/// No caller authentication; the document is public by design and
+fn agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
+    let skills: Vec<Value> = if !blueprint.skills_manifest.is_empty() {
+        blueprint
+            .skills_manifest
+            .iter()
+            .map(|e| json!({ "id": e.name, "name": e.name }))
+            .collect()
+    } else {
+        blueprint
+            .default_skills
+            .iter()
+            .map(|s| json!({ "id": s, "name": s }))
+            .collect()
+    };
+    json!({
+        "name": instance.display_name,
+        "description": blueprint.harness,
+        "version": "1.0.0",
+        "skills": skills,
+        "capabilities": { "dispatchable": true, "transport": blueprint.transport },
+        "supportedInterfaces": [{ "type": blueprint.transport }],
+        "extensions": { "did": instance.did },
+    })
+}
+
+#[cfg(feature = "auth-jwt")]
+const CARD_STATEMENT_PREFIX: &str = "agentid-card/v1";
+
+#[cfg(feature = "auth-jwt")]
+fn card_statement_card_json(statement: &str) -> Option<&str> {
+    let mut lines = statement.split('\n');
+    let _prefix = lines.next()?;
+    let _did = lines.next()?;
+    let card_json = lines.next()?;
+    lines.next()?;
+    if lines.next().is_some() {
+        return None;
+    }
+    Some(card_json)
+}
+
+#[cfg(feature = "auth-jwt")]
+fn attached_card_signature(instance: &AgentInstance, card: &Value) -> Option<String> {
+    let signature = instance.card_signature.as_ref()?;
+    let statement = instance.card_statement.as_ref()?;
+    let embedded = card_statement_card_json(statement)?;
+    if embedded != serde_json::to_string(card).ok().as_deref().unwrap_or("") {
+        return None;
+    }
+    verify_instance_proof(&instance.public_key, statement, signature).ok()?;
+    Some(signature.clone())
+}
+
+#[cfg(not(feature = "auth-jwt"))]
+fn attached_card_signature(_instance: &AgentInstance, _card: &Value) -> Option<String> {
+    None
+}
+
+fn signed_agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
+    let mut card = agent_card(instance, blueprint);
+    if let Some(signature) = attached_card_signature(instance, &card) {
+        card["signatures"] = json!([{
+            "algorithm": "ed25519",
+            "key_id": format!("{}#key-1", instance.did),
+            "signature": signature,
+        }]);
+    }
+    card
+}
+
+async fn resolve_agent_card(
+    store: &dyn AgentIdentityStore,
+    tenant: &str,
+    slug: &str,
+) -> Result<Value, Box<Response>> {
+    let instance = store
+        .get_instance_by_slug(tenant, slug)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            )
+        })?;
+    let instance = match instance {
+        Some(inst) if inst.status == "active" => inst,
+        _ => return Err(err(StatusCode::NOT_FOUND, "agent not found")),
+    };
+    let blueprint = store
+        .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup blueprint: {e}"),
+            )
+        })?
+        .ok_or_else(|| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "blueprint missing for instance",
+            )
+        })?;
+    Ok(signed_agent_card(&instance, &blueprint))
+}
+
+async fn agent_card_handler(
+    State(ctx): State<AuthCtx>,
+    Path((tenant, slug)): Path<(String, String)>,
+) -> Response {
+    let store = match identity_store(&ctx) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    match resolve_agent_card(store.as_ref(), &tenant, &slug).await {
+        Ok(card) => Json(card).into_response(),
+        Err(r) => *r,
+    }
+}
+
+/// Public publisher surface: the DID document and the agent card.
+/// No caller authentication; both documents are public by design and
 /// revoked or unknown agents return a uniform 404.
 pub fn publisher_router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
 {
-    Router::new().route("/{tenant}/{slug}/did.json", get(did_document_handler))
+    Router::new()
+        .route("/{tenant}/{slug}/did.json", get(did_document_handler))
+        .route("/{tenant}/{slug}/agent-card.json", get(agent_card_handler))
 }
 
 #[derive(Debug, Deserialize)]
@@ -662,6 +785,37 @@ struct ExchangeOutcome {
 }
 
 #[cfg(feature = "auth-jwt")]
+fn verify_instance_proof(
+    public_key_b64: &str,
+    statement: &str,
+    signature_b64: &str,
+) -> Result<(), Box<Response>> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let proof_failed = || err(StatusCode::BAD_REQUEST, "proof verification failed");
+    let corrupt_key = || {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stored public key is invalid",
+        )
+    };
+    let pubkey_bytes = data_encoding::BASE64URL_NOPAD
+        .decode(public_key_b64.as_bytes())
+        .map_err(|_| corrupt_key())?;
+    let pubkey: [u8; 32] = pubkey_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| corrupt_key())?;
+    let sig_bytes = data_encoding::BASE64URL_NOPAD
+        .decode(signature_b64.trim().as_bytes())
+        .map_err(|_| proof_failed())?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| proof_failed())?;
+    let verifying = VerifyingKey::from_bytes(&pubkey).map_err(|_| corrupt_key())?;
+    verifying
+        .verify(statement.as_bytes(), &sig)
+        .map_err(|_| proof_failed())
+}
+
+#[cfg(feature = "auth-jwt")]
 async fn exchange_machine_token(
     store: &dyn AgentIdentityStore,
     jwt: &crate::jwt::JwtConfig,
@@ -670,8 +824,6 @@ async fn exchange_machine_token(
     signature_b64: &str,
     now: i64,
 ) -> Result<ExchangeOutcome, Box<Response>> {
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-
     parse_statement(statement, did, now)?;
     let instance = store
         .get_instance_by_did(did)
@@ -686,28 +838,7 @@ async fn exchange_machine_token(
     if instance.status != "active" {
         return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
     }
-    let proof_failed = || err(StatusCode::BAD_REQUEST, "proof verification failed");
-    let corrupt_key = || {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "stored public key is invalid",
-        )
-    };
-    let pubkey_bytes = data_encoding::BASE64URL_NOPAD
-        .decode(instance.public_key.as_bytes())
-        .map_err(|_| corrupt_key())?;
-    let pubkey: [u8; 32] = pubkey_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| corrupt_key())?;
-    let sig_bytes = data_encoding::BASE64URL_NOPAD
-        .decode(signature_b64.trim().as_bytes())
-        .map_err(|_| proof_failed())?;
-    let sig = Signature::from_slice(&sig_bytes).map_err(|_| proof_failed())?;
-    let verifying = VerifyingKey::from_bytes(&pubkey).map_err(|_| corrupt_key())?;
-    verifying
-        .verify(statement.as_bytes(), &sig)
-        .map_err(|_| proof_failed())?;
+    verify_instance_proof(&instance.public_key, statement, signature_b64)?;
 
     let blueprint = store
         .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
@@ -785,6 +916,137 @@ async fn exchange_token(
     }
 }
 
+#[cfg(feature = "auth-jwt")]
+#[derive(Debug, Deserialize)]
+pub struct CardSignatureBody {
+    pub did: String,
+    /// `agentid-card/v1` + newline + did + newline + compact card JSON
+    /// + newline + exp. The instance key signs this exact statement.
+    pub statement: String,
+    pub signature: String,
+}
+
+#[cfg(feature = "auth-jwt")]
+fn parse_card_statement<'a>(
+    statement: &'a str,
+    did: &str,
+    now: i64,
+) -> Result<&'a str, Box<Response>> {
+    let invalid = || err(StatusCode::BAD_REQUEST, "statement is invalid or expired");
+    let mut lines = statement.split('\n');
+    if lines.next() != Some(CARD_STATEMENT_PREFIX) || lines.next() != Some(did) {
+        return Err(invalid());
+    }
+    let card_json = lines.next().ok_or_else(invalid)?;
+    let exp: i64 = lines
+        .next()
+        .ok_or_else(invalid)?
+        .trim()
+        .parse()
+        .map_err(|_| invalid())?;
+    if lines.next().is_some() || exp <= now || exp > now + STATEMENT_MAX_SKEW_SECS {
+        return Err(invalid());
+    }
+    Ok(card_json)
+}
+
+#[cfg(feature = "auth-jwt")]
+async fn submit_card_signature(
+    store: &dyn AgentIdentityStore,
+    did: &str,
+    statement: &str,
+    signature_b64: &str,
+    now: i64,
+) -> Result<Value, Box<Response>> {
+    let embedded = parse_card_statement(statement, did, now)?;
+    let instance = store
+        .get_instance_by_did(did)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup instance: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "agent not found"))?;
+    if instance.status != "active" {
+        return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
+    }
+    let blueprint = store
+        .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup blueprint: {e}"),
+            )
+        })?
+        .ok_or_else(|| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "blueprint missing for instance",
+            )
+        })?;
+    let current = serde_json::to_string(&agent_card(&instance, &blueprint))
+        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "card unavailable"))?;
+    if current != embedded {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "card changed since signing; refetch and re-sign",
+        ));
+    }
+    verify_instance_proof(&instance.public_key, statement, signature_b64)?;
+    store
+        .set_card_signature(
+            &instance.tenant_id,
+            &instance.id,
+            signature_b64.trim(),
+            statement,
+        )
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("store card signature: {e}"),
+            )
+        })?;
+    let stored = store
+        .get_instance_by_did(did)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup instance: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "agent not found"))?;
+    Ok(signed_agent_card(&stored, &blueprint))
+}
+
+#[cfg(feature = "auth-jwt")]
+async fn post_card_signature(
+    State(ctx): State<AuthCtx>,
+    Json(body): Json<CardSignatureBody>,
+) -> Response {
+    let store = match identity_store(&ctx) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let now = now_secs() as i64;
+    match submit_card_signature(
+        store.as_ref(),
+        &body.did,
+        &body.statement,
+        &body.signature,
+        now,
+    )
+    .await
+    {
+        Ok(card) => Json(card).into_response(),
+        Err(r) => *r,
+    }
+}
+
 pub fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -812,6 +1074,7 @@ where
     #[cfg(feature = "auth-jwt")]
     {
         r = r.route("/agent-token", post(exchange_token));
+        r = r.route("/agent-card-signature", post(post_card_signature));
     }
     r
 }
@@ -848,6 +1111,8 @@ mod tests {
             did: agent_did(tenant, slug),
             public_key: data_encoding::BASE64URL_NOPAD.encode(&[3u8; 32]),
             status: "active".to_string(),
+            card_signature: None,
+            card_statement: None,
             created_at: 2.0,
         }
     }
@@ -1032,6 +1297,22 @@ mod tests {
     fn signed_statement(key: &ed25519_dalek::SigningKey, did: &str, exp: i64) -> (String, String) {
         use ed25519_dalek::Signer;
         let statement = format!("{TOKEN_STATEMENT_PREFIX}\n{did}\n{exp}");
+        let sig = key.sign(statement.as_bytes());
+        (
+            statement,
+            data_encoding::BASE64URL_NOPAD.encode(&sig.to_bytes()),
+        )
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    fn signed_card_statement(
+        key: &ed25519_dalek::SigningKey,
+        did: &str,
+        card_json: &str,
+        exp: i64,
+    ) -> (String, String) {
+        use ed25519_dalek::Signer;
+        let statement = format!("{CARD_STATEMENT_PREFIX}\n{did}\n{card_json}\n{exp}");
         let sig = key.sign(statement.as_bytes());
         (
             statement,
@@ -1395,5 +1676,114 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn agent_card_shape() {
+        let bp = blueprint("bpt_a", "usr_a");
+        let inst = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
+        let card = agent_card(&inst, &bp);
+        assert_eq!(card["name"], json!("Paul"));
+        assert_ne!(card["name"], json!("abc123def456"));
+        assert_eq!(card["description"], json!("claude-code"));
+        assert_eq!(card["skills"], json!([{ "id": "work", "name": "work" }]));
+        assert_eq!(card["capabilities"]["transport"], json!("mcp"));
+        assert_eq!(card["supportedInterfaces"][0]["type"], json!("mcp"));
+        assert_eq!(
+            card["extensions"]["did"],
+            json!("did:web:agentid.rs:usr_a:abc123def456")
+        );
+        assert!(card.get("signatures").is_none());
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn card_publisher_resolution() {
+        let store = bundle_fixture().await;
+        let card = resolve_agent_card(&store, "usr_a", "abc123def456")
+            .await
+            .expect("active agent resolves");
+        assert_eq!(card["name"], json!("Paul"));
+        assert_eq!(card["skills"][0]["name"], json!("pdf-tools"));
+        assert!(card.get("signatures").is_none());
+
+        store
+            .update_instance("usr_a", "inst_a", None, Some("revoked"))
+            .await
+            .expect("revoke");
+        let err = resolve_agent_card(&store, "usr_a", "abc123def456")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+        let err = resolve_agent_card(&store, "usr_b", "abc123def456")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+        let err = resolve_agent_card(&store, "usr_a", "zzzzzzzzzzzz")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    #[tokio::test]
+    async fn card_signature_submission_flow() {
+        let (store, _jwt, signing, did) = exchange_fixture("active").await;
+        let now = now_secs() as i64;
+        let card0 = resolve_agent_card(&store, "usr_a", "abc123def456")
+            .await
+            .expect("unsigned card resolves");
+        let card_json = serde_json::to_string(&card0).expect("card json");
+
+        let wrong = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let (stmt, sig) = signed_card_statement(&wrong, &did, &card_json, now + 120);
+        let err = submit_card_signature(&store, &did, &stmt, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let (stmt, sig) = signed_card_statement(&signing, &did, &card_json, now - 10);
+        let err = submit_card_signature(&store, &did, &stmt, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let tampered = card_json.replace("Paul", "Paull");
+        let (stmt, sig) = signed_card_statement(&signing, &did, &tampered, now + 120);
+        let err = submit_card_signature(&store, &did, &stmt, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let (stmt, sig) = signed_card_statement(&signing, &did, &card_json, now + 120);
+        let signed = submit_card_signature(&store, &did, &stmt, &sig, now)
+            .await
+            .expect("valid signature accepted");
+        assert_eq!(signed["signatures"][0]["signature"], json!(sig));
+        assert_eq!(
+            signed["signatures"][0]["key_id"],
+            json!(format!("{did}#key-1"))
+        );
+
+        let resolved = resolve_agent_card(&store, "usr_a", "abc123def456")
+            .await
+            .expect("signed card resolves");
+        assert_eq!(resolved["signatures"][0]["signature"], json!(sig));
+
+        let new_key = data_encoding::BASE64URL_NOPAD.encode(&wrong.verifying_key().to_bytes());
+        store
+            .update_instance("usr_a", "inst_x", Some(&new_key), None)
+            .await
+            .expect("rotate key");
+        let rotated = store
+            .get_instance("usr_a", "inst_x")
+            .await
+            .expect("get instance")
+            .expect("instance present");
+        assert!(rotated.card_signature.is_none());
+        let after = resolve_agent_card(&store, "usr_a", "abc123def456")
+            .await
+            .expect("card resolves after rotation");
+        assert!(after.get("signatures").is_none());
     }
 }

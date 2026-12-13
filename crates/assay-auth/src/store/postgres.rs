@@ -587,7 +587,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         id: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
              FROM auth.agent_instances WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)
@@ -600,7 +600,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
 
     async fn get_instance_by_did(&self, did: &str) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
              FROM auth.agent_instances WHERE did = $1",
         )
         .bind(did)
@@ -619,7 +619,9 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
     ) -> Result<bool> {
         let res = sqlx::query(
             "UPDATE auth.agent_instances
-             SET public_key = COALESCE($1, public_key), status = COALESCE($2, status)
+             SET public_key = COALESCE($1, public_key), status = COALESCE($2, status),
+                 card_signature = CASE WHEN $1::text IS NULL THEN card_signature ELSE NULL END,
+                 card_statement = CASE WHEN $1::text IS NULL THEN card_statement ELSE NULL END
              WHERE tenant_id = $3 AND id = $4",
         )
         .bind(public_key)
@@ -638,7 +640,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         slug: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
              FROM auth.agent_instances WHERE tenant_id = $1 AND slug = $2",
         )
         .bind(tenant_id)
@@ -656,7 +658,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
     ) -> Result<Vec<super::AgentInstance>> {
         let rows = if let Some(bid) = blueprint_id {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
                  FROM auth.agent_instances
                  WHERE tenant_id = $1 AND blueprint_id = $2 ORDER BY created_at",
             )
@@ -666,7 +668,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
             .await
         } else {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
                  FROM auth.agent_instances
                  WHERE tenant_id = $1 ORDER BY created_at",
             )
@@ -676,6 +678,28 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         }
         .context("auth.agent_instances list")?;
         Ok(rows.into_iter().map(map_instance_row_pg).collect())
+    }
+
+    async fn set_card_signature(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        signature: &str,
+        statement: &str,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE auth.agent_instances
+             SET card_signature = $1, card_statement = $2
+             WHERE tenant_id = $3 AND id = $4",
+        )
+        .bind(signature)
+        .bind(statement)
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .context("auth.agent_instances set card signature")?;
+        Ok(res.rows_affected() > 0)
     }
 }
 
@@ -709,6 +733,8 @@ fn map_instance_row_pg(row: sqlx::postgres::PgRow) -> super::AgentInstance {
         did: row.get("did"),
         public_key: row.get("public_key"),
         status: row.get("status"),
+        card_signature: row.get("card_signature"),
+        card_statement: row.get("card_statement"),
         created_at: row.get("created_at"),
     }
 }
