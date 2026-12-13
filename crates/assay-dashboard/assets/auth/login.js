@@ -81,6 +81,49 @@
 
   if (passwordForm) passwordForm.addEventListener('submit', submitPasswordLogin);
 
+  // Passkey sign-in: the engine resolves allowed credentials
+  // server-side from the user id; the browser only asserts.
+  const passkeyButton = document.getElementById('passkey-submit');
+  const passkeyUserId = document.getElementById('passkey-user-id');
+  const passkeyError = document.getElementById('passkey-error');
+  if (passkeyUserId) {
+    try { passkeyUserId.value = localStorage.getItem('assay-user-id') || ''; } catch (_e) { /* private mode */ }
+  }
+  if (passkeyButton && passkeyUserId && passkeyError) {
+    passkeyButton.addEventListener('click', function () {
+      passkeyError.textContent = '';
+      const userId = passkeyUserId.value.trim();
+      if (!userId) {
+        passkeyError.textContent = 'Enter your user ID (shown when you created your tenant).';
+        return;
+      }
+      fetch('/api/v1/engine/auth/passkey/auth/start', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: userId })
+      }).then(function (response) {
+        if (!response.ok) throw new Error('passkey-start-failed');
+        return response.json();
+      }).then(function (start) {
+        return window.AssayWebAuthn.getCredential(start);
+      }).then(function (finish) {
+        return fetch('/api/v1/engine/auth/passkey/auth/finish', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(finish)
+        });
+      }).then(function (response) {
+        if (!response.ok) throw new Error('passkey-finish-failed');
+        try { localStorage.setItem('assay-user-id', userId); } catch (_e) { /* private mode */ }
+        window.location.assign(returnTo);
+      }).catch(function () {
+        passkeyError.textContent = 'Passkey sign-in failed.';
+      });
+    });
+  }
+
   // Reveal control. Additive and self-contained — it only ever flips the
   // input's type, so a browser that never runs this block still has a
   // working password field.

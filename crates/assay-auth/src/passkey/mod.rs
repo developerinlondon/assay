@@ -431,6 +431,23 @@ mod tests {
         ) -> anyhow::Result<Vec<(String, String)>> {
             Ok(vec![])
         }
+        async fn create_signup_invite(
+            &self,
+            _invite: &crate::store::SignupInvite,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn redeem_signup_invite(
+            &self,
+            _code_hash: &str,
+            _user_id: &str,
+            _now: f64,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn list_signup_invites(&self) -> anyhow::Result<Vec<crate::store::SignupInvite>> {
+            Ok(vec![])
+        }
     }
 
     #[allow(dead_code)]

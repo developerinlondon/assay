@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "assay-auth"
-version = "0.6.8"
+version = "0.6.9"
 dependencies = [
  "anyhow",
  "argon2",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "assay-dashboard"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "assay-domain",
  "axum",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "assay-engine"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "anyhow",
  "assay-auth",

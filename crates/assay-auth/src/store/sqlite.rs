@@ -11,7 +11,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use sqlx::{Row, SqlitePool};
 
-use super::types::{PasskeyCred, Session, User};
+use super::types::{PasskeyCred, Session, SignupInvite, User};
 use super::{SessionStore, UserStore};
 
 /// User store backed by a shared `SqlitePool`. Mirrors
@@ -302,6 +302,59 @@ impl UserStore for SqliteUserStore {
                     r.get::<String, _>("provider"),
                     r.get::<String, _>("subject"),
                 )
+            })
+            .collect())
+    }
+
+    async fn create_signup_invite(&self, invite: &SignupInvite) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO auth.signup_invites
+                 (code_hash, created_at, expires_at, used_by_user_id, used_at)
+             VALUES (?, ?, ?, NULL, NULL)",
+        )
+        .bind(&invite.code_hash)
+        .bind(invite.created_at)
+        .bind(invite.expires_at)
+        .execute(&self.pool)
+        .await
+        .context("auth.signup_invites insert")?;
+        Ok(())
+    }
+
+    async fn redeem_signup_invite(&self, code_hash: &str, user_id: &str, now: f64) -> Result<bool> {
+        let updated = sqlx::query(
+            "UPDATE auth.signup_invites
+             SET used_by_user_id = ?, used_at = ?
+             WHERE code_hash = ?
+               AND used_at IS NULL
+               AND (expires_at IS NULL OR expires_at > ?)",
+        )
+        .bind(user_id)
+        .bind(now)
+        .bind(code_hash)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .context("auth.signup_invites redeem")?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    async fn list_signup_invites(&self) -> Result<Vec<SignupInvite>> {
+        let rows = sqlx::query(
+            "SELECT code_hash, created_at, expires_at, used_by_user_id, used_at
+             FROM auth.signup_invites ORDER BY created_at DESC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.signup_invites list")?;
+        Ok(rows
+            .into_iter()
+            .map(|r| SignupInvite {
+                code_hash: r.get("code_hash"),
+                created_at: r.get("created_at"),
+                expires_at: r.get("expires_at"),
+                used_by_user_id: r.get("used_by_user_id"),
+                used_at: r.get("used_at"),
             })
             .collect())
     }

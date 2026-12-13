@@ -16,8 +16,9 @@ use axum::routing::get;
 use crate::assets::{
     AUTH_API_JS, AUTH_APP_JS, AUTH_AUDIT_JS, AUTH_ICONS_SVG, AUTH_INDEX_HTML, AUTH_KEYS_JS,
     AUTH_LANDING_HTML, AUTH_LOGIN_CSS, AUTH_LOGIN_HTML, AUTH_LOGIN_JS, AUTH_OIDC_CLIENTS_JS,
-    AUTH_OIDC_UPSTREAM_JS, AUTH_RECOVERY_HTML, AUTH_RECOVERY_JS, AUTH_SESSIONS_JS, AUTH_STYLE_CSS,
-    AUTH_USERS_JS, AUTH_ZANZIBAR_JS, FAVICON_SVG,
+    AUTH_OIDC_UPSTREAM_JS, AUTH_RECOVERY_HTML, AUTH_RECOVERY_JS, AUTH_SESSIONS_JS,
+    AUTH_SIGNUP_HTML, AUTH_SIGNUP_JS, AUTH_STYLE_CSS, AUTH_USERS_JS, AUTH_WEBAUTHN_JS,
+    AUTH_ZANZIBAR_JS, FAVICON_SVG,
 };
 
 /// Build the auth-console asset router. Stateless `Router<()>` ready
@@ -57,6 +58,10 @@ pub fn public_router() -> Router<()> {
         .route("/auth/login/", get(login_index))
         .route("/auth/login.js", get(login_js))
         .route("/auth/login.css", get(login_css))
+        .route("/auth/signup", get(signup_index))
+        .route("/auth/signup/", get(signup_index))
+        .route("/auth/signup.js", get(signup_js))
+        .route("/auth/webauthn.js", get(webauthn_js))
         .route("/auth/recovery", get(recovery_index))
         .route("/auth/recovery/", get(recovery_index))
         .route("/auth/recovery.js", get(recovery_js))
@@ -183,6 +188,33 @@ async fn login_js() -> impl IntoResponse {
 
 async fn login_css() -> impl IntoResponse {
     asset("text/css", AUTH_LOGIN_CSS)
+}
+
+async fn signup_index() -> impl IntoResponse {
+    let body = {
+        let asset_version = env!("CARGO_PKG_VERSION");
+        crate::whitelabel::render_index(
+            AUTH_SIGNUP_HTML,
+            asset_version,
+            &crate::whitelabel::WHITELABEL,
+        )
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, NO_CACHE),
+        ],
+        body,
+    )
+}
+
+async fn signup_js() -> impl IntoResponse {
+    asset("application/javascript", AUTH_SIGNUP_JS)
+}
+
+async fn webauthn_js() -> impl IntoResponse {
+    asset("application/javascript", AUTH_WEBAUTHN_JS)
 }
 
 async fn recovery_index() -> impl IntoResponse {

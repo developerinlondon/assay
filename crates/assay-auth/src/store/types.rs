@@ -38,6 +38,19 @@ pub struct PasskeyCred {
     pub passkey_json: Option<String>,
 }
 
+/// One hashed, single-use sign-up invite. The plaintext code is shown
+/// to the operator once at mint time; only its SHA-256 hex digest is
+/// stored. `used_by_user_id`/`used_at` are set when the invite is
+/// redeemed by a self-service sign-up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignupInvite {
+    pub code_hash: String,
+    pub created_at: f64,
+    pub expires_at: Option<f64>,
+    pub used_by_user_id: Option<String>,
+    pub used_at: Option<f64>,
+}
+
 /// Opaque server-side session. `id` is the cookie value the client
 /// presents on every request; `csrf_token` is sent in a parallel
 /// non-HttpOnly cookie and must match a header/form field on
