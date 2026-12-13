@@ -594,6 +594,18 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         Ok(row.map(map_instance_row_pg))
     }
 
+    async fn get_instance_by_did(&self, did: &str) -> Result<Option<super::AgentInstance>> {
+        let row = sqlx::query(
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+             FROM auth.agent_instances WHERE did = $1",
+        )
+        .bind(did)
+        .fetch_optional(&self.pool)
+        .await
+        .context("auth.agent_instances select by did")?;
+        Ok(row.map(map_instance_row_pg))
+    }
+
     async fn list_instances(
         &self,
         tenant_id: &str,

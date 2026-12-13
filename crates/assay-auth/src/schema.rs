@@ -72,7 +72,8 @@ pub const MODULE_NAME: &str = "auth";
 /// V8: adds `auth.passkey_ceremonies`, the server-side state of passkey
 ///               ceremonies between start and finish, keyed by nonce hash.
 /// V9: adds `auth.agent_blueprints` + `auth.agent_instances`.
-pub const MIGRATION_VERSION: i32 = 9;
+/// V10: unique index on `auth.agent_instances(did)` for DID lookup.
+pub const MIGRATION_VERSION: i32 = 10;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -761,6 +762,11 @@ CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_blueprint
     ON auth.agent_instances (blueprint_id);
 "#;
 
+pub const PG_DDL_V10: &str = r#"
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_agent_instances_did
+    ON auth.agent_instances (did);
+"#;
+
 pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
     (
         "agent_blueprints",
@@ -809,6 +815,12 @@ pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
     ),
 ];
 
+pub const SQLITE_DDL_V10: &[(&str, &str)] = &[(
+    "idx_agent_instances_did",
+    "CREATE UNIQUE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_did \
+     ON agent_instances (did)",
+)];
+
 /// Postgres migration runner.
 ///
 /// Applies every DDL pack V1–V8 in order. Splits each pack into
@@ -830,7 +842,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9,
+        PG_DDL_V9, PG_DDL_V10,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -888,6 +900,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .iter()
         .chain(SQLITE_DDL_V8)
         .chain(SQLITE_DDL_V9)
+        .chain(SQLITE_DDL_V10)
     {
         sqlx::query(stmt)
             .execute(pool)

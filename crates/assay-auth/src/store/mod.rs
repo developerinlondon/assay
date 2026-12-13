@@ -147,6 +147,11 @@ pub trait AgentIdentityStore: Send + Sync + 'static {
         tenant_id: &str,
         id: &str,
     ) -> anyhow::Result<Option<AgentInstance>>;
+    /// Lookup by DID alone (the DID embeds tenant + slug, so it is
+    /// globally unique). Used by the machine-token exchange, where
+    /// the caller proves possession of the instance key and there is
+    /// no tenant session to scope by.
+    async fn get_instance_by_did(&self, did: &str) -> anyhow::Result<Option<AgentInstance>>;
     async fn list_instances(
         &self,
         tenant_id: &str,

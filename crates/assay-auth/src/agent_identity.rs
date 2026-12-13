@@ -66,7 +66,15 @@ async fn tenant_id(
 ) -> Result<String, Box<Response>> {
     let caller = extract_caller(headers, ctx, keys).await?;
     match caller.source {
-        CallerSource::SessionCookie | CallerSource::Jwt => Ok(caller.user_id),
+        CallerSource::SessionCookie | CallerSource::Jwt => {
+            if caller.user_id.starts_with("did:web:") {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "machine tokens cannot manage agent identities",
+                ));
+            }
+            Ok(caller.user_id)
+        }
         CallerSource::AdminApiKey => Err(err(
             StatusCode::FORBIDDEN,
             "agent identities require a user session, not the admin key",
@@ -304,13 +312,191 @@ async fn get_instance(
     }
 }
 
+#[cfg(feature = "auth-jwt")]
+const TOKEN_STATEMENT_PREFIX: &str = "agentid-token-exchange/v1";
+#[cfg(feature = "auth-jwt")]
+const STATEMENT_MAX_SKEW_SECS: i64 = 300;
+#[cfg(feature = "auth-jwt")]
+const MACHINE_TOKEN_TTL_SECS: i64 = 900;
+
+#[cfg(feature = "auth-jwt")]
+#[derive(Debug, Deserialize)]
+pub struct MachineTokenBody {
+    pub did: String,
+    /// Canonical statement the instance key signs:
+    /// `agentid-token-exchange/v1` + newline + did + newline + exp.
+    pub statement: String,
+    /// Ed25519 signature over the statement, base64url(no-pad).
+    pub signature: String,
+}
+
+#[cfg(feature = "auth-jwt")]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct MachineTokenClaims {
+    sub: String,
+    iss: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aud: Option<String>,
+    tenant_id: String,
+    instance_id: String,
+    blueprint_id: String,
+    grants: Vec<String>,
+    iat: u64,
+    exp: u64,
+}
+
+#[cfg(feature = "auth-jwt")]
+fn parse_statement(statement: &str, did: &str, now: i64) -> Result<(), Box<Response>> {
+    let invalid = || err(StatusCode::BAD_REQUEST, "statement is invalid or expired");
+    let lines: Vec<&str> = statement.split('\n').collect();
+    if lines.len() != 3 || lines[0] != TOKEN_STATEMENT_PREFIX || lines[1] != did {
+        return Err(invalid());
+    }
+    let exp: i64 = lines[2].trim().parse().map_err(|_| invalid())?;
+    if exp <= now || exp > now + STATEMENT_MAX_SKEW_SECS {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "auth-jwt")]
+#[derive(Debug)]
+struct ExchangeOutcome {
+    token: String,
+    grants: Vec<String>,
+}
+
+#[cfg(feature = "auth-jwt")]
+async fn exchange_machine_token(
+    store: &dyn AgentIdentityStore,
+    jwt: &crate::jwt::JwtConfig,
+    did: &str,
+    statement: &str,
+    signature_b64: &str,
+    now: i64,
+) -> Result<ExchangeOutcome, Box<Response>> {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    parse_statement(statement, did, now)?;
+    let instance = store
+        .get_instance_by_did(did)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup instance: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "agent not found"))?;
+    if instance.status != "active" {
+        return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
+    }
+    let proof_failed = || err(StatusCode::BAD_REQUEST, "proof verification failed");
+    let corrupt_key = || {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "stored public key is invalid",
+        )
+    };
+    let pubkey_bytes = data_encoding::BASE64URL_NOPAD
+        .decode(instance.public_key.as_bytes())
+        .map_err(|_| corrupt_key())?;
+    let pubkey: [u8; 32] = pubkey_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| corrupt_key())?;
+    let sig_bytes = data_encoding::BASE64URL_NOPAD
+        .decode(signature_b64.trim().as_bytes())
+        .map_err(|_| proof_failed())?;
+    let sig = Signature::from_slice(&sig_bytes).map_err(|_| proof_failed())?;
+    let verifying = VerifyingKey::from_bytes(&pubkey).map_err(|_| corrupt_key())?;
+    verifying
+        .verify(statement.as_bytes(), &sig)
+        .map_err(|_| proof_failed())?;
+
+    let blueprint = store
+        .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup blueprint: {e}"),
+            )
+        })?
+        .ok_or_else(|| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "blueprint missing for instance",
+            )
+        })?;
+
+    let now_u = now.max(0) as u64;
+    let claims = MachineTokenClaims {
+        sub: did.to_string(),
+        iss: jwt.issuer(),
+        aud: jwt.audience().into_iter().next(),
+        tenant_id: instance.tenant_id.clone(),
+        instance_id: instance.id.clone(),
+        blueprint_id: instance.blueprint_id.clone(),
+        grants: blueprint.grants.clone(),
+        iat: now_u,
+        exp: now_u + MACHINE_TOKEN_TTL_SECS as u64,
+    };
+    let token = jwt.issue(&claims).map_err(|_| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "token issuer not configured",
+        )
+    })?;
+    Ok(ExchangeOutcome {
+        token,
+        grants: blueprint.grants,
+    })
+}
+
+#[cfg(feature = "auth-jwt")]
+async fn exchange_token(
+    State(ctx): State<AuthCtx>,
+    Json(body): Json<MachineTokenBody>,
+) -> Response {
+    let store = match identity_store(&ctx) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let jwt = match &ctx.jwt {
+        Some(j) => j,
+        None => return *err(StatusCode::SERVICE_UNAVAILABLE, "jwt issuer not configured"),
+    };
+    let now = now_secs() as i64;
+    match exchange_machine_token(
+        store.as_ref(),
+        jwt,
+        &body.did,
+        &body.statement,
+        &body.signature,
+        now,
+    )
+    .await
+    {
+        Ok(out) => Json(json!({
+            "access_token": out.token,
+            "token_type": "Bearer",
+            "expires_in": MACHINE_TOKEN_TTL_SECS,
+            "did": body.did,
+            "grants": out.grants,
+        }))
+        .into_response(),
+        Err(r) => *r,
+    }
+}
+
 pub fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
     AdminApiKeys: FromRef<S>,
 {
-    Router::new()
+    let mut r = Router::new()
         .route(
             "/agent-blueprints",
             post(create_blueprint).get(list_blueprints),
@@ -318,7 +504,12 @@ where
         .route("/agent-blueprints/{id}", get(get_blueprint))
         .route("/agent-blueprints/{id}/instances", post(stamp_instance))
         .route("/agent-instances", get(list_instances))
-        .route("/agent-instances/{id}", get(get_instance))
+        .route("/agent-instances/{id}", get(get_instance));
+    #[cfg(feature = "auth-jwt")]
+    {
+        r = r.route("/agent-token", post(exchange_token));
+    }
+    r
 }
 
 #[cfg(test)]
@@ -492,5 +683,151 @@ mod tests {
             .create_instance(&other_tenant)
             .await
             .expect("same slug other tenant");
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn instance_lookup_by_did() {
+        let pool = test_pool().await;
+        let store = crate::store::SqliteAgentIdentityStore::new(pool);
+        store
+            .create_blueprint(&blueprint("bpt_a", "usr_a"))
+            .await
+            .expect("bp a");
+        let inst = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
+        store.create_instance(&inst).await.expect("inst a");
+
+        let found = store
+            .get_instance_by_did(&inst.did)
+            .await
+            .expect("lookup by did")
+            .expect("instance exists");
+        assert_eq!(found.id, "inst_a");
+        assert_eq!(found.did, inst.did);
+        assert!(
+            store
+                .get_instance_by_did("did:web:agentid.rs:usr_a:nope00000000")
+                .await
+                .expect("lookup missing")
+                .is_none()
+        );
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    fn jwt_config() -> crate::jwt::JwtConfig {
+        let cfg = crate::jwt::JwtConfig::new("assay".to_string(), vec!["assay-engine".to_string()]);
+        cfg.set_active(
+            crate::jwt::generate_ephemeral_ed25519("kid_test").unwrap(),
+            Vec::new(),
+        );
+        cfg
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    fn signed_statement(key: &ed25519_dalek::SigningKey, did: &str, exp: i64) -> (String, String) {
+        use ed25519_dalek::Signer;
+        let statement = format!("{TOKEN_STATEMENT_PREFIX}\n{did}\n{exp}");
+        let sig = key.sign(statement.as_bytes());
+        (
+            statement,
+            data_encoding::BASE64URL_NOPAD.encode(&sig.to_bytes()),
+        )
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    async fn exchange_fixture(
+        status: &str,
+    ) -> (
+        crate::store::SqliteAgentIdentityStore,
+        crate::jwt::JwtConfig,
+        ed25519_dalek::SigningKey,
+        String,
+    ) {
+        let pool = test_pool().await;
+        let store = crate::store::SqliteAgentIdentityStore::new(pool);
+        let mut bp = blueprint("bpt_x", "usr_a");
+        bp.grants = vec![
+            "peg:issues:read".to_string(),
+            "peg:issues:write".to_string(),
+        ];
+        store.create_blueprint(&bp).await.expect("bp x");
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let mut inst = instance("inst_x", "bpt_x", "usr_a", "abc123def456");
+        inst.public_key =
+            data_encoding::BASE64URL_NOPAD.encode(&signing.verifying_key().to_bytes());
+        inst.status = status.to_string();
+        let did = inst.did.clone();
+        store.create_instance(&inst).await.expect("inst x");
+        (store, jwt_config(), signing, did)
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    #[tokio::test]
+    async fn exchange_happy_path_mints_machine_token() {
+        let (store, jwt, signing, did) = exchange_fixture("active").await;
+        // Real clock: jwt.verify checks exp against wall time.
+        let now = now_secs() as i64;
+        let (statement, sig) = signed_statement(&signing, &did, now + 120);
+        let out = exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .expect("exchange");
+        assert_eq!(out.grants.len(), 2);
+
+        let data = jwt
+            .verify::<MachineTokenClaims>(&out.token)
+            .expect("verify minted token");
+        assert_eq!(data.claims.sub, did);
+        assert_eq!(data.claims.tenant_id, "usr_a");
+        assert_eq!(data.claims.instance_id, "inst_x");
+        assert_eq!(data.claims.grants, out.grants);
+        assert_eq!(
+            data.claims.exp - data.claims.iat,
+            MACHINE_TOKEN_TTL_SECS as u64
+        );
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    #[tokio::test]
+    async fn exchange_rejects_bad_proof_and_expired_statement() {
+        let (store, jwt, signing, did) = exchange_fixture("active").await;
+        let now = 1_700_000_000i64;
+
+        let wrong = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let (statement, sig) = signed_statement(&wrong, &did, now + 120);
+        let err = exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let (statement, sig) = signed_statement(&signing, &did, now - 10);
+        let err = exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let (statement, sig) = signed_statement(&signing, &did, now + 3600);
+        let err = exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    #[tokio::test]
+    async fn exchange_rejects_revoked_and_unknown_agents() {
+        let now = 1_700_000_000i64;
+        let (store, jwt, signing, did) = exchange_fixture("revoked").await;
+        let (statement, sig) = signed_statement(&signing, &did, now + 120);
+        let err = exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::FORBIDDEN);
+
+        let unknown = "did:web:agentid.rs:usr_a:zzzzzzzzzzzz";
+        let (statement, sig) = signed_statement(&signing, unknown, now + 120);
+        let err = exchange_machine_token(&store, &jwt, unknown, &statement, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
     }
 }
