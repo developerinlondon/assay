@@ -152,6 +152,16 @@ pub trait AgentIdentityStore: Send + Sync + 'static {
     /// the caller proves possession of the instance key and there is
     /// no tenant session to scope by.
     async fn get_instance_by_did(&self, did: &str) -> anyhow::Result<Option<AgentInstance>>;
+    /// Rotate the instance key and/or flip its status, tenant-scoped.
+    /// `None` leaves that column unchanged. Returns false when no
+    /// row matched (unknown id or another tenant's instance).
+    async fn update_instance(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        public_key: Option<&str>,
+        status: Option<&str>,
+    ) -> anyhow::Result<bool>;
     async fn list_instances(
         &self,
         tenant_id: &str,

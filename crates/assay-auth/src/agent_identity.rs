@@ -312,6 +312,106 @@ async fn get_instance(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RotateKeyBody {
+    pub public_key: String,
+}
+
+async fn rotate_instance_key(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<RotateKeyBody>,
+) -> Response {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    if !valid_public_key(&body.public_key) {
+        return *err(
+            StatusCode::BAD_REQUEST,
+            "public_key must be base64url(no-pad) ed25519 (32 bytes)",
+        );
+    }
+    let current = match store.get_instance(&tenant, &id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return *err(StatusCode::NOT_FOUND, "instance not found"),
+        Err(e) => {
+            return *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            );
+        }
+    };
+    if current.status != "active" {
+        return *err(
+            StatusCode::CONFLICT,
+            "instance is not active; reactivate it before rotating its key",
+        );
+    }
+    match store
+        .update_instance(&tenant, &id, Some(&body.public_key), None)
+        .await
+    {
+        Ok(true) => match store.get_instance(&tenant, &id).await {
+            Ok(Some(row)) => Json(row).into_response(),
+            Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
+            Err(e) => *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            ),
+        },
+        Ok(false) => *err(StatusCode::NOT_FOUND, "instance not found"),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("rotate instance key: {e}"),
+        ),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetInstanceStatusBody {
+    pub status: String,
+}
+
+async fn set_instance_status(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<SetInstanceStatusBody>,
+) -> Response {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    if body.status != "active" && body.status != "revoked" {
+        return *err(
+            StatusCode::BAD_REQUEST,
+            "status must be \"active\" or \"revoked\"",
+        );
+    }
+    match store
+        .update_instance(&tenant, &id, None, Some(&body.status))
+        .await
+    {
+        Ok(true) => match store.get_instance(&tenant, &id).await {
+            Ok(Some(row)) => Json(row).into_response(),
+            Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
+            Err(e) => *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            ),
+        },
+        Ok(false) => *err(StatusCode::NOT_FOUND, "instance not found"),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("set instance status: {e}"),
+        ),
+    }
+}
+
 #[cfg(feature = "auth-jwt")]
 const TOKEN_STATEMENT_PREFIX: &str = "agentid-token-exchange/v1";
 #[cfg(feature = "auth-jwt")]
@@ -504,7 +604,12 @@ where
         .route("/agent-blueprints/{id}", get(get_blueprint))
         .route("/agent-blueprints/{id}/instances", post(stamp_instance))
         .route("/agent-instances", get(list_instances))
-        .route("/agent-instances/{id}", get(get_instance));
+        .route("/agent-instances/{id}", get(get_instance))
+        .route(
+            "/agent-instances/{id}/rotate-key",
+            post(rotate_instance_key),
+        )
+        .route("/agent-instances/{id}/status", post(set_instance_status));
     #[cfg(feature = "auth-jwt")]
     {
         r = r.route("/agent-token", post(exchange_token));
@@ -829,5 +934,86 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn instance_key_rotation_and_status() {
+        let pool = test_pool().await;
+        let store = crate::store::SqliteAgentIdentityStore::new(pool);
+        store
+            .create_blueprint(&blueprint("bpt_a", "usr_a"))
+            .await
+            .expect("bp a");
+        let inst = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
+        store.create_instance(&inst).await.expect("inst a");
+
+        let new_key = data_encoding::BASE64URL_NOPAD.encode(&[9u8; 32]);
+        assert!(
+            !store
+                .update_instance("usr_b", "inst_a", Some(&new_key), None)
+                .await
+                .expect("cross-tenant update")
+        );
+        assert!(
+            store
+                .update_instance("usr_a", "inst_a", Some(&new_key), None)
+                .await
+                .expect("rotate")
+        );
+        let got = store
+            .get_instance("usr_a", "inst_a")
+            .await
+            .expect("get after rotate")
+            .expect("instance exists");
+        assert_eq!(got.public_key, new_key);
+        assert_eq!(got.did, inst.did);
+        assert_eq!(got.slug, inst.slug);
+
+        assert!(
+            store
+                .update_instance("usr_a", "inst_a", None, Some("revoked"))
+                .await
+                .expect("revoke")
+        );
+        let got = store
+            .get_instance("usr_a", "inst_a")
+            .await
+            .expect("get after revoke")
+            .expect("instance exists");
+        assert_eq!(got.status, "revoked");
+        assert_eq!(got.public_key, new_key);
+        assert!(
+            !store
+                .update_instance("usr_a", "missing", Some(&new_key), None)
+                .await
+                .expect("missing update")
+        );
+    }
+
+    #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
+    #[tokio::test]
+    async fn exchange_uses_rotated_key_only() {
+        let (store, jwt, signing, did) = exchange_fixture("active").await;
+        let rotated = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let pub9 = data_encoding::BASE64URL_NOPAD.encode(&rotated.verifying_key().to_bytes());
+        assert!(
+            store
+                .update_instance("usr_a", "inst_x", Some(&pub9), None)
+                .await
+                .expect("rotate")
+        );
+        let now = 1_700_000_000i64;
+
+        let (statement, sig) = signed_statement(&signing, &did, now + 120);
+        let err = exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        let (statement, sig) = signed_statement(&rotated, &did, now + 120);
+        exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
+            .await
+            .expect("rotated key exchanges");
     }
 }

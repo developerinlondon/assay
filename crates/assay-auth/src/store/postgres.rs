@@ -606,6 +606,28 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         Ok(row.map(map_instance_row_pg))
     }
 
+    async fn update_instance(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        public_key: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE auth.agent_instances
+             SET public_key = COALESCE($1, public_key), status = COALESCE($2, status)
+             WHERE tenant_id = $3 AND id = $4",
+        )
+        .bind(public_key)
+        .bind(status)
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .context("auth.agent_instances update")?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn list_instances(
         &self,
         tenant_id: &str,

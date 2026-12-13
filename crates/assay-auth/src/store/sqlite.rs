@@ -617,6 +617,28 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         Ok(row.map(map_instance_row_sqlite))
     }
 
+    async fn update_instance(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        public_key: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE auth.agent_instances
+             SET public_key = COALESCE(?, public_key), status = COALESCE(?, status)
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(public_key)
+        .bind(status)
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .context("auth.agent_instances update")?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn list_instances(
         &self,
         tenant_id: &str,
