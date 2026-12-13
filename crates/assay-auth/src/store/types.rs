@@ -57,7 +57,7 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blueprint {
     pub id: String,
-    pub owner_id: String,
+    pub tenant_id: String,
     pub display_name: String,
     pub harness: String,
     pub default_skills: Vec<String>,
@@ -73,7 +73,7 @@ pub struct Blueprint {
 pub struct AgentInstance {
     pub id: String,
     pub blueprint_id: String,
-    pub owner_id: String,
+    pub tenant_id: String,
     pub slug: String,
     pub display_name: String,
     pub did: String,
