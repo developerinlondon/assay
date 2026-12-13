@@ -68,6 +68,8 @@ pub mod hashicorp_compat;
 pub mod audit;
 
 #[cfg(feature = "vault-kv")]
+#[cfg(feature = "vault-kv")]
+pub mod byok;
 pub mod kv;
 
 #[cfg(feature = "vault-transit")]
@@ -98,6 +100,8 @@ pub mod router;
 #[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
 pub mod store;
 
+#[cfg(feature = "vault-kv")]
+pub use byok::{ByokResolver, ByokSessions, DynRealmByokStore, RealmByokStore};
 pub use crypto::KekHandle;
 pub use ctx::VaultCtx;
 pub use error::{Result, VaultError};

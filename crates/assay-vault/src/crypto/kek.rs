@@ -171,6 +171,12 @@ impl KekHandle {
         let derived = hkdf_sha256_32(&self.inner.key, &info);
         KekHandle::from_bytes(format!("{}#realm:{}", self.inner.kid, tenant_id), derived)
     }
+
+    /// BYOK realm handle: tenant-held KEK used directly; the kid stays
+    /// stable across master rotation and binds every wrap's AAD.
+    pub fn byok_realm_handle(tenant_id: &str, byok_kek: &[u8; KEY_LEN]) -> KekHandle {
+        KekHandle::from_bytes(format!("byok:{tenant_id}"), *byok_kek)
+    }
 }
 
 /// HKDF-SHA256 (RFC 5869) for a 32-byte output: extract with a zero

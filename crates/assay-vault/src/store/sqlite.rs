@@ -33,6 +33,10 @@ mod kv {
         pub fn new(pool: SqlitePool) -> Self {
             Self { pool }
         }
+
+        pub(crate) fn pool(&self) -> &SqlitePool {
+            &self.pool
+        }
     }
 
     fn map_err(ctx: &'static str) -> impl FnOnce(sqlx::Error) -> VaultError {
@@ -240,6 +244,17 @@ mod kv {
                 created_at: ca,
                 updated_at: ua,
             }))
+        }
+
+        async fn count_by_kid(&self, tenant_id: &str, kek_kid: &str) -> VaultResult<i64> {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM vault.kv WHERE tenant_id = ? AND kek_kid = ?",
+            )
+            .bind(tenant_id)
+            .bind(kek_kid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(map_err("kv count_by_kid"))
         }
 
         async fn soft_delete(
@@ -1510,3 +1525,63 @@ mod dynamic {
     feature = "vault-dynamic-kubernetes",
 ))]
 pub use dynamic::SqliteLeaseStore;
+
+#[cfg(feature = "vault-kv")]
+#[async_trait]
+impl crate::byok::RealmByokStore for SqliteKvStore {
+    async fn get(&self, realm: &str) -> crate::error::Result<Option<crate::byok::RealmByokRow>> {
+        let row = sqlx::query_as::<_, (String, Vec<u8>, Vec<u8>, String, f64, f64)>(
+            "SELECT realm, wrapped_kek, probe, kek_kid, created_at, updated_at \
+             FROM vault.realm_byok WHERE realm = ?",
+        )
+        .bind(realm)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| crate::error::VaultError::Backend(anyhow::anyhow!("realm_byok get: {e}")))?;
+        Ok(row.map(
+            |(realm, wrapped_kek, probe, kek_kid, created_at, updated_at)| {
+                crate::byok::RealmByokRow {
+                    realm,
+                    wrapped_kek,
+                    probe,
+                    kek_kid,
+                    created_at,
+                    updated_at,
+                }
+            },
+        ))
+    }
+
+    async fn put(&self, row: &crate::byok::RealmByokRow) -> crate::error::Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        sqlx::query(
+            "INSERT INTO vault.realm_byok \
+             (realm, wrapped_kek, probe, kek_kid, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&row.realm)
+        .bind(&row.wrapped_kek)
+        .bind(&row.probe)
+        .bind(&row.kek_kid)
+        .bind(now)
+        .bind(now)
+        .execute(self.pool())
+        .await
+        .map_err(|e| crate::error::VaultError::Backend(anyhow::anyhow!("realm_byok put: {e}")))?;
+        Ok(())
+    }
+
+    async fn delete(&self, realm: &str) -> crate::error::Result<bool> {
+        let res = sqlx::query("DELETE FROM vault.realm_byok WHERE realm = ?")
+            .bind(realm)
+            .execute(self.pool())
+            .await
+            .map_err(|e| {
+                crate::error::VaultError::Backend(anyhow::anyhow!("realm_byok delete: {e}"))
+            })?;
+        Ok(res.rows_affected() > 0)
+    }
+}

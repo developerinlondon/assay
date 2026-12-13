@@ -25,6 +25,8 @@ use axum::response::{IntoResponse, Response};
 
 use crate::ctx::VaultCtx;
 
+#[cfg(feature = "vault-kv")]
+mod byok;
 #[cfg(feature = "vault-collections")]
 mod collections;
 #[cfg(any(
@@ -76,6 +78,10 @@ where
     #[cfg(feature = "vault-collections")]
     {
         r = r.merge(collections::router::<S>());
+    }
+    #[cfg(feature = "vault-kv")]
+    {
+        r = r.merge(byok::router::<S>());
     }
     #[cfg(feature = "vault-share")]
     {
