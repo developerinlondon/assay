@@ -595,7 +595,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         id: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
              FROM auth.agent_instances WHERE tenant_id = ? AND id = ?",
         )
         .bind(tenant_id)
@@ -608,7 +608,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
 
     async fn get_instance_by_did(&self, did: &str) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
              FROM auth.agent_instances WHERE did = ?",
         )
         .bind(did)
@@ -627,11 +627,15 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
     ) -> Result<bool> {
         let res = sqlx::query(
             "UPDATE auth.agent_instances
-             SET public_key = COALESCE(?, public_key), status = COALESCE(?, status)
+             SET public_key = COALESCE(?, public_key), status = COALESCE(?, status),
+                 card_signature = CASE WHEN ? IS NULL THEN card_signature ELSE NULL END,
+                 card_statement = CASE WHEN ? IS NULL THEN card_statement ELSE NULL END
              WHERE tenant_id = ? AND id = ?",
         )
         .bind(public_key)
         .bind(status)
+        .bind(public_key)
+        .bind(public_key)
         .bind(tenant_id)
         .bind(id)
         .execute(&self.pool)
@@ -646,7 +650,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         slug: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
              FROM auth.agent_instances WHERE tenant_id = ? AND slug = ?",
         )
         .bind(tenant_id)
@@ -664,7 +668,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
     ) -> Result<Vec<super::AgentInstance>> {
         let rows = if let Some(bid) = blueprint_id {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
                  FROM auth.agent_instances
                  WHERE tenant_id = ? AND blueprint_id = ? ORDER BY created_at",
             )
@@ -674,7 +678,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
             .await
         } else {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
                  FROM auth.agent_instances
                  WHERE tenant_id = ? ORDER BY created_at",
             )
@@ -684,6 +688,28 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         }
         .context("auth.agent_instances list")?;
         Ok(rows.into_iter().map(map_instance_row_sqlite).collect())
+    }
+
+    async fn set_card_signature(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        signature: &str,
+        statement: &str,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE auth.agent_instances
+             SET card_signature = ?, card_statement = ?
+             WHERE tenant_id = ? AND id = ?",
+        )
+        .bind(signature)
+        .bind(statement)
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .context("auth.agent_instances set card signature")?;
+        Ok(res.rows_affected() > 0)
     }
 }
 
@@ -717,6 +743,8 @@ fn map_instance_row_sqlite(row: sqlx::sqlite::SqliteRow) -> super::AgentInstance
         did: row.get("did"),
         public_key: row.get("public_key"),
         status: row.get("status"),
+        card_signature: row.get("card_signature"),
+        card_statement: row.get("card_statement"),
         created_at: row.get("created_at"),
     }
 }

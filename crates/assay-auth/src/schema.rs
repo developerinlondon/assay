@@ -74,7 +74,9 @@ pub const MODULE_NAME: &str = "auth";
 /// V9: adds `auth.agent_blueprints` + `auth.agent_instances`.
 /// V10: unique index on `auth.agent_instances(did)` for DID lookup.
 /// V11: `skills_manifest` column on `auth.agent_blueprints`.
-pub const MIGRATION_VERSION: i32 = 11;
+/// V12: `card_signature` + `card_statement` columns on
+///      `auth.agent_instances` (instance-signed agent card).
+pub const MIGRATION_VERSION: i32 = 12;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -755,6 +757,8 @@ CREATE TABLE IF NOT EXISTS auth.agent_instances (
     did            TEXT NOT NULL,
     public_key     TEXT NOT NULL,
     status         TEXT NOT NULL DEFAULT 'active',
+    card_signature TEXT,
+    card_statement TEXT,
     created_at     DOUBLE PRECISION NOT NULL,
     UNIQUE (tenant_id, slug)
 );
@@ -807,6 +811,8 @@ pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
             did            TEXT NOT NULL,
             public_key     TEXT NOT NULL,
             status         TEXT NOT NULL DEFAULT 'active',
+            card_signature TEXT,
+            card_statement TEXT,
             created_at     REAL NOT NULL,
             UNIQUE (tenant_id, slug)
         )",
@@ -835,6 +841,23 @@ pub const SQLITE_DDL_V10: &[(&str, &str)] = &[(
      ON agent_instances (did)",
 )];
 
+pub const PG_DDL_V12: &str = r#"
+ALTER TABLE auth.agent_instances
+    ADD COLUMN IF NOT EXISTS card_signature TEXT,
+    ADD COLUMN IF NOT EXISTS card_statement TEXT;
+"#;
+
+pub const SQLITE_DDL_V12: &[(&str, &str)] = &[
+    (
+        "agent_instances_card_signature",
+        "ALTER TABLE auth.agent_instances ADD COLUMN card_signature TEXT",
+    ),
+    (
+        "agent_instances_card_statement",
+        "ALTER TABLE auth.agent_instances ADD COLUMN card_statement TEXT",
+    ),
+];
+
 /// Postgres migration runner.
 ///
 /// Applies every DDL pack V1–V8 in order. Splits each pack into
@@ -856,7 +879,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11,
+        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -905,6 +928,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .iter()
         .chain(SQLITE_DDL_V7)
         .chain(SQLITE_DDL_V11)
+        .chain(SQLITE_DDL_V12)
     {
         if let Err(e) = sqlx::query(stmt).execute(pool).await {
             let msg = format!("{e}");
@@ -913,7 +937,10 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             }
             // Fresh databases: V11 runs before V9 creates the table,
             // and the V9 CREATE already carries the column.
-            if *label == "agent_blueprints_skills_manifest" && msg.contains("no such table") {
+            if (*label == "agent_blueprints_skills_manifest"
+                || label.starts_with("agent_instances_card"))
+                && msg.contains("no such table")
+            {
                 continue;
             }
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));

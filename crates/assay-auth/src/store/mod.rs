@@ -192,4 +192,14 @@ pub trait AgentIdentityStore: Send + Sync + 'static {
         tenant_id: &str,
         blueprint_id: Option<&str>,
     ) -> anyhow::Result<Vec<AgentInstance>>;
+    /// Store the instance-signed agent card statement and signature,
+    /// tenant-scoped. Returns false when no row matched. Key rotation
+    /// through `update_instance` clears both columns.
+    async fn set_card_signature(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        signature: &str,
+        statement: &str,
+    ) -> anyhow::Result<bool>;
 }

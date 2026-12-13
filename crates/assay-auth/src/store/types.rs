@@ -92,5 +92,10 @@ pub struct AgentInstance {
     pub did: String,
     pub public_key: String,
     pub status: String,
+    /// Instance-signed card statement + signature; cleared on key rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_statement: Option<String>,
     pub created_at: f64,
 }
