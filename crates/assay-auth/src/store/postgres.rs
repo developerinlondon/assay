@@ -531,11 +531,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         Ok(())
     }
 
-    async fn get_blueprint(
-        &self,
-        owner_id: &str,
-        id: &str,
-    ) -> Result<Option<super::Blueprint>> {
+    async fn get_blueprint(&self, owner_id: &str, id: &str) -> Result<Option<super::Blueprint>> {
         let row = sqlx::query(
             "SELECT id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
              FROM auth.agent_blueprints WHERE owner_id = $1 AND id = $2",
@@ -581,11 +577,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         Ok(())
     }
 
-    async fn get_instance(
-        &self,
-        owner_id: &str,
-        id: &str,
-    ) -> Result<Option<super::AgentInstance>> {
+    async fn get_instance(&self, owner_id: &str, id: &str) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
             "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
              FROM auth.agent_instances WHERE owner_id = $1 AND id = $2",

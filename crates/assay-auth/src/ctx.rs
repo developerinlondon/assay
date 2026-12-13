@@ -208,10 +208,7 @@ impl AuthCtx {
         self
     }
 
-    pub fn with_agent_identity(
-        mut self,
-        store: Arc<dyn AgentIdentityStore>,
-    ) -> Self {
+    pub fn with_agent_identity(mut self, store: Arc<dyn AgentIdentityStore>) -> Self {
         self.agent_identity = Some(store);
         self
     }

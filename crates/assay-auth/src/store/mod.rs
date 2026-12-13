@@ -139,18 +139,11 @@ pub trait SessionStore: Send + Sync + 'static {
 #[async_trait::async_trait]
 pub trait AgentIdentityStore: Send + Sync + 'static {
     async fn create_blueprint(&self, blueprint: &Blueprint) -> anyhow::Result<()>;
-    async fn get_blueprint(
-        &self,
-        owner_id: &str,
-        id: &str,
-    ) -> anyhow::Result<Option<Blueprint>>;
+    async fn get_blueprint(&self, owner_id: &str, id: &str) -> anyhow::Result<Option<Blueprint>>;
     async fn list_blueprints(&self, owner_id: &str) -> anyhow::Result<Vec<Blueprint>>;
     async fn create_instance(&self, instance: &AgentInstance) -> anyhow::Result<()>;
-    async fn get_instance(
-        &self,
-        owner_id: &str,
-        id: &str,
-    ) -> anyhow::Result<Option<AgentInstance>>;
+    async fn get_instance(&self, owner_id: &str, id: &str)
+    -> anyhow::Result<Option<AgentInstance>>;
     async fn list_instances(
         &self,
         owner_id: &str,

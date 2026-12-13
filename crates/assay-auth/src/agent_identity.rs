@@ -7,16 +7,16 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::extract::{FromRef, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::ctx::AuthCtx;
-use crate::gate::{extract_caller, CallerSource};
+use crate::gate::{CallerSource, extract_caller};
 use crate::state::AdminApiKeys;
 use crate::store::{AgentIdentityStore, AgentInstance, Blueprint};
 
@@ -73,9 +73,7 @@ async fn owner_id(
     }
 }
 
-fn identity_store(
-    ctx: &AuthCtx,
-) -> Result<Arc<dyn AgentIdentityStore>, Box<Response>> {
+fn identity_store(ctx: &AuthCtx) -> Result<Arc<dyn AgentIdentityStore>, Box<Response>> {
     ctx.agent_identity.clone().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -121,11 +119,17 @@ async fn create_blueprint(
         Err(r) => return *r,
     };
     if blank(&body.display_name) || blank(&body.harness) || blank(&body.transport) {
-        return *err(StatusCode::BAD_REQUEST, "display_name, harness and transport are required");
+        return *err(
+            StatusCode::BAD_REQUEST,
+            "display_name, harness and transport are required",
+        );
     }
     let now = now_secs();
     let blueprint = Blueprint {
-        id: format!("bpt_{}", data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())),
+        id: format!(
+            "bpt_{}",
+            data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
+        ),
         owner_id: owner,
         display_name: body.display_name,
         harness: body.harness,
@@ -138,7 +142,10 @@ async fn create_blueprint(
     };
     match store.create_blueprint(&blueprint).await {
         Ok(()) => (StatusCode::CREATED, Json(blueprint)).into_response(),
-        Err(e) => *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("create blueprint: {e}")),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("create blueprint: {e}"),
+        ),
     }
 }
 
@@ -153,7 +160,10 @@ async fn list_blueprints(
     };
     match store.list_blueprints(&owner).await {
         Ok(rows) => Json(rows).into_response(),
-        Err(e) => *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("list blueprints: {e}")),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("list blueprints: {e}"),
+        ),
     }
 }
 
@@ -170,7 +180,10 @@ async fn get_blueprint(
     match store.get_blueprint(&owner, &id).await {
         Ok(Some(row)) => Json(row).into_response(),
         Ok(None) => *err(StatusCode::NOT_FOUND, "blueprint not found"),
-        Err(e) => *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("get blueprint: {e}")),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("get blueprint: {e}"),
+        ),
     }
 }
 
@@ -203,13 +216,21 @@ async fn stamp_instance(
     match store.get_blueprint(&owner, &id).await {
         Ok(Some(_)) => {}
         Ok(None) => return *err(StatusCode::NOT_FOUND, "blueprint not found"),
-        Err(e) => return *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("get blueprint: {e}")),
+        Err(e) => {
+            return *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get blueprint: {e}"),
+            );
+        }
     }
     let mut last_err = String::new();
     for _ in 0..5 {
         let slug = mint_slug();
         let instance = AgentInstance {
-            id: format!("inst_{}", data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())),
+            id: format!(
+                "inst_{}",
+                data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
+            ),
             blueprint_id: id.clone(),
             owner_id: owner.clone(),
             did: agent_did(&owner, &slug),
@@ -229,7 +250,10 @@ async fn stamp_instance(
             }
         }
     }
-    *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("stamp instance: {last_err}"))
+    *err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &format!("stamp instance: {last_err}"),
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,9 +271,15 @@ async fn list_instances(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match store.list_instances(&owner, query.blueprint_id.as_deref()).await {
+    match store
+        .list_instances(&owner, query.blueprint_id.as_deref())
+        .await
+    {
         Ok(rows) => Json(rows).into_response(),
-        Err(e) => *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("list instances: {e}")),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("list instances: {e}"),
+        ),
     }
 }
 
@@ -266,7 +296,10 @@ async fn get_instance(
     match store.get_instance(&owner, &id).await {
         Ok(Some(row)) => Json(row).into_response(),
         Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
-        Err(e) => *err(StatusCode::INTERNAL_SERVER_ERROR, &format!("get instance: {e}")),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("get instance: {e}"),
+        ),
     }
 }
 
@@ -277,7 +310,10 @@ where
     AdminApiKeys: FromRef<S>,
 {
     Router::new()
-        .route("/agent-blueprints", post(create_blueprint).get(list_blueprints))
+        .route(
+            "/agent-blueprints",
+            post(create_blueprint).get(list_blueprints),
+        )
         .route("/agent-blueprints/{id}", get(get_blueprint))
         .route("/agent-blueprints/{id}/instances", post(stamp_instance))
         .route("/agent-instances", get(list_instances))
@@ -395,25 +431,65 @@ mod tests {
     async fn store_isolation_and_slug_uniqueness() {
         let pool = test_pool().await;
         let store = crate::store::SqliteAgentIdentityStore::new(pool);
-        store.create_blueprint(&blueprint("bpt_a", "usr_a")).await.expect("bp a");
-        store.create_blueprint(&blueprint("bpt_b", "usr_b")).await.expect("bp b");
+        store
+            .create_blueprint(&blueprint("bpt_a", "usr_a"))
+            .await
+            .expect("bp a");
+        store
+            .create_blueprint(&blueprint("bpt_b", "usr_b"))
+            .await
+            .expect("bp b");
 
-        assert!(store.get_blueprint("usr_a", "bpt_a").await.expect("get a").is_some());
-        assert!(store.get_blueprint("usr_b", "bpt_a").await.expect("get cross").is_none());
-        assert_eq!(store.list_blueprints("usr_b").await.expect("list b").len(), 1);
+        assert!(
+            store
+                .get_blueprint("usr_a", "bpt_a")
+                .await
+                .expect("get a")
+                .is_some()
+        );
+        assert!(
+            store
+                .get_blueprint("usr_b", "bpt_a")
+                .await
+                .expect("get cross")
+                .is_none()
+        );
+        assert_eq!(
+            store.list_blueprints("usr_b").await.expect("list b").len(),
+            1
+        );
 
         let inst_a = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
         store.create_instance(&inst_a).await.expect("inst a");
-        assert!(store.get_instance("usr_a", "inst_a").await.expect("get inst").is_some());
-        assert!(store.get_instance("usr_b", "inst_a").await.expect("get inst cross").is_none());
+        assert!(
+            store
+                .get_instance("usr_a", "inst_a")
+                .await
+                .expect("get inst")
+                .is_some()
+        );
+        assert!(
+            store
+                .get_instance("usr_b", "inst_a")
+                .await
+                .expect("get inst cross")
+                .is_none()
+        );
         assert_eq!(
-            store.list_instances("usr_a", Some("bpt_a")).await.expect("list inst").len(),
+            store
+                .list_instances("usr_a", Some("bpt_a"))
+                .await
+                .expect("list inst")
+                .len(),
             1
         );
 
         let dup = instance("inst_dup", "bpt_a", "usr_a", "abc123def456");
         assert!(store.create_instance(&dup).await.is_err());
         let other_owner = instance("inst_b", "bpt_b", "usr_b", "abc123def456");
-        store.create_instance(&other_owner).await.expect("same slug other owner");
+        store
+            .create_instance(&other_owner)
+            .await
+            .expect("same slug other owner");
     }
 }

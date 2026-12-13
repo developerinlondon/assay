@@ -81,5 +81,3 @@ pub struct AgentInstance {
     pub status: String,
     pub created_at: f64,
 }
-
-

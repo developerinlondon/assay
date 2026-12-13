@@ -884,7 +884,11 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
-    for (label, stmt) in SQLITE_DDL_V6.iter().chain(SQLITE_DDL_V8).chain(SQLITE_DDL_V9) {
+    for (label, stmt) in SQLITE_DDL_V6
+        .iter()
+        .chain(SQLITE_DDL_V8)
+        .chain(SQLITE_DDL_V9)
+    {
         sqlx::query(stmt)
             .execute(pool)
             .await
