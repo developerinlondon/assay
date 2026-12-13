@@ -731,7 +731,7 @@ pub const SQLITE_DDL_V8: &[(&str, &str)] = &[
 pub const PG_DDL_V9: &str = r#"
 CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
     id              TEXT PRIMARY KEY,
-    owner_id        TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    tenant_id        TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     display_name    TEXT NOT NULL,
     harness         TEXT NOT NULL,
     default_skills  JSONB NOT NULL DEFAULT '[]',
@@ -741,22 +741,22 @@ CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
     created_at      DOUBLE PRECISION NOT NULL,
     updated_at      DOUBLE PRECISION NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_auth_agent_blueprints_owner
-    ON auth.agent_blueprints (owner_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_blueprints_tenant
+    ON auth.agent_blueprints (tenant_id, created_at);
 CREATE TABLE IF NOT EXISTS auth.agent_instances (
     id             TEXT PRIMARY KEY,
     blueprint_id   TEXT NOT NULL REFERENCES auth.agent_blueprints(id) ON DELETE CASCADE,
-    owner_id       TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    tenant_id       TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
     slug           TEXT NOT NULL,
     display_name   TEXT NOT NULL,
     did            TEXT NOT NULL,
     public_key     TEXT NOT NULL,
     status         TEXT NOT NULL DEFAULT 'active',
     created_at     DOUBLE PRECISION NOT NULL,
-    UNIQUE (owner_id, slug)
+    UNIQUE (tenant_id, slug)
 );
-CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_owner
-    ON auth.agent_instances (owner_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_tenant
+    ON auth.agent_instances (tenant_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_blueprint
     ON auth.agent_instances (blueprint_id);
 "#;
@@ -766,7 +766,7 @@ pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
         "agent_blueprints",
         "CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
             id              TEXT PRIMARY KEY,
-            owner_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            tenant_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             display_name    TEXT NOT NULL,
             harness         TEXT NOT NULL,
             default_skills  TEXT NOT NULL DEFAULT '[]',
@@ -778,29 +778,29 @@ pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
         )",
     ),
     (
-        "idx_agent_blueprints_owner",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_blueprints_owner \
-         ON agent_blueprints (owner_id, created_at)",
+        "idx_agent_blueprints_tenant",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_blueprints_tenant \
+         ON agent_blueprints (tenant_id, created_at)",
     ),
     (
         "agent_instances",
         "CREATE TABLE IF NOT EXISTS auth.agent_instances (
             id             TEXT PRIMARY KEY,
             blueprint_id   TEXT NOT NULL REFERENCES agent_blueprints(id) ON DELETE CASCADE,
-            owner_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            tenant_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             slug           TEXT NOT NULL,
             display_name   TEXT NOT NULL,
             did            TEXT NOT NULL,
             public_key     TEXT NOT NULL,
             status         TEXT NOT NULL DEFAULT 'active',
             created_at     REAL NOT NULL,
-            UNIQUE (owner_id, slug)
+            UNIQUE (tenant_id, slug)
         )",
     ),
     (
-        "idx_agent_instances_owner",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_owner \
-         ON agent_instances (owner_id, created_at)",
+        "idx_agent_instances_tenant",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_tenant \
+         ON agent_instances (tenant_id, created_at)",
     ),
     (
         "idx_agent_instances_blueprint",

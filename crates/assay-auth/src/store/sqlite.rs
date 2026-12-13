@@ -523,11 +523,11 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
     async fn create_blueprint(&self, b: &super::Blueprint) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.agent_blueprints
-                 (id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at)
+                 (id, tenant_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&b.id)
-        .bind(&b.owner_id)
+        .bind(&b.tenant_id)
         .bind(&b.display_name)
         .bind(&b.harness)
         .bind(json_text(&b.default_skills, "[]"))
@@ -542,12 +542,12 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         Ok(())
     }
 
-    async fn get_blueprint(&self, owner_id: &str, id: &str) -> Result<Option<super::Blueprint>> {
+    async fn get_blueprint(&self, tenant_id: &str, id: &str) -> Result<Option<super::Blueprint>> {
         let row = sqlx::query(
-            "SELECT id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
-             FROM auth.agent_blueprints WHERE owner_id = ? AND id = ?",
+            "SELECT id, tenant_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
+             FROM auth.agent_blueprints WHERE tenant_id = ? AND id = ?",
         )
-        .bind(owner_id)
+        .bind(tenant_id)
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -555,12 +555,12 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         Ok(row.map(map_blueprint_row_sqlite))
     }
 
-    async fn list_blueprints(&self, owner_id: &str) -> Result<Vec<super::Blueprint>> {
+    async fn list_blueprints(&self, tenant_id: &str) -> Result<Vec<super::Blueprint>> {
         let rows = sqlx::query(
-            "SELECT id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
-             FROM auth.agent_blueprints WHERE owner_id = ? ORDER BY created_at",
+            "SELECT id, tenant_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
+             FROM auth.agent_blueprints WHERE tenant_id = ? ORDER BY created_at",
         )
-        .bind(owner_id)
+        .bind(tenant_id)
         .fetch_all(&self.pool)
         .await
         .context("auth.agent_blueprints list")?;
@@ -570,12 +570,12 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
     async fn create_instance(&self, inst: &super::AgentInstance) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.agent_instances
-                 (id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at)
+                 (id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&inst.id)
         .bind(&inst.blueprint_id)
-        .bind(&inst.owner_id)
+        .bind(&inst.tenant_id)
         .bind(&inst.slug)
         .bind(&inst.display_name)
         .bind(&inst.did)
@@ -588,12 +588,16 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         Ok(())
     }
 
-    async fn get_instance(&self, owner_id: &str, id: &str) -> Result<Option<super::AgentInstance>> {
+    async fn get_instance(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
-             FROM auth.agent_instances WHERE owner_id = ? AND id = ?",
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+             FROM auth.agent_instances WHERE tenant_id = ? AND id = ?",
         )
-        .bind(owner_id)
+        .bind(tenant_id)
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -603,26 +607,26 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
 
     async fn list_instances(
         &self,
-        owner_id: &str,
+        tenant_id: &str,
         blueprint_id: Option<&str>,
     ) -> Result<Vec<super::AgentInstance>> {
         let rows = if let Some(bid) = blueprint_id {
             sqlx::query(
-                "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
                  FROM auth.agent_instances
-                 WHERE owner_id = ? AND blueprint_id = ? ORDER BY created_at",
+                 WHERE tenant_id = ? AND blueprint_id = ? ORDER BY created_at",
             )
-            .bind(owner_id)
+            .bind(tenant_id)
             .bind(bid)
             .fetch_all(&self.pool)
             .await
         } else {
             sqlx::query(
-                "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
                  FROM auth.agent_instances
-                 WHERE owner_id = ? ORDER BY created_at",
+                 WHERE tenant_id = ? ORDER BY created_at",
             )
-            .bind(owner_id)
+            .bind(tenant_id)
             .fetch_all(&self.pool)
             .await
         }
@@ -637,7 +641,7 @@ fn map_blueprint_row_sqlite(row: sqlx::sqlite::SqliteRow) -> super::Blueprint {
     let policy: String = row.get("policy");
     super::Blueprint {
         id: row.get("id"),
-        owner_id: row.get("owner_id"),
+        tenant_id: row.get("tenant_id"),
         display_name: row.get("display_name"),
         harness: row.get("harness"),
         default_skills: parse_strings(&skills),
@@ -653,7 +657,7 @@ fn map_instance_row_sqlite(row: sqlx::sqlite::SqliteRow) -> super::AgentInstance
     super::AgentInstance {
         id: row.get("id"),
         blueprint_id: row.get("blueprint_id"),
-        owner_id: row.get("owner_id"),
+        tenant_id: row.get("tenant_id"),
         slug: row.get("slug"),
         display_name: row.get("display_name"),
         did: row.get("did"),

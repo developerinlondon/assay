@@ -39,8 +39,8 @@ fn mint_slug() -> String {
         .collect()
 }
 
-fn agent_did(owner_id: &str, slug: &str) -> String {
-    format!("did:web:{AGENT_DID_DOMAIN}:{owner_id}:{slug}")
+fn agent_did(tenant_id: &str, slug: &str) -> String {
+    format!("did:web:{AGENT_DID_DOMAIN}:{tenant_id}:{slug}")
 }
 
 fn valid_public_key(key: &str) -> bool {
@@ -58,7 +58,8 @@ fn err(status: StatusCode, message: &str) -> Box<Response> {
     Box::new((status, Json(json!({ "error": message }))).into_response())
 }
 
-async fn owner_id(
+// v1: tenant is the caller's user id (single-user tenants).
+async fn tenant_id(
     headers: &HeaderMap,
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
@@ -87,8 +88,8 @@ async fn resolve(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
 ) -> Result<(String, Arc<dyn AgentIdentityStore>), Box<Response>> {
-    let owner = owner_id(headers, ctx, keys).await?;
-    Ok((owner, identity_store(ctx)?))
+    let tenant = tenant_id(headers, ctx, keys).await?;
+    Ok((tenant, identity_store(ctx)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -114,7 +115,7 @@ async fn create_blueprint(
     headers: HeaderMap,
     Json(body): Json<CreateBlueprintBody>,
 ) -> Response {
-    let (owner, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -130,7 +131,7 @@ async fn create_blueprint(
             "bpt_{}",
             data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
         ),
-        owner_id: owner,
+        tenant_id: tenant,
         display_name: body.display_name,
         harness: body.harness,
         default_skills: body.default_skills,
@@ -154,11 +155,11 @@ async fn list_blueprints(
     State(keys): State<AdminApiKeys>,
     headers: HeaderMap,
 ) -> Response {
-    let (owner, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match store.list_blueprints(&owner).await {
+    match store.list_blueprints(&tenant).await {
         Ok(rows) => Json(rows).into_response(),
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -173,11 +174,11 @@ async fn get_blueprint(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let (owner, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match store.get_blueprint(&owner, &id).await {
+    match store.get_blueprint(&tenant, &id).await {
         Ok(Some(row)) => Json(row).into_response(),
         Ok(None) => *err(StatusCode::NOT_FOUND, "blueprint not found"),
         Err(e) => *err(
@@ -200,7 +201,7 @@ async fn stamp_instance(
     headers: HeaderMap,
     Json(body): Json<StampInstanceBody>,
 ) -> Response {
-    let (owner, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -213,7 +214,7 @@ async fn stamp_instance(
             "public_key must be base64url(no-pad) ed25519 (32 bytes)",
         );
     }
-    match store.get_blueprint(&owner, &id).await {
+    match store.get_blueprint(&tenant, &id).await {
         Ok(Some(_)) => {}
         Ok(None) => return *err(StatusCode::NOT_FOUND, "blueprint not found"),
         Err(e) => {
@@ -232,8 +233,8 @@ async fn stamp_instance(
                 data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
             ),
             blueprint_id: id.clone(),
-            owner_id: owner.clone(),
-            did: agent_did(&owner, &slug),
+            tenant_id: tenant.clone(),
+            did: agent_did(&tenant, &slug),
             slug,
             display_name: body.display_name.clone(),
             public_key: body.public_key.clone(),
@@ -267,12 +268,12 @@ async fn list_instances(
     headers: HeaderMap,
     Query(query): Query<ListInstancesQuery>,
 ) -> Response {
-    let (owner, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
     match store
-        .list_instances(&owner, query.blueprint_id.as_deref())
+        .list_instances(&tenant, query.blueprint_id.as_deref())
         .await
     {
         Ok(rows) => Json(rows).into_response(),
@@ -289,11 +290,11 @@ async fn get_instance(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let (owner, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match store.get_instance(&owner, &id).await {
+    match store.get_instance(&tenant, &id).await {
         Ok(Some(row)) => Json(row).into_response(),
         Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
         Err(e) => *err(
@@ -326,10 +327,10 @@ mod tests {
     use std::collections::HashSet;
     use std::str::FromStr;
 
-    fn blueprint(id: &str, owner: &str) -> Blueprint {
+    fn blueprint(id: &str, tenant: &str) -> Blueprint {
         Blueprint {
             id: id.to_string(),
-            owner_id: owner.to_string(),
+            tenant_id: tenant.to_string(),
             display_name: "Coding agent".to_string(),
             harness: "claude-code".to_string(),
             default_skills: vec!["work".to_string()],
@@ -341,14 +342,14 @@ mod tests {
         }
     }
 
-    fn instance(id: &str, bp: &str, owner: &str, slug: &str) -> AgentInstance {
+    fn instance(id: &str, bp: &str, tenant: &str, slug: &str) -> AgentInstance {
         AgentInstance {
             id: id.to_string(),
             blueprint_id: bp.to_string(),
-            owner_id: owner.to_string(),
+            tenant_id: tenant.to_string(),
             slug: slug.to_string(),
             display_name: "Paul".to_string(),
-            did: agent_did(owner, slug),
+            did: agent_did(tenant, slug),
             public_key: data_encoding::BASE64URL_NOPAD.encode(&[3u8; 32]),
             status: "active".to_string(),
             created_at: 2.0,
@@ -486,10 +487,10 @@ mod tests {
 
         let dup = instance("inst_dup", "bpt_a", "usr_a", "abc123def456");
         assert!(store.create_instance(&dup).await.is_err());
-        let other_owner = instance("inst_b", "bpt_b", "usr_b", "abc123def456");
+        let other_tenant = instance("inst_b", "bpt_b", "usr_b", "abc123def456");
         store
-            .create_instance(&other_owner)
+            .create_instance(&other_tenant)
             .await
-            .expect("same slug other owner");
+            .expect("same slug other tenant");
     }
 }
