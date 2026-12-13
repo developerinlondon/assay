@@ -68,6 +68,7 @@ where
     // built — the handlers themselves degrade gracefully (503) when
     // their underlying module isn't compiled in or wired up.
     let r = r.merge(crate::admin::router::<S>());
+    let r = r.merge(crate::agent_identity::router::<S>());
     // OIDC admin (clients + upstream) lives on the engine-internal
     // surface too — operator-only CRUD that's never called by the
     // OIDC spec flows.

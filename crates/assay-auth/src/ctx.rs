@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::biscuit::BiscuitConfig;
-use crate::store::{SessionStore, UserStore};
+use crate::store::{AgentIdentityStore, SessionStore, UserStore};
 
 #[cfg(feature = "auth-recovery")]
 use crate::recovery::PasswordRecovery;
@@ -35,6 +35,8 @@ pub struct AuthCtx {
     pub users: Arc<dyn UserStore>,
     /// Session record store — opaque session id + CSRF token + expiry.
     pub sessions: Arc<dyn SessionStore>,
+    /// Agent identity store (blueprints/instances). Optional.
+    pub agent_identity: Option<Arc<dyn AgentIdentityStore>>,
     #[cfg(feature = "auth-recovery")]
     pub recovery: Option<PasswordRecovery>,
     /// Biscuit capability-token issuer + verifier. Foundational
@@ -107,6 +109,7 @@ impl AuthCtx {
         Self {
             users,
             sessions,
+            agent_identity: None,
             #[cfg(feature = "auth-recovery")]
             recovery: None,
             biscuit: BiscuitConfig::generate_ephemeral(),
@@ -202,6 +205,11 @@ impl AuthCtx {
     #[cfg(feature = "auth-oidc-provider")]
     pub fn with_oidc_provider(mut self, oidc_provider: OidcProviderConfig) -> Self {
         self.oidc_provider = Some(oidc_provider);
+        self
+    }
+
+    pub fn with_agent_identity(mut self, store: Arc<dyn AgentIdentityStore>) -> Self {
+        self.agent_identity = Some(store);
         self
     }
 }

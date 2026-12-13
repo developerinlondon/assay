@@ -71,7 +71,8 @@ pub const MODULE_NAME: &str = "auth";
 ///               V1 `CREATE TABLE` for fresh deployments.
 /// V8: adds `auth.passkey_ceremonies`, the server-side state of passkey
 ///               ceremonies between start and finish, keyed by nonce hash.
-pub const MIGRATION_VERSION: i32 = 8;
+/// V9: adds `auth.agent_blueprints` + `auth.agent_instances`.
+pub const MIGRATION_VERSION: i32 = 9;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -727,6 +728,87 @@ pub const SQLITE_DDL_V8: &[(&str, &str)] = &[
     ),
 ];
 
+pub const PG_DDL_V9: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
+    id              TEXT PRIMARY KEY,
+    owner_id        TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    display_name    TEXT NOT NULL,
+    harness         TEXT NOT NULL,
+    default_skills  JSONB NOT NULL DEFAULT '[]',
+    transport       TEXT NOT NULL,
+    grants          JSONB NOT NULL DEFAULT '[]',
+    policy          JSONB NOT NULL DEFAULT '{}',
+    created_at      DOUBLE PRECISION NOT NULL,
+    updated_at      DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_blueprints_owner
+    ON auth.agent_blueprints (owner_id, created_at);
+CREATE TABLE IF NOT EXISTS auth.agent_instances (
+    id             TEXT PRIMARY KEY,
+    blueprint_id   TEXT NOT NULL REFERENCES auth.agent_blueprints(id) ON DELETE CASCADE,
+    owner_id       TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    slug           TEXT NOT NULL,
+    display_name   TEXT NOT NULL,
+    did            TEXT NOT NULL,
+    public_key     TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'active',
+    created_at     DOUBLE PRECISION NOT NULL,
+    UNIQUE (owner_id, slug)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_owner
+    ON auth.agent_instances (owner_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_blueprint
+    ON auth.agent_instances (blueprint_id);
+"#;
+
+pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
+    (
+        "agent_blueprints",
+        "CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
+            id              TEXT PRIMARY KEY,
+            owner_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            display_name    TEXT NOT NULL,
+            harness         TEXT NOT NULL,
+            default_skills  TEXT NOT NULL DEFAULT '[]',
+            transport       TEXT NOT NULL,
+            grants          TEXT NOT NULL DEFAULT '[]',
+            policy          TEXT NOT NULL DEFAULT '{}',
+            created_at      REAL NOT NULL,
+            updated_at      REAL NOT NULL
+        )",
+    ),
+    (
+        "idx_agent_blueprints_owner",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_blueprints_owner \
+         ON agent_blueprints (owner_id, created_at)",
+    ),
+    (
+        "agent_instances",
+        "CREATE TABLE IF NOT EXISTS auth.agent_instances (
+            id             TEXT PRIMARY KEY,
+            blueprint_id   TEXT NOT NULL REFERENCES agent_blueprints(id) ON DELETE CASCADE,
+            owner_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            slug           TEXT NOT NULL,
+            display_name   TEXT NOT NULL,
+            did            TEXT NOT NULL,
+            public_key     TEXT NOT NULL,
+            status         TEXT NOT NULL DEFAULT 'active',
+            created_at     REAL NOT NULL,
+            UNIQUE (owner_id, slug)
+        )",
+    ),
+    (
+        "idx_agent_instances_owner",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_owner \
+         ON agent_instances (owner_id, created_at)",
+    ),
+    (
+        "idx_agent_instances_blueprint",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_blueprint \
+         ON agent_instances (blueprint_id)",
+    ),
+];
+
 /// Postgres migration runner.
 ///
 /// Applies every DDL pack V1–V8 in order. Splits each pack into
@@ -748,6 +830,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
+        PG_DDL_V9,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -801,7 +884,11 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
-    for (label, stmt) in SQLITE_DDL_V6.iter().chain(SQLITE_DDL_V8) {
+    for (label, stmt) in SQLITE_DDL_V6
+        .iter()
+        .chain(SQLITE_DDL_V8)
+        .chain(SQLITE_DDL_V9)
+    {
         sqlx::query(stmt)
             .execute(pool)
             .await
