@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::crypto::aead::{decrypt, encrypt, random_dek, random_nonce};
-use crate::crypto::kek::WrappedDek;
+use crate::crypto::kek::{KekHandle, WrappedDek};
 use crate::error::{Result, VaultError};
 
 /// One stored version of a KV path. Returned by store-layer reads.
@@ -109,6 +109,15 @@ pub trait KvStore: Send + Sync + 'static {
     /// Reverse a soft-delete. Errors if the version was hard-destroyed
     /// — destroyed material can't be undone.
     async fn undelete(&self, tenant_id: &str, path: &str, version: i64) -> Result<bool>;
+
+    /// Count rows wrapped under one KEK kid in one realm. The
+    /// default fails closed so an unwired backend cannot silently
+    /// pass a BYOK registration guard.
+    async fn count_by_kid(&self, _tenant_id: &str, _kek_kid: &str) -> Result<i64> {
+        Err(VaultError::Backend(anyhow::anyhow!(
+            "count_by_kid not implemented for this backend"
+        )))
+    }
 }
 
 /// Decrypted read result.
@@ -133,11 +142,40 @@ pub struct KvRead {
 pub struct KvService<S: KvStore> {
     store: S,
     seal_state: crate::crypto::seal_state::SealState,
+    byok: Option<crate::byok::ByokResolver>,
 }
 
 impl<S: KvStore> KvService<S> {
     pub fn new(store: S, seal_state: crate::crypto::seal_state::SealState) -> Self {
-        Self { store, seal_state }
+        Self {
+            store,
+            seal_state,
+            byok: None,
+        }
+    }
+
+    /// Attach BYOK realm resolution. Without it every realm uses the
+    /// server-derived HKDF key, exactly as before BYOK existed.
+    pub fn with_byok(mut self, resolver: crate::byok::ByokResolver) -> Self {
+        self.byok = Some(resolver);
+        self
+    }
+
+    pub fn set_byok(&mut self, resolver: crate::byok::ByokResolver) {
+        self.byok = Some(resolver);
+    }
+
+    fn byok_required(&self) -> Result<&crate::byok::ByokResolver> {
+        self.byok
+            .as_ref()
+            .ok_or_else(|| VaultError::Invalid("BYOK is not wired on this service".into()))
+    }
+
+    async fn realm_kek(&self, master: &KekHandle, tenant_id: &str) -> Result<KekHandle> {
+        match &self.byok {
+            Some(resolver) => resolver.realm_kek(master, tenant_id).await,
+            None => Ok(master.realm_handle(tenant_id)),
+        }
     }
 
     /// Borrow the underlying store — useful for admin paths that need
@@ -152,6 +190,55 @@ impl<S: KvStore> KvService<S> {
             .require_unsealed()
             .ok()
             .map(|h| h.kid().to_string())
+    }
+
+    /// Register a BYOK realm. Refused once the realm holds rows
+    /// sealed under the server-derived key: those rows would become
+    /// unreadable, and re-wrapping them is a later migration step.
+    pub async fn register_byok(
+        &self,
+        tenant_id: &str,
+        wrapped_kek: &[u8],
+        probe: &[u8],
+    ) -> Result<String> {
+        let master = self.seal_state.require_unsealed()?;
+        let server_kid = master.realm_handle(tenant_id).kid().to_string();
+        if self.store.count_by_kid(tenant_id, &server_kid).await? > 0 {
+            return Err(VaultError::Conflict(
+                "realm already holds data sealed under the server key".into(),
+            ));
+        }
+        self.byok_required()?
+            .register(tenant_id, wrapped_kek, probe)
+            .await
+    }
+
+    pub async fn unlock_byok(&self, tenant_id: &str, kek: &[u8; 32]) -> Result<()> {
+        self.byok_required()?.unlock(tenant_id, kek).await
+    }
+
+    pub fn lock_byok(&self, tenant_id: &str) -> Result<()> {
+        self.byok_required()?.lock(tenant_id);
+        Ok(())
+    }
+
+    /// `(registered, unlocked)` for one realm.
+    pub async fn byok_status(&self, tenant_id: &str) -> Result<(bool, bool)> {
+        self.byok_required()?.status(tenant_id).await
+    }
+
+    /// Remove a BYOK registration. Refused while BYOK-sealed rows
+    /// exist, since they would become permanently unreadable.
+    pub async fn unregister_byok(&self, tenant_id: &str) -> Result<bool> {
+        let kid = KekHandle::byok_realm_handle(tenant_id, &[0u8; 32])
+            .kid()
+            .to_string();
+        if self.store.count_by_kid(tenant_id, &kid).await? > 0 {
+            return Err(VaultError::Conflict(
+                "realm holds BYOK-sealed rows; unregister refused".into(),
+            ));
+        }
+        self.byok_required()?.unregister(tenant_id).await
     }
 
     /// Encrypt and store a new version of `path` in the legacy
@@ -174,7 +261,7 @@ impl<S: KvStore> KvService<S> {
     ) -> Result<i64> {
         validate_path(path)?;
         let master = self.seal_state.require_unsealed()?;
-        let kek = master.realm_handle(tenant_id);
+        let kek = self.realm_kek(&master, tenant_id).await?;
         let dek = random_dek();
         let nonce = random_nonce();
         let aad = path_aad(tenant_id, path);
@@ -213,7 +300,7 @@ impl<S: KvStore> KvService<S> {
     ) -> Result<KvRead> {
         validate_path(path)?;
         let master = self.seal_state.require_unsealed()?;
-        let kek = master.realm_handle(tenant_id);
+        let kek = self.realm_kek(&master, tenant_id).await?;
         let row = match version {
             Some(v) => self.store.get_row(tenant_id, path, v).await?,
             None => self.store.get_latest_row(tenant_id, path).await?,

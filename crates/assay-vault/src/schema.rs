@@ -47,10 +47,10 @@ pub const MODULE_NAME: &str = "vault";
 /// Highest migration version this build knows about. Bumped each time
 /// a new DDL pack is appended below.
 ///
-/// V1: full plan-17 table set — see module-level docs for the list.
-///     Phase 0 ships with V1 only; subsequent phases bump as new
-///     storage shapes land.
-pub const MIGRATION_VERSION: i32 = 1;
+/// V1: initial table set — see module-level docs for the list.
+/// V2: `vault.realm_byok` — BYOK realm registrations (tenant-held realm
+///     KEK wrapped by the client, plus an unlock probe blob).
+pub const MIGRATION_VERSION: i32 = 2;
 
 /// Postgres DDL for the vault schema, version 1.
 ///
@@ -531,6 +531,33 @@ pub const SQLITE_DDL_V1: &[(&str, &str)] = &[
     ),
 ];
 
+/// Postgres DDL pack version 2: BYOK realm registrations.
+#[cfg(feature = "backend-postgres")]
+pub const PG_DDL_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS vault.realm_byok (
+    realm        TEXT PRIMARY KEY,
+    wrapped_kek  BYTEA NOT NULL,
+    probe        BYTEA NOT NULL,
+    kek_kid      TEXT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#;
+
+/// SQLite DDL pack version 2: BYOK realm registrations.
+#[cfg(feature = "backend-sqlite")]
+pub const SQLITE_DDL_V2: &[(&str, &str)] = &[(
+    "realm_byok",
+    "CREATE TABLE IF NOT EXISTS vault.realm_byok (
+        realm        TEXT PRIMARY KEY,
+        wrapped_kek  BLOB NOT NULL,
+        probe        BLOB NOT NULL,
+        kek_kid      TEXT NOT NULL,
+        created_at   REAL NOT NULL DEFAULT 0,
+        updated_at   REAL NOT NULL DEFAULT 0
+    )",
+)];
+
 /// Postgres migration runner.
 ///
 /// Applies every DDL pack up to and including [`MIGRATION_VERSION`],
@@ -550,7 +577,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     assay_domain::engine::acquire_schema_lock(&mut tx)
         .await
         .context("acquire schema migration advisory lock")?;
-    for ddl in [PG_DDL_V1] {
+    for ddl in [PG_DDL_V1, PG_DDL_V2] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
                 .execute(&mut *tx)
@@ -579,7 +606,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 #[cfg(feature = "backend-sqlite")]
 pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     use anyhow::Context;
-    for pack in [SQLITE_DDL_V1] {
+    for pack in [SQLITE_DDL_V1, SQLITE_DDL_V2] {
         for (label, stmt) in pack {
             sqlx::query(stmt)
                 .execute(pool)

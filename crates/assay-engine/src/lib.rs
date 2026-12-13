@@ -244,6 +244,7 @@ async fn build_vault_ctx_pg(
             assay_domain::engine::PgEngineSchema::new(pool.clone()),
         ))])
         .with_kv(assay_vault::store::postgres::PgKvStore::new(pool.clone()))
+        .with_byok(assay_vault::store::postgres::PgKvStore::new(pool.clone()))
         .with_transit(assay_vault::store::postgres::PgTransitStore::new(
             pool.clone(),
         ));
@@ -312,6 +313,7 @@ async fn build_vault_ctx_sqlite(
             assay_domain::engine::SqliteEngineSchema::new(pool.clone()),
         ))])
         .with_kv(assay_vault::store::sqlite::SqliteKvStore::new(pool.clone()))
+        .with_byok(assay_vault::store::sqlite::SqliteKvStore::new(pool.clone()))
         .with_transit(assay_vault::store::sqlite::SqliteTransitStore::new(
             pool.clone(),
         ));

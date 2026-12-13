@@ -86,6 +86,8 @@ pub struct VaultCtx {
     pub audit: SinkRegistry,
     #[cfg(feature = "vault-kv")]
     pub kv: Option<KvService<DynKvStore>>,
+    #[cfg(feature = "vault-kv")]
+    pub byok: Option<crate::byok::ByokResolver>,
     #[cfg(feature = "vault-transit")]
     pub transit: Option<TransitService<DynTransitStore>>,
     /// Personal-vault store (Phase 3). Holds 1-per-user X25519 pubkey
@@ -127,6 +129,8 @@ impl Default for VaultCtx {
             audit: SinkRegistry::new(),
             #[cfg(feature = "vault-kv")]
             kv: None,
+            #[cfg(feature = "vault-kv")]
+            byok: None,
             #[cfg(feature = "vault-transit")]
             transit: None,
             #[cfg(feature = "vault-collections")]
@@ -206,6 +210,22 @@ impl VaultCtx {
     pub fn with_kv<S: KvStore + 'static>(mut self, store: S) -> Self {
         let store: DynKvStore = Arc::new(store);
         self.kv = Some(KvService::new(store, self.seal_state.clone()));
+        if let Some(resolver) = &self.byok {
+            if let Some(kv) = &mut self.kv {
+                kv.set_byok(resolver.clone());
+            }
+        }
+        self
+    }
+
+    #[cfg(feature = "vault-kv")]
+    pub fn with_byok<S: crate::byok::RealmByokStore + 'static>(mut self, store: S) -> Self {
+        let resolver =
+            crate::byok::ByokResolver::new(Arc::new(store), crate::byok::ByokSessions::new());
+        self.byok = Some(resolver.clone());
+        if let Some(kv) = &mut self.kv {
+            kv.set_byok(resolver);
+        }
         self
     }
 
