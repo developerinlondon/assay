@@ -11,6 +11,7 @@ mod tool_mode;
 use std::process::ExitCode;
 use std::time::Duration;
 
+pub(crate) use assay::agentid;
 use assay::install;
 use clap::Parser;
 use tracing::{error, info};
@@ -73,7 +74,6 @@ fn resolve_exec_mode(cli_readonly: bool, cli_approval: bool) -> lua::ExecMode {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     let exec_mode = resolve_exec_mode(cli.readonly, cli.approval_mode);
-    let readonly = exec_mode.is_readonly();
     let approval = if exec_mode.is_approval() {
         lua::approval_config_from_env()
     } else {
@@ -92,7 +92,17 @@ async fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
-    match cli.command {
+    dispatch_command(cli.command, cli.file, exec_mode, approval).await
+}
+
+async fn dispatch_command(
+    command: Option<Commands>,
+    file: Option<std::path::PathBuf>,
+    exec_mode: lua::ExecMode,
+    approval: lua::ApprovalConfig,
+) -> ExitCode {
+    let readonly = exec_mode.is_readonly();
+    match command {
         Some(Commands::Context {
             query,
             limit,
@@ -145,6 +155,9 @@ async fn main() -> ExitCode {
         Some(Commands::Namespace { global, command }) => {
             cli::dispatch::namespace(global, command).await
         }
+        Some(Commands::AgentId { global, command }) => {
+            cli::dispatch::agentid(global, command).await
+        }
         Some(Commands::Worker { global, command }) => cli::dispatch::worker(global, command).await,
         Some(Commands::Queue { global, command }) => cli::dispatch::queue(global, command).await,
         Some(Commands::Install(args)) => install::run(args).await,
@@ -152,13 +165,13 @@ async fn main() -> ExitCode {
         Some(Commands::ApiServe { bind }) => api::serve(&bind).await,
         Some(Commands::Completion { shell }) => run_completion(shell),
         None => {
-            if let Some(ref file) = cli.file {
+            if let Some(file) = file {
                 let options = RunOptions {
                     exec_mode,
                     approval: approval.clone(),
                     ..RunOptions::default()
                 };
-                dispatch_file(file, options, Vec::new()).await
+                dispatch_file(&file, options, Vec::new()).await
             } else {
                 use clap::CommandFactory;
                 Cli::command().print_help().ok();

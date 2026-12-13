@@ -114,6 +114,13 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: NamespaceCommands,
     },
+    /// Manage AgentID agent blueprints, instances and subscriptions
+    AgentId {
+        #[command(flatten)]
+        global: CliEngineOpts,
+        #[command(subcommand)]
+        command: AgentIdCommands,
+    },
     /// Inspect workers registered with the engine
     Worker {
         #[command(flatten)]
@@ -337,6 +344,67 @@ pub(crate) enum NamespaceCommands {
         /// Namespace name
         name: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum AgentIdCommands {
+    Keygen {
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Create a blueprint; body is inline JSON, a file path, or `-` for stdin
+    BlueprintCreate {
+        #[arg(long)]
+        body: String,
+    },
+    BlueprintList,
+    /// Stamp an instance; generates a keypair unless --public-key is given
+    Stamp {
+        blueprint_id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        public_key: Option<String>,
+        #[arg(long)]
+        out: Option<String>,
+    },
+    InstanceList,
+    /// Exchange a signed statement for an agent token (prefer --key-file)
+    Token {
+        #[arg(long)]
+        did: String,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        key_file: Option<String>,
+    },
+    Did {
+        tenant: String,
+        slug: String,
+    },
+    /// Fetch a published agent card and sign it with the agent key
+    SignCard {
+        #[arg(long)]
+        did: String,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        key_file: Option<String>,
+        tenant: String,
+        slug: String,
+    },
+    /// Install a service instance for a tenant
+    Install {
+        tenant: String,
+        slug: String,
+        #[arg(long)]
+        plan: Option<String>,
+        #[arg(long)]
+        limits: Option<String>,
+        #[arg(long)]
+        billing_ref: Option<String>,
+    },
+    Subscriptions,
 }
 
 #[derive(Subcommand, Debug)]

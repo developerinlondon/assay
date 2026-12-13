@@ -60,6 +60,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"], optio
 
 # JWT signing (RS256)
 jsonwebtoken = { version = "10.3.0", features = ["rust_crypto"] }
+
+# Ed25519 instance keys for the agentid builtin (keygen + statement signing
+# against assay-auth's agent identity endpoints). Seed-based only — the
+# `rand_core` feature is deliberately not needed: seeds come from `rand`.
+ed25519-dalek = "2"
 zeroize = "1.8.2"
 
 # Base64 encoding/decoding

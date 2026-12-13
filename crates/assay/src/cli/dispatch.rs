@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use crate::cli;
 use crate::cli::args::{
-    CliEngineOpts, NamespaceCommands, QueueCommands, ScheduleCommands, WorkerCommands,
-    WorkflowCommands,
+    AgentIdCommands, CliEngineOpts, NamespaceCommands, QueueCommands, ScheduleCommands,
+    WorkerCommands, WorkflowCommands,
 };
 
 pub(crate) async fn workflow(global: CliEngineOpts, command: WorkflowCommands) -> ExitCode {
@@ -119,6 +119,75 @@ pub(crate) async fn namespace(global: CliEngineOpts, command: NamespaceCommands)
             cli::commands::namespace_describe(&opts, &name).await
         }
         NamespaceCommands::Delete { name } => cli::commands::namespace_delete(&opts, &name).await,
+    }
+}
+
+pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> ExitCode {
+    let opts = match cli::GlobalOpts::resolve(global.as_flags()) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    match command {
+        AgentIdCommands::Keygen { out } => cli::agentid::keygen(out.as_deref()),
+        AgentIdCommands::BlueprintCreate { body } => {
+            cli::agentid::blueprint_create(&opts, &body).await
+        }
+        AgentIdCommands::BlueprintList => cli::agentid::blueprint_list(&opts).await,
+        AgentIdCommands::Stamp {
+            blueprint_id,
+            name,
+            public_key,
+            out,
+        } => {
+            cli::agentid::stamp(
+                &opts,
+                &blueprint_id,
+                &name,
+                public_key.as_deref(),
+                out.as_deref(),
+            )
+            .await
+        }
+        AgentIdCommands::InstanceList => cli::agentid::instance_list(&opts).await,
+        AgentIdCommands::Token { did, key, key_file } => {
+            cli::agentid::token(&opts, &did, key.as_deref(), key_file.as_deref()).await
+        }
+        AgentIdCommands::Did { tenant, slug } => cli::agentid::did(&opts, &tenant, &slug).await,
+        AgentIdCommands::SignCard {
+            did,
+            key,
+            key_file,
+            tenant,
+            slug,
+        } => {
+            cli::agentid::sign_card(
+                &opts,
+                &did,
+                key.as_deref(),
+                key_file.as_deref(),
+                &tenant,
+                &slug,
+            )
+            .await
+        }
+        AgentIdCommands::Install {
+            tenant,
+            slug,
+            plan,
+            limits,
+            billing_ref,
+        } => {
+            cli::agentid::install(
+                &opts,
+                &tenant,
+                &slug,
+                plan.as_deref(),
+                limits.as_deref(),
+                billing_ref.as_deref(),
+            )
+            .await
+        }
+        AgentIdCommands::Subscriptions => cli::agentid::subscriptions(&opts).await,
     }
 }
 
