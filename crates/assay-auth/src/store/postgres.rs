@@ -632,6 +632,23 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn get_instance_by_slug(
+        &self,
+        tenant_id: &str,
+        slug: &str,
+    ) -> Result<Option<super::AgentInstance>> {
+        let row = sqlx::query(
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at
+             FROM auth.agent_instances WHERE tenant_id = $1 AND slug = $2",
+        )
+        .bind(tenant_id)
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await
+        .context("auth.agent_instances select by slug")?;
+        Ok(row.map(map_instance_row_pg))
+    }
+
     async fn list_instances(
         &self,
         tenant_id: &str,

@@ -430,6 +430,83 @@ async fn recovery_bundle(
     }
 }
 
+fn did_document(instance: &AgentInstance) -> Value {
+    let key_id = format!("{}#key-1", instance.did);
+    let jwk = json!({
+        "kty": "OKP",
+        "crv": "Ed25519",
+        "x": instance.public_key,
+    });
+    json!({
+        "@context": [
+            "https://www.w3.org/ns/did/v1",
+            "https://w3id.org/security/suites/ed25519-2020/v1"
+        ],
+        "id": instance.did,
+        "assertionMethod": [{
+            "id": key_id,
+            "type": "Ed25519VerificationKey2020",
+            "controller": instance.did,
+            "publicKeyJwk": jwk,
+        }],
+        "authentication": [key_id],
+        "service": [{
+            "id": format!("{}#agentid", instance.did),
+            "type": "AgentIDService",
+            "serviceEndpoint": format!(
+                "https://{AGENT_DID_DOMAIN}/{}/{}/did.json",
+                instance.tenant_id, instance.slug
+            ),
+        }],
+    })
+}
+
+async fn resolve_did_document(
+    store: &dyn AgentIdentityStore,
+    tenant: &str,
+    slug: &str,
+) -> Result<Value, Box<Response>> {
+    let instance = store
+        .get_instance_by_slug(tenant, slug)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            )
+        })?;
+    match instance {
+        Some(inst) if inst.status == "active" => Ok(did_document(&inst)),
+        _ => Err(err(StatusCode::NOT_FOUND, "agent not found")),
+    }
+}
+
+async fn did_document_handler(
+    State(ctx): State<AuthCtx>,
+    Path((tenant, slug)): Path<(String, String)>,
+) -> Response {
+    let store = match identity_store(&ctx) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    match resolve_did_document(store.as_ref(), &tenant, &slug).await {
+        Ok(doc) => Json(doc).into_response(),
+        Err(r) => *r,
+    }
+}
+
+/// Public DID publisher surface: `GET /{tenant}/{slug}/did.json`,
+/// which is where `did:web:agentid.rs:<tenant>:<slug>` resolves.
+/// No caller authentication; the document is public by design and
+/// revoked or unknown agents return a uniform 404.
+pub fn publisher_router<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AuthCtx: FromRef<S>,
+{
+    Router::new().route("/{tenant}/{slug}/did.json", get(did_document_handler))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RotateKeyBody {
     pub public_key: String,
@@ -1272,6 +1349,49 @@ mod tests {
         assert_eq!(bundle["profile_error"], json!("unavailable"));
 
         let err = build_recovery_bundle(&store, None, "usr_b", "inst_a")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn did_document_shape() {
+        let inst = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
+        let doc = did_document(&inst);
+        assert_eq!(doc["id"], json!("did:web:agentid.rs:usr_a:abc123def456"));
+        let jwk = &doc["assertionMethod"][0]["publicKeyJwk"];
+        assert_eq!(jwk["kty"], json!("OKP"));
+        assert_eq!(jwk["crv"], json!("Ed25519"));
+        assert_eq!(jwk["x"], json!(inst.public_key));
+        assert_eq!(
+            doc["service"][0]["serviceEndpoint"],
+            json!("https://agentid.rs/usr_a/abc123def456/did.json")
+        );
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn did_publisher_resolution() {
+        let store = bundle_fixture().await;
+        let doc = resolve_did_document(&store, "usr_a", "abc123def456")
+            .await
+            .expect("active agent resolves");
+        assert_eq!(doc["id"], json!("did:web:agentid.rs:usr_a:abc123def456"));
+
+        store
+            .update_instance("usr_a", "inst_a", None, Some("revoked"))
+            .await
+            .expect("revoke");
+        let err = resolve_did_document(&store, "usr_a", "abc123def456")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+
+        let err = resolve_did_document(&store, "usr_b", "abc123def456")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
+        let err = resolve_did_document(&store, "usr_a", "zzzzzzzzzzzz")
             .await
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::NOT_FOUND);

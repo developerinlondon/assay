@@ -118,6 +118,12 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
             assay_auth::engine_auth_router::<EngineState<S>>().with_state(state.clone());
         app = app.nest("/api/v1/engine/auth", engine_auth_router);
 
+        // Public DID publisher at the domain root:
+        // GET /{tenant}/{slug}/did.json resolves did:web identifiers.
+        let publisher_router = assay_auth::agent_identity::publisher_router::<EngineState<S>>()
+            .with_state(state.clone());
+        app = app.merge(publisher_router);
+
         // Browser sign-in/recovery and the operator auth console are
         // independently gated so a public issuer does not need to expose
         // administrative HTML.

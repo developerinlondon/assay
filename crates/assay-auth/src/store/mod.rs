@@ -169,6 +169,14 @@ pub trait AgentIdentityStore: Send + Sync + 'static {
     /// the caller proves possession of the instance key and there is
     /// no tenant session to scope by.
     async fn get_instance_by_did(&self, did: &str) -> anyhow::Result<Option<AgentInstance>>;
+    /// Lookup by (tenant, slug) for the public DID publisher. The
+    /// slug is unique per tenant, so this resolves a DID document
+    /// without any caller authentication.
+    async fn get_instance_by_slug(
+        &self,
+        tenant_id: &str,
+        slug: &str,
+    ) -> anyhow::Result<Option<AgentInstance>>;
     /// Rotate the instance key and/or flip its status, tenant-scoped.
     /// `None` leaves that column unchanged. Returns false when no
     /// row matched (unknown id or another tenant's instance).
