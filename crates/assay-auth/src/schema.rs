@@ -73,7 +73,8 @@ pub const MODULE_NAME: &str = "auth";
 ///               ceremonies between start and finish, keyed by nonce hash.
 /// V9: adds `auth.agent_blueprints` + `auth.agent_instances`.
 /// V10: unique index on `auth.agent_instances(did)` for DID lookup.
-pub const MIGRATION_VERSION: i32 = 10;
+/// V11: `skills_manifest` column on `auth.agent_blueprints`.
+pub const MIGRATION_VERSION: i32 = 11;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -739,6 +740,7 @@ CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
     transport       TEXT NOT NULL,
     grants          JSONB NOT NULL DEFAULT '[]',
     policy          JSONB NOT NULL DEFAULT '{}',
+    skills_manifest JSONB NOT NULL DEFAULT '[]',
     created_at      DOUBLE PRECISION NOT NULL,
     updated_at      DOUBLE PRECISION NOT NULL
 );
@@ -767,6 +769,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_agent_instances_did
     ON auth.agent_instances (did);
 "#;
 
+pub const PG_DDL_V11: &str = r#"
+ALTER TABLE auth.agent_blueprints
+    ADD COLUMN IF NOT EXISTS skills_manifest JSONB NOT NULL DEFAULT '[]';
+"#;
+
 pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
     (
         "agent_blueprints",
@@ -779,6 +786,7 @@ pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
             transport       TEXT NOT NULL,
             grants          TEXT NOT NULL DEFAULT '[]',
             policy          TEXT NOT NULL DEFAULT '{}',
+            skills_manifest TEXT NOT NULL DEFAULT '[]',
             created_at      REAL NOT NULL,
             updated_at      REAL NOT NULL
         )",
@@ -815,6 +823,12 @@ pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
     ),
 ];
 
+pub const SQLITE_DDL_V11: &[(&str, &str)] = &[(
+    "agent_blueprints_skills_manifest",
+    "ALTER TABLE auth.agent_blueprints \
+     ADD COLUMN skills_manifest TEXT NOT NULL DEFAULT '[]'",
+)];
+
 pub const SQLITE_DDL_V10: &[(&str, &str)] = &[(
     "idx_agent_instances_did",
     "CREATE UNIQUE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_did \
@@ -842,7 +856,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9, PG_DDL_V10,
+        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -887,10 +901,19 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     // V5 and V7 use ALTER TABLE ADD COLUMN which SQLite does not support
     // with IF NOT EXISTS — tolerate duplicate-column errors so re-running
     // on an already-migrated DB is a no-op.
-    for (label, stmt) in SQLITE_DDL_V5.iter().chain(SQLITE_DDL_V7) {
+    for (label, stmt) in SQLITE_DDL_V5
+        .iter()
+        .chain(SQLITE_DDL_V7)
+        .chain(SQLITE_DDL_V11)
+    {
         if let Err(e) = sqlx::query(stmt).execute(pool).await {
             let msg = format!("{e}");
             if msg.contains("duplicate column name") {
+                continue;
+            }
+            // Fresh databases: V11 runs before V9 creates the table,
+            // and the V9 CREATE already carries the column.
+            if *label == "agent_blueprints_skills_manifest" && msg.contains("no such table") {
                 continue;
             }
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));

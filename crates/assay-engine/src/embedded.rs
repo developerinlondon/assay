@@ -121,6 +121,30 @@ pub async fn build(cfg: EngineConfig) -> anyhow::Result<EmbeddedEngine> {
 }
 
 #[cfg(feature = "backend-postgres")]
+#[cfg(feature = "vault")]
+struct VaultRecoveryProfileReader {
+    kv: assay_vault::KvService<assay_vault::ctx::DynKvStore>,
+}
+
+#[cfg(feature = "vault")]
+#[async_trait::async_trait]
+impl assay_auth::store::RecoveryProfileReader for VaultRecoveryProfileReader {
+    async fn read_profile(
+        &self,
+        realm: &str,
+        instance_id: &str,
+    ) -> Result<Option<String>, assay_auth::store::ProfileReadError> {
+        use assay_auth::store::ProfileReadError;
+        let path = assay_auth::agent_identity::profile_path(instance_id);
+        match self.kv.get_for_tenant(realm, &path, None).await {
+            Ok(read) => Ok(Some(String::from_utf8_lossy(&read.plaintext).into_owned())),
+            Err(assay_vault::VaultError::NotFound) => Ok(None),
+            Err(assay_vault::VaultError::Sealed) => Err(ProfileReadError::Sealed),
+            Err(e) => Err(ProfileReadError::Backend(anyhow::anyhow!("{e}"))),
+        }
+    }
+}
+
 async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<EmbeddedEngine> {
     let store = assay_workflow::PostgresStore::from_pool(b.pool.clone())
         .await
@@ -130,6 +154,18 @@ async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<E
     let vault_ctx = crate::build_vault_ctx_pg(&cfg.vault.sealing, &b.modules, &b.pool).await?;
     #[cfg(not(feature = "vault"))]
     let vault_ctx: Option<()> = None;
+
+    #[cfg(feature = "vault")]
+    let auth_ctx =
+        match &vault_ctx {
+            Some(vault_ctx) => match &vault_ctx.kv {
+                Some(kv) => auth_ctx.with_recovery_profile(std::sync::Arc::new(
+                    VaultRecoveryProfileReader { kv: kv.clone() },
+                )),
+                None => auth_ctx,
+            },
+            None => auth_ctx,
+        };
 
     compose(
         cfg,
@@ -157,6 +193,18 @@ async fn build_sqlite(
     let vault_ctx = crate::build_vault_ctx_sqlite(&cfg.vault.sealing, &b.modules, &b.pool).await?;
     #[cfg(not(feature = "vault"))]
     let vault_ctx: Option<()> = None;
+
+    #[cfg(feature = "vault")]
+    let auth_ctx =
+        match &vault_ctx {
+            Some(vault_ctx) => match &vault_ctx.kv {
+                Some(kv) => auth_ctx.with_recovery_profile(std::sync::Arc::new(
+                    VaultRecoveryProfileReader { kv: kv.clone() },
+                )),
+                None => auth_ctx,
+            },
+            None => auth_ctx,
+        };
 
     compose(
         cfg,

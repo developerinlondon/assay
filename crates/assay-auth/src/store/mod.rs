@@ -136,6 +136,23 @@ pub trait SessionStore: Send + Sync + 'static {
 
 /// Tenant-scoped blueprints and instances. Reads return `None` for
 /// rows owned by someone else — no cross-tenant existence leak.
+#[derive(Debug)]
+pub enum ProfileReadError {
+    Sealed,
+    Backend(anyhow::Error),
+}
+
+/// Reads an instance's vault profile item for recovery bundles.
+/// An `Ok(None)` means the instance has not synced a profile yet.
+#[async_trait::async_trait]
+pub trait RecoveryProfileReader: Send + Sync + 'static {
+    async fn read_profile(
+        &self,
+        realm: &str,
+        instance_id: &str,
+    ) -> Result<Option<String>, ProfileReadError>;
+}
+
 #[async_trait::async_trait]
 pub trait AgentIdentityStore: Send + Sync + 'static {
     async fn create_blueprint(&self, blueprint: &Blueprint) -> anyhow::Result<()>;

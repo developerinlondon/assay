@@ -18,7 +18,10 @@ use serde_json::{Value, json};
 use crate::ctx::AuthCtx;
 use crate::gate::{CallerSource, extract_caller};
 use crate::state::AdminApiKeys;
-use crate::store::{AgentIdentityStore, AgentInstance, Blueprint};
+use crate::store::{
+    AgentIdentityStore, AgentInstance, Blueprint, ProfileReadError, RecoveryProfileReader,
+    SkillManifestEntry,
+};
 
 pub const AGENT_DID_DOMAIN: &str = "agentid.rs";
 
@@ -111,6 +114,8 @@ pub struct CreateBlueprintBody {
     pub grants: Vec<String>,
     #[serde(default)]
     pub policy: Option<Value>,
+    #[serde(default)]
+    pub skills_manifest: Vec<SkillManifestEntry>,
 }
 
 fn blank(value: &str) -> bool {
@@ -133,6 +138,9 @@ async fn create_blueprint(
             "display_name, harness and transport are required",
         );
     }
+    if let Err(message) = validate_skills_manifest(&body.skills_manifest) {
+        return *err(StatusCode::BAD_REQUEST, &message);
+    }
     let now = now_secs();
     let blueprint = Blueprint {
         id: format!(
@@ -146,6 +154,7 @@ async fn create_blueprint(
         transport: body.transport,
         grants: body.grants,
         policy: body.policy.unwrap_or_else(|| json!({})),
+        skills_manifest: body.skills_manifest,
         created_at: now,
         updated_at: now,
     };
@@ -309,6 +318,115 @@ async fn get_instance(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("get instance: {e}"),
         ),
+    }
+}
+
+const MAX_SKILLS_MANIFEST_ENTRIES: usize = 64;
+
+fn validate_skills_manifest(entries: &[SkillManifestEntry]) -> Result<(), String> {
+    if entries.len() > MAX_SKILLS_MANIFEST_ENTRIES {
+        return Err("skills_manifest has too many entries".to_string());
+    }
+    for entry in entries {
+        let harness_bad = entry
+            .harness
+            .as_deref()
+            .is_some_and(|h| blank(h) || h.len() > 64);
+        if blank(&entry.name)
+            || entry.name.len() > 128
+            || blank(&entry.source)
+            || entry.source.len() > 512
+            || entry.r#ref.len() > 128
+            || harness_bad
+        {
+            return Err(
+                "skills_manifest entries need a name and source within size limits".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Vault KV path convention for an instance's recovery profile.
+/// The instance writes it with its machine token (realm = its DID);
+/// the recovery bundle reads it back under the tenant's session.
+pub fn profile_path(instance_id: &str) -> String {
+    format!("agent-profiles/{instance_id}/profile")
+}
+
+const PROFILE_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+async fn build_recovery_bundle(
+    store: &dyn AgentIdentityStore,
+    reader: Option<&dyn RecoveryProfileReader>,
+    tenant: &str,
+    instance_id: &str,
+) -> Result<Value, Box<Response>> {
+    let instance = store
+        .get_instance(tenant, instance_id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "instance not found"))?;
+    let blueprint = store
+        .get_blueprint(tenant, &instance.blueprint_id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get blueprint: {e}"),
+            )
+        })?
+        .map(|b| serde_json::to_value(&b).unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+
+    let (profile, present, error) = match reader {
+        None => (Value::Null, false, Some("unavailable")),
+        Some(reader) => match reader.read_profile(&instance.did, &instance.id).await {
+            Ok(Some(raw)) if raw.len() <= PROFILE_MAX_BYTES => {
+                let value = serde_json::from_str(&raw).unwrap_or_else(|_| Value::String(raw));
+                (value, true, None)
+            }
+            Ok(Some(_)) => (Value::Null, false, Some("too_large")),
+            Ok(None) => (Value::Null, false, Some("not_found")),
+            Err(ProfileReadError::Sealed) => (Value::Null, false, Some("sealed")),
+            Err(ProfileReadError::Backend(_)) => (Value::Null, false, Some("unavailable")),
+        },
+    };
+
+    Ok(json!({
+        "instance": serde_json::to_value(&instance).unwrap_or(Value::Null),
+        "blueprint": blueprint,
+        "profile": profile,
+        "profile_present": present,
+        "profile_error": error,
+    }))
+}
+
+async fn recovery_bundle(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match build_recovery_bundle(
+        store.as_ref(),
+        ctx.recovery_profile.as_deref(),
+        &tenant,
+        &id,
+    )
+    .await
+    {
+        Ok(bundle) => Json(bundle).into_response(),
+        Err(r) => *r,
     }
 }
 
@@ -609,7 +727,11 @@ where
             "/agent-instances/{id}/rotate-key",
             post(rotate_instance_key),
         )
-        .route("/agent-instances/{id}/status", post(set_instance_status));
+        .route("/agent-instances/{id}/status", post(set_instance_status))
+        .route(
+            "/agent-instances/{id}/recovery-bundle",
+            get(recovery_bundle),
+        );
     #[cfg(feature = "auth-jwt")]
     {
         r = r.route("/agent-token", post(exchange_token));
@@ -633,6 +755,7 @@ mod tests {
             transport: "mcp".to_string(),
             grants: vec![],
             policy: json!({}),
+            skills_manifest: vec![],
             created_at: 1.0,
             updated_at: 1.0,
         }
@@ -1015,5 +1138,142 @@ mod tests {
         exchange_machine_token(&store, &jwt, &did, &statement, &sig, now)
             .await
             .expect("rotated key exchanges");
+    }
+
+    fn manifest_entry() -> SkillManifestEntry {
+        SkillManifestEntry {
+            name: "pdf-tools".to_string(),
+            source: "https://example.invalid/skills.git".to_string(),
+            r#ref: "abc123".to_string(),
+            harness: None,
+        }
+    }
+
+    #[test]
+    fn skills_manifest_validation() {
+        assert!(validate_skills_manifest(&[]).is_ok());
+        assert!(validate_skills_manifest(&[manifest_entry()]).is_ok());
+        let mut bad = manifest_entry();
+        bad.name = "  ".to_string();
+        assert!(validate_skills_manifest(&[bad]).is_err());
+        let mut bad = manifest_entry();
+        bad.source = String::new();
+        assert!(validate_skills_manifest(&[bad]).is_err());
+        let many: Vec<SkillManifestEntry> = (0..=MAX_SKILLS_MANIFEST_ENTRIES)
+            .map(|_| manifest_entry())
+            .collect();
+        assert!(validate_skills_manifest(&many).is_err());
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn skills_manifest_roundtrip() {
+        let pool = test_pool().await;
+        let store = crate::store::SqliteAgentIdentityStore::new(pool);
+        let mut bp = blueprint("bpt_a", "usr_a");
+        bp.skills_manifest = vec![manifest_entry()];
+        store.create_blueprint(&bp).await.expect("bp a");
+        let got = store
+            .get_blueprint("usr_a", "bpt_a")
+            .await
+            .expect("get bp")
+            .expect("blueprint exists");
+        assert_eq!(got.skills_manifest, bp.skills_manifest);
+    }
+
+    struct FakeReader {
+        mode: &'static str,
+        payload: Option<String>,
+    }
+
+    #[async_trait::async_trait]
+    impl RecoveryProfileReader for FakeReader {
+        async fn read_profile(
+            &self,
+            _realm: &str,
+            _instance_id: &str,
+        ) -> Result<Option<String>, ProfileReadError> {
+            match self.mode {
+                "sealed" => Err(ProfileReadError::Sealed),
+                "backend" => Err(ProfileReadError::Backend(anyhow::anyhow!("boom"))),
+                _ => Ok(self.payload.clone()),
+            }
+        }
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    async fn bundle_fixture() -> crate::store::SqliteAgentIdentityStore {
+        let pool = test_pool().await;
+        let store = crate::store::SqliteAgentIdentityStore::new(pool);
+        let mut bp = blueprint("bpt_a", "usr_a");
+        bp.skills_manifest = vec![manifest_entry()];
+        store.create_blueprint(&bp).await.expect("bp a");
+        let inst = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
+        store.create_instance(&inst).await.expect("inst a");
+        store
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn recovery_bundle_profile_outcomes() {
+        let store = bundle_fixture().await;
+
+        let reader = FakeReader {
+            mode: "ok",
+            payload: Some("{\"mcp\":true}".to_string()),
+        };
+        let bundle = build_recovery_bundle(&store, Some(&reader), "usr_a", "inst_a")
+            .await
+            .expect("bundle ok");
+        assert_eq!(bundle["profile_present"], json!(true));
+        assert_eq!(bundle["profile"]["mcp"], json!(true));
+        assert!(bundle["profile_error"].is_null());
+        assert_eq!(
+            bundle["blueprint"]["skills_manifest"][0]["name"],
+            json!("pdf-tools")
+        );
+        assert_eq!(
+            bundle["instance"]["did"],
+            json!("did:web:agentid.rs:usr_a:abc123def456")
+        );
+
+        let reader = FakeReader {
+            mode: "sealed",
+            payload: None,
+        };
+        let bundle = build_recovery_bundle(&store, Some(&reader), "usr_a", "inst_a")
+            .await
+            .expect("bundle sealed still returns");
+        assert_eq!(bundle["profile_present"], json!(false));
+        assert_eq!(bundle["profile_error"], json!("sealed"));
+
+        let reader = FakeReader {
+            mode: "ok",
+            payload: None,
+        };
+        let bundle = build_recovery_bundle(&store, Some(&reader), "usr_a", "inst_a")
+            .await
+            .expect("bundle not found");
+        assert_eq!(bundle["profile_error"], json!("not_found"));
+
+        let reader = FakeReader {
+            mode: "ok",
+            payload: Some("x".repeat(PROFILE_MAX_BYTES + 1)),
+        };
+        let bundle = build_recovery_bundle(&store, Some(&reader), "usr_a", "inst_a")
+            .await
+            .expect("bundle too large");
+        assert_eq!(bundle["profile_error"], json!("too_large"));
+        assert!(bundle["profile"].is_null());
+
+        let bundle = build_recovery_bundle(&store, None, "usr_a", "inst_a")
+            .await
+            .expect("bundle unavailable");
+        assert_eq!(bundle["profile_error"], json!("unavailable"));
+
+        let err = build_recovery_bundle(&store, None, "usr_b", "inst_a")
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::NOT_FOUND);
     }
 }

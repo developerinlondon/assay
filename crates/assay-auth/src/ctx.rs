@@ -37,6 +37,9 @@ pub struct AuthCtx {
     pub sessions: Arc<dyn SessionStore>,
     /// Agent identity store (blueprints/instances). Optional.
     pub agent_identity: Option<Arc<dyn AgentIdentityStore>>,
+    /// Optional vault-backed profile reader for recovery bundles.
+    /// Wired by the engine when the vault module is present.
+    pub recovery_profile: Option<Arc<dyn crate::store::RecoveryProfileReader>>,
     #[cfg(feature = "auth-recovery")]
     pub recovery: Option<PasswordRecovery>,
     /// Biscuit capability-token issuer + verifier. Foundational
@@ -110,6 +113,7 @@ impl AuthCtx {
             users,
             sessions,
             agent_identity: None,
+            recovery_profile: None,
             #[cfg(feature = "auth-recovery")]
             recovery: None,
             biscuit: BiscuitConfig::generate_ephemeral(),
@@ -210,6 +214,14 @@ impl AuthCtx {
 
     pub fn with_agent_identity(mut self, store: Arc<dyn AgentIdentityStore>) -> Self {
         self.agent_identity = Some(store);
+        self
+    }
+
+    pub fn with_recovery_profile(
+        mut self,
+        reader: Arc<dyn crate::store::RecoveryProfileReader>,
+    ) -> Self {
+        self.recovery_profile = Some(reader);
         self
     }
 }

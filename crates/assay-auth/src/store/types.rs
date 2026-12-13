@@ -53,6 +53,17 @@ pub struct Session {
     pub user_agent_hash: Option<String>,
 }
 
+/// One pinned skill in a blueprint's recovery manifest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkillManifestEntry {
+    pub name: String,
+    pub source: String,
+    #[serde(default)]
+    pub r#ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+}
+
 /// Non-callable agent template; instances are stamped from it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Blueprint {
@@ -64,6 +75,8 @@ pub struct Blueprint {
     pub transport: String,
     pub grants: Vec<String>,
     pub policy: serde_json::Value,
+    #[serde(default)]
+    pub skills_manifest: Vec<SkillManifestEntry>,
     pub created_at: f64,
     pub updated_at: f64,
 }

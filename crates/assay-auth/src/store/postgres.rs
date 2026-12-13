@@ -512,8 +512,8 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
     async fn create_blueprint(&self, b: &super::Blueprint) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.agent_blueprints
-                 (id, tenant_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                 (id, tenant_id, display_name, harness, default_skills, transport, grants, policy, skills_manifest, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(&b.id)
         .bind(&b.tenant_id)
@@ -523,6 +523,10 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         .bind(&b.transport)
         .bind(strings_value(&b.grants))
         .bind(&b.policy)
+        .bind(
+            serde_json::to_value(&b.skills_manifest)
+                .unwrap_or_else(|_| serde_json::json!([])),
+        )
         .bind(b.created_at)
         .bind(b.updated_at)
         .execute(&self.pool)
@@ -533,7 +537,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
 
     async fn get_blueprint(&self, tenant_id: &str, id: &str) -> Result<Option<super::Blueprint>> {
         let row = sqlx::query(
-            "SELECT id, tenant_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
+            "SELECT id, tenant_id, display_name, harness, default_skills, transport, grants, policy, skills_manifest, created_at, updated_at
              FROM auth.agent_blueprints WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)
@@ -546,7 +550,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
 
     async fn list_blueprints(&self, tenant_id: &str) -> Result<Vec<super::Blueprint>> {
         let rows = sqlx::query(
-            "SELECT id, tenant_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
+            "SELECT id, tenant_id, display_name, harness, default_skills, transport, grants, policy, skills_manifest, created_at, updated_at
              FROM auth.agent_blueprints WHERE tenant_id = $1 ORDER BY created_at",
         )
         .bind(tenant_id)
@@ -672,6 +676,7 @@ fn map_blueprint_row_pg(row: sqlx::postgres::PgRow) -> super::Blueprint {
         transport: row.get("transport"),
         grants: parse_strings_value(row.get("grants")),
         policy: row.get("policy"),
+        skills_manifest: serde_json::from_value(row.get("skills_manifest")).unwrap_or_default(),
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
     }
