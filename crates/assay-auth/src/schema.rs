@@ -77,7 +77,8 @@ pub const MODULE_NAME: &str = "auth";
 /// V12: `card_signature` + `card_statement` columns on
 ///      `auth.agent_instances` (instance-signed agent card).
 /// V13: `auth.subscriptions` (marketplace entitlement state).
-pub const MIGRATION_VERSION: i32 = 13;
+/// V14: `auth.signup_invites` (hashed, single-use sign-up invite codes).
+pub const MIGRATION_VERSION: i32 = 14;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -879,6 +880,27 @@ CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_service
     ON auth.subscriptions (service_did);
 "#;
 
+pub const PG_DDL_V14: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.signup_invites (
+    code_hash       TEXT PRIMARY KEY,
+    created_at      DOUBLE PRECISION NOT NULL,
+    expires_at      DOUBLE PRECISION,
+    used_by_user_id TEXT,
+    used_at         DOUBLE PRECISION
+);
+"#;
+
+pub const SQLITE_DDL_V14: &[(&str, &str)] = &[(
+    "signup_invites",
+    "CREATE TABLE IF NOT EXISTS auth.signup_invites (
+        code_hash       TEXT PRIMARY KEY,
+        created_at      REAL NOT NULL,
+        expires_at      REAL,
+        used_by_user_id TEXT,
+        used_at         REAL
+    )",
+)];
+
 pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
     (
         "subscriptions",
@@ -929,7 +951,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13,
+        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -1002,6 +1024,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(SQLITE_DDL_V9)
         .chain(SQLITE_DDL_V10)
         .chain(SQLITE_DDL_V13)
+        .chain(SQLITE_DDL_V14)
     {
         sqlx::query(stmt)
             .execute(pool)

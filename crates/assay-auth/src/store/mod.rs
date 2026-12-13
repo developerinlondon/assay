@@ -104,6 +104,21 @@ pub trait UserStore: Send + Sync + 'static {
     /// Admin: list every (provider, subject) link for a user. Used by
     /// the dashboard's user-detail pane to show federated identities.
     async fn list_upstream_for_user(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>>;
+
+    // Sign-up invites — `auth.signup_invites`. Codes are stored hashed
+    // (SHA-256 hex); redemption is atomic and single-use.
+    async fn create_signup_invite(&self, invite: &SignupInvite) -> anyhow::Result<()>;
+    /// Atomically redeem an invite for `user_id` at `now` (epoch secs).
+    /// Returns `Ok(true)` iff the invite existed, was unused, and was
+    /// unexpired — and is now marked used by `user_id`.
+    async fn redeem_signup_invite(
+        &self,
+        code_hash: &str,
+        user_id: &str,
+        now: f64,
+    ) -> anyhow::Result<bool>;
+    /// Admin: every invite, newest first.
+    async fn list_signup_invites(&self) -> anyhow::Result<Vec<SignupInvite>>;
 }
 
 /// CRUD over `auth.sessions`. The session manager

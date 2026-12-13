@@ -23,8 +23,10 @@ use cookie::{Cookie, SameSite, time::Duration as CookieDuration};
 use rand::RngCore;
 use url::Url;
 
+use sha2::Digest;
+
 use crate::error::Result;
-use crate::store::{Session, SessionStore};
+use crate::store::{Session, SessionStore, User};
 
 /// Cookie name carrying the opaque session id. HttpOnly — never read by
 /// browser JS.
@@ -238,6 +240,7 @@ where
         .route("/login", post(login_post))
         .route("/session", delete(logout_delete))
         .route("/whoami", get(whoami_get))
+        .route("/signup/start", post(signup_start))
         .route("/passkey/register/start", post(passkey_register_start))
         .route("/passkey/register/finish", post(passkey_register_finish))
         .route("/passkey/auth/start", post(passkey_auth_start))
@@ -266,6 +269,69 @@ async fn login_post(State(ctx): State<AuthCtx>, Json(body): Json<LoginBody>) -> 
     };
     if !ok {
         return unauthorized("invalid credentials");
+    }
+    mint_session_response(&ctx, &user.id, user.email.clone()).await
+}
+
+/// Hash a plaintext sign-up invite code the way the store persists it
+/// (SHA-256 hex). Shared with the admin mint endpoint so both sides
+/// hash identically.
+pub(crate) fn invite_code_hash(code: &str) -> String {
+    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(code.as_bytes()))
+}
+
+#[derive(Deserialize)]
+struct SignupStartBody {
+    invite_code: String,
+    display_name: String,
+    email: Option<String>,
+}
+
+/// Self-service sign-up, step 1: redeem an invite code, create a
+/// passkey-only user, and mint the session the passkey registration
+/// ceremony then runs under. The invite is consumed here (single-use);
+/// an abandoned sign-up leaves a passkey-less user row an operator can
+/// delete — mint a fresh invite to retry.
+async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBody>) -> Response {
+    let display = body.display_name.trim();
+    let code = body.invite_code.trim();
+    if display.is_empty() || code.is_empty() {
+        return bad_request("display_name and invite_code are required");
+    }
+    let email_taken = match body.email.as_deref() {
+        Some(email) => matches!(ctx.users.get_user_by_email(email).await, Ok(Some(_))),
+        None => false,
+    };
+    if email_taken {
+        return bad_request("email already registered");
+    }
+    let mut id_buf = [0u8; 12];
+    rand::rng().fill_bytes(&mut id_buf);
+    let user = User {
+        id: format!("usr_{}", data_encoding::BASE64URL_NOPAD.encode(&id_buf)),
+        email: body.email.clone(),
+        email_verified: false,
+        display_name: Some(display.to_string()),
+        created_at: now_secs(),
+    };
+    if let Err(e) = ctx.users.create_user(&user).await {
+        return server_error(&format!("create user: {e}"));
+    }
+    let code_hash = invite_code_hash(code);
+    match ctx
+        .users
+        .redeem_signup_invite(&code_hash, &user.id, now_secs())
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = ctx.users.delete_user(&user.id).await;
+            return unauthorized("invalid, expired or already-used invite code");
+        }
+        Err(e) => {
+            let _ = ctx.users.delete_user(&user.id).await;
+            return server_error(&format!("redeem invite: {e}"));
+        }
     }
     mint_session_response(&ctx, &user.id, user.email.clone()).await
 }
@@ -891,7 +957,7 @@ mod tests {
     use crate::ctx::AuthCtx;
     use crate::passkey::{PasskeyConfig, PasskeyManager};
     use crate::store::UserStore;
-    use crate::store::types::{PasskeyCred, User};
+    use crate::store::types::{PasskeyCred, SignupInvite, User};
 
     /// Minimal in-memory user store for the handler tests. Keyed by
     /// user_id; carries passkeys + a tiny user table.
@@ -899,6 +965,7 @@ mod tests {
     struct MemUserStore {
         users: Mutex<HashMap<String, User>>,
         passkeys: Mutex<HashMap<String, Vec<PasskeyCred>>>,
+        invites: Mutex<HashMap<String, SignupInvite>>,
     }
 
     #[async_trait::async_trait]
@@ -936,8 +1003,8 @@ mod tests {
         async fn count_users(&self, _search: Option<&str>) -> anyhow::Result<i64> {
             Ok(0)
         }
-        async fn delete_user(&self, _id: &str) -> anyhow::Result<bool> {
-            Ok(false)
+        async fn delete_user(&self, id: &str) -> anyhow::Result<bool> {
+            Ok(self.users.lock().unwrap().remove(id).is_some())
         }
         async fn set_password_hash(&self, _user_id: &str, _hash: &str) -> anyhow::Result<()> {
             Ok(())
@@ -1014,6 +1081,37 @@ mod tests {
             _user_id: &str,
         ) -> anyhow::Result<Vec<(String, String)>> {
             Ok(vec![])
+        }
+        async fn create_signup_invite(&self, invite: &SignupInvite) -> anyhow::Result<()> {
+            self.invites
+                .lock()
+                .unwrap()
+                .insert(invite.code_hash.clone(), invite.clone());
+            Ok(())
+        }
+        async fn redeem_signup_invite(
+            &self,
+            code_hash: &str,
+            user_id: &str,
+            now: f64,
+        ) -> anyhow::Result<bool> {
+            let mut guard = self.invites.lock().unwrap();
+            match guard.get_mut(code_hash) {
+                Some(inv)
+                    if inv.used_at.is_none() && inv.expires_at.is_none_or(|exp| exp > now) =>
+                {
+                    inv.used_by_user_id = Some(user_id.to_string());
+                    inv.used_at = Some(now);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
+        async fn list_signup_invites(&self) -> anyhow::Result<Vec<SignupInvite>> {
+            let mut rows: Vec<SignupInvite> =
+                self.invites.lock().unwrap().values().cloned().collect();
+            rows.sort_by(|a, b| b.created_at.partial_cmp(&a.created_at).unwrap());
+            Ok(rows)
         }
     }
 
@@ -1094,6 +1192,42 @@ mod tests {
         // No server-side credentials → fail closed, regardless of what a
         // client might have wanted to present.
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// Sign-up: a valid invite redeems once, mints a session for the
+    /// new passkey-only user, and a second redemption of the same code
+    /// fails without creating another user.
+    #[tokio::test]
+    async fn signup_start_redeems_invite_once() {
+        let users = Arc::new(MemUserStore::default());
+        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
+        let ctx = AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions);
+        let code = "test-invite-code-1234";
+        users
+            .create_signup_invite(&SignupInvite {
+                code_hash: invite_code_hash(code),
+                created_at: now_secs(),
+                expires_at: None,
+                used_by_user_id: None,
+                used_at: None,
+            })
+            .await
+            .unwrap();
+
+        let body = || {
+            Json(SignupStartBody {
+                invite_code: code.to_string(),
+                display_name: "Deepbrain".to_string(),
+                email: None,
+            })
+        };
+        let resp = signup_start(State(ctx.clone()), body()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(users.users.lock().unwrap().len(), 1);
+
+        let resp2 = signup_start(State(ctx), body()).await;
+        assert_eq!(resp2.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(users.users.lock().unwrap().len(), 1);
     }
 
     /// Defect (b): the sign counter round-trips through the store. The

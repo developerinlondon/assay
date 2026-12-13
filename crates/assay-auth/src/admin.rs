@@ -43,8 +43,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::ctx::AuthCtx;
+use crate::session::invite_code_hash;
 use crate::state::AdminApiKeys;
-use crate::store::User;
+use crate::store::{SignupInvite, User};
 
 /// Build the cross-cutting admin router. Generic over a parent state
 /// `S` from which `AuthCtx` and [`AdminApiKeys`] can be extracted via
@@ -92,6 +93,10 @@ where
         .route("/admin/zanzibar/check", post(zanzibar_check_handler))
         .route("/admin/zanzibar/expand", post(zanzibar_expand_handler))
         .route("/admin/audit", get(audit_list))
+        .route(
+            "/admin/signup-invites",
+            get(list_signup_invites).post(mint_signup_invite),
+        )
 }
 
 /// Admin-bearer-only gate shared by every admin handler. Per the
@@ -215,6 +220,69 @@ async fn create_user_handler(
         }
     }
     (StatusCode::CREATED, Json(user)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct MintSignupInviteBody {
+    /// Optional lifetime in seconds. `None` = never expires.
+    pub expires_in_secs: Option<f64>,
+}
+
+/// Mint a sign-up invite code. The plaintext is returned exactly once;
+/// only its SHA-256 hash is stored.
+async fn mint_signup_invite(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    body: Option<Json<MintSignupInviteBody>>,
+) -> Response {
+    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
+        return *r;
+    }
+    let now = now_secs();
+    let expires_at = body
+        .and_then(|Json(b)| b.expires_in_secs)
+        .map(|secs| now + secs);
+    // 24 random bytes → 32 base64url chars, grouped for readability.
+    let raw = data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<24>());
+    let code = format!(
+        "{}-{}-{}-{}",
+        &raw[0..8],
+        &raw[8..16],
+        &raw[16..24],
+        &raw[24..32]
+    );
+    let invite = SignupInvite {
+        code_hash: invite_code_hash(&code),
+        created_at: now,
+        expires_at,
+        used_by_user_id: None,
+        used_at: None,
+    };
+    if let Err(e) = ctx.users.create_signup_invite(&invite).await {
+        return server_error(&format!("create signup invite: {e}"));
+    }
+    (
+        StatusCode::CREATED,
+        Json(json!({ "invite_code": code, "expires_at": expires_at })),
+    )
+        .into_response()
+}
+
+/// List sign-up invites (metadata only — codes are stored hashed and
+/// cannot be recovered).
+async fn list_signup_invites(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
+        return *r;
+    }
+    match ctx.users.list_signup_invites().await {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => server_error(&format!("list signup invites: {e}")),
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
