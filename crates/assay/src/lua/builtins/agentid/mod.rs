@@ -87,7 +87,7 @@ pub fn register_agentid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
                 client = client.with_session_cookie(sid);
             }
         }
-        lua.create_any_userdata(AgentIdHandle { client })
+        lua.create_userdata(AgentIdHandle { client })
     })?;
     agentid.set("client", client_fn)?;
 
@@ -267,5 +267,19 @@ mod tests {
             .load("return agentid.client({ url = 'http://127.0.0.1:9', token = 't' })")
             .eval()
             .unwrap();
+    }
+
+    #[test]
+    fn client_handle_exposes_async_methods() {
+        let lua = Lua::new();
+        register_agentid(&lua, reqwest::Client::new()).unwrap();
+        let kind: String = lua
+            .load(
+                "local c = agentid.client({ url = 'http://127.0.0.1:9' }) \
+                 return type(c.list_blueprints) .. ',' .. type(c.sign_card)",
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(kind, "function,function");
     }
 }
