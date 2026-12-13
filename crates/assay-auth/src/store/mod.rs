@@ -202,4 +202,26 @@ pub trait AgentIdentityStore: Send + Sync + 'static {
         signature: &str,
         statement: &str,
     ) -> anyhow::Result<bool>;
+    async fn create_subscription(&self, subscription: &Subscription) -> anyhow::Result<()>;
+    async fn get_subscription(
+        &self,
+        subscriber_tenant_id: &str,
+        id: &str,
+    ) -> anyhow::Result<Option<Subscription>>;
+    async fn list_subscriptions(
+        &self,
+        subscriber_tenant_id: &str,
+    ) -> anyhow::Result<Vec<Subscription>>;
+    async fn list_subscriptions_for_service(
+        &self,
+        service_did: &str,
+        subscriber_tenant_id: Option<&str>,
+    ) -> anyhow::Result<Vec<Subscription>>;
+    async fn set_subscription_status(
+        &self,
+        subscriber_tenant_id: &str,
+        id: &str,
+        status: &str,
+        updated_at: f64,
+    ) -> anyhow::Result<bool>;
 }

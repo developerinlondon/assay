@@ -76,7 +76,8 @@ pub const MODULE_NAME: &str = "auth";
 /// V11: `skills_manifest` column on `auth.agent_blueprints`.
 /// V12: `card_signature` + `card_statement` columns on
 ///      `auth.agent_instances` (instance-signed agent card).
-pub const MIGRATION_VERSION: i32 = 12;
+/// V13: `auth.subscriptions` (marketplace entitlement state).
+pub const MIGRATION_VERSION: i32 = 13;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -858,6 +859,55 @@ pub const SQLITE_DDL_V12: &[(&str, &str)] = &[
     ),
 ];
 
+pub const PG_DDL_V13: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.subscriptions (
+    id                   TEXT PRIMARY KEY,
+    subscriber_tenant_id TEXT NOT NULL,
+    service_tenant_id    TEXT NOT NULL,
+    service_slug         TEXT NOT NULL,
+    service_did          TEXT NOT NULL,
+    plan                 TEXT NOT NULL,
+    limits               JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status               TEXT NOT NULL DEFAULT 'active',
+    billing_ref          TEXT,
+    created_at           DOUBLE PRECISION NOT NULL,
+    updated_at           DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_subscriber
+    ON auth.subscriptions (subscriber_tenant_id);
+CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_service
+    ON auth.subscriptions (service_did);
+"#;
+
+pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
+    (
+        "subscriptions",
+        "CREATE TABLE IF NOT EXISTS auth.subscriptions (
+        id                   TEXT PRIMARY KEY,
+        subscriber_tenant_id TEXT NOT NULL,
+        service_tenant_id    TEXT NOT NULL,
+        service_slug         TEXT NOT NULL,
+        service_did          TEXT NOT NULL,
+        plan                 TEXT NOT NULL,
+        limits               TEXT NOT NULL DEFAULT '{}',
+        status               TEXT NOT NULL DEFAULT 'active',
+        billing_ref          TEXT,
+        created_at           REAL NOT NULL,
+        updated_at           REAL NOT NULL
+    )",
+    ),
+    (
+        "idx_subscriptions_subscriber",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_subscriber \
+         ON subscriptions (subscriber_tenant_id)",
+    ),
+    (
+        "idx_subscriptions_service",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_service \
+         ON subscriptions (service_did)",
+    ),
+];
+
 /// Postgres migration runner.
 ///
 /// Applies every DDL pack V1–V8 in order. Splits each pack into
@@ -879,7 +929,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12,
+        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -951,6 +1001,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(SQLITE_DDL_V8)
         .chain(SQLITE_DDL_V9)
         .chain(SQLITE_DDL_V10)
+        .chain(SQLITE_DDL_V13)
     {
         sqlx::query(stmt)
             .execute(pool)

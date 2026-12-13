@@ -1047,6 +1047,263 @@ async fn post_card_signature(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct InstallBody {
+    pub plan: Option<String>,
+    pub limits: Option<Value>,
+    pub billing_ref: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EntitlementsQuery {
+    pub subscriber_tenant: Option<String>,
+}
+
+async fn install_subscription(
+    store: &dyn AgentIdentityStore,
+    subscriber_tenant: &str,
+    service_tenant: &str,
+    service_slug: &str,
+    plan: Option<String>,
+    limits: Option<Value>,
+    billing_ref: Option<String>,
+    now: f64,
+) -> Result<crate::store::Subscription, Box<Response>> {
+    let service = store
+        .get_instance_by_slug(service_tenant, service_slug)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup service: {e}"),
+            )
+        })?;
+    let service = match service {
+        Some(inst) if inst.status == "active" => inst,
+        _ => return Err(err(StatusCode::NOT_FOUND, "service not found")),
+    };
+    let limits = limits.unwrap_or_else(|| json!({}));
+    if !limits.is_object() {
+        return Err(err(StatusCode::BAD_REQUEST, "limits must be a JSON object"));
+    }
+    let existing = store
+        .list_subscriptions_for_service(&service.did, Some(subscriber_tenant))
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("list subscriptions: {e}"),
+            )
+        })?;
+    if existing.iter().any(|s| s.status == "active") {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "subscription already active for this service",
+        ));
+    }
+    let plan = match plan {
+        Some(p) if !blank(&p) => p.trim().to_string(),
+        _ => "default".to_string(),
+    };
+    let subscription = crate::store::Subscription {
+        id: format!(
+            "sub_{}",
+            data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
+        ),
+        subscriber_tenant_id: subscriber_tenant.to_string(),
+        service_tenant_id: service_tenant.to_string(),
+        service_slug: service_slug.to_string(),
+        service_did: service.did.clone(),
+        plan,
+        limits,
+        status: "active".to_string(),
+        billing_ref,
+        created_at: now,
+        updated_at: now,
+    };
+    store
+        .create_subscription(&subscription)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("create subscription: {e}"),
+            )
+        })?;
+    Ok(subscription)
+}
+
+async fn revoke_subscription_row(
+    store: &dyn AgentIdentityStore,
+    subscriber_tenant: &str,
+    id: &str,
+    now: f64,
+) -> Result<crate::store::Subscription, Box<Response>> {
+    let existing = store
+        .get_subscription(subscriber_tenant, id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get subscription: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "subscription not found"))?;
+    if existing.status != "revoked" {
+        store
+            .set_subscription_status(subscriber_tenant, id, "revoked", now)
+            .await
+            .map_err(|e| {
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("revoke subscription: {e}"),
+                )
+            })?;
+    }
+    store
+        .get_subscription(subscriber_tenant, id)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get subscription: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "subscription not found"))
+}
+
+fn entitlement_authorized(
+    caller_user_id: &str,
+    caller_is_machine: bool,
+    service: &AgentInstance,
+) -> bool {
+    if caller_is_machine {
+        caller_user_id == service.did
+    } else {
+        caller_user_id == service.tenant_id
+    }
+}
+
+async fn install_service_subscription(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path((service_tenant, service_slug)): Path<(String, String)>,
+    Json(body): Json<InstallBody>,
+) -> Response {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match install_subscription(
+        store.as_ref(),
+        &tenant,
+        &service_tenant,
+        &service_slug,
+        body.plan,
+        body.limits,
+        body.billing_ref,
+        now_secs(),
+    )
+    .await
+    {
+        Ok(subscription) => (StatusCode::CREATED, Json(subscription)).into_response(),
+        Err(r) => *r,
+    }
+}
+
+async fn list_my_subscriptions(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match store.list_subscriptions(&tenant).await {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("list subscriptions: {e}"),
+        ),
+    }
+}
+
+async fn revoke_subscription(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match revoke_subscription_row(store.as_ref(), &tenant, &id, now_secs()).await {
+        Ok(subscription) => Json(subscription).into_response(),
+        Err(r) => *r,
+    }
+}
+
+async fn service_entitlements(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path((service_tenant, service_slug)): Path<(String, String)>,
+    Query(query): Query<EntitlementsQuery>,
+) -> Response {
+    let store = match identity_store(&ctx) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let service = match store
+        .get_instance_by_slug(&service_tenant, &service_slug)
+        .await
+    {
+        Ok(Some(inst)) if inst.status == "active" => inst,
+        Ok(_) => return *err(StatusCode::NOT_FOUND, "service not found"),
+        Err(e) => {
+            return *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup service: {e}"),
+            );
+        }
+    };
+    let caller = match extract_caller(&headers, &ctx, &keys).await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let caller_is_machine =
+        matches!(caller.source, CallerSource::Jwt) && caller.user_id.starts_with("did:web:");
+    let allowed = !matches!(caller.source, CallerSource::AdminApiKey)
+        && entitlement_authorized(&caller.user_id, caller_is_machine, &service);
+    if !allowed {
+        return *err(
+            StatusCode::FORBIDDEN,
+            "entitlements require the service identity or its tenant",
+        );
+    }
+    let subscriber = query.subscriber_tenant.as_deref().filter(|s| !blank(s));
+    match store
+        .list_subscriptions_for_service(&service.did, subscriber)
+        .await
+    {
+        Ok(rows) => {
+            let active: Vec<_> = rows.into_iter().filter(|s| s.status == "active").collect();
+            Json(json!({
+                "service_did": service.did,
+                "entitlements": active,
+            }))
+            .into_response()
+        }
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("list subscriptions: {e}"),
+        ),
+    }
+}
+
 pub fn router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
@@ -1070,7 +1327,17 @@ where
         .route(
             "/agent-instances/{id}/recovery-bundle",
             get(recovery_bundle),
-        );
+        )
+        .route(
+            "/services/{service_tenant}/{service_slug}/install",
+            post(install_service_subscription),
+        )
+        .route(
+            "/services/{service_tenant}/{service_slug}/entitlements",
+            get(service_entitlements),
+        )
+        .route("/subscriptions", get(list_my_subscriptions))
+        .route("/subscriptions/{id}/revoke", post(revoke_subscription));
     #[cfg(feature = "auth-jwt")]
     {
         r = r.route("/agent-token", post(exchange_token));
@@ -1785,5 +2052,166 @@ mod tests {
             .await
             .expect("card resolves after rotation");
         assert!(after.get("signatures").is_none());
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    async fn store_with_service() -> (crate::store::SqliteAgentIdentityStore, AgentInstance) {
+        let store = bundle_fixture().await;
+        let mut svc = instance("inst_svc", "bpt_a", "usr_b", "peg000000001");
+        svc.did = "did:web:agentid.rs:usr_b:peg000000001".to_string();
+        store.create_instance(&svc).await.expect("service instance");
+        (store, svc)
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn subscription_install_rules() {
+        let (store, svc) = store_with_service().await;
+
+        let bad_limits = install_subscription(
+            &store,
+            "usr_a",
+            "usr_b",
+            "peg000000001",
+            None,
+            Some(json!([1, 2])),
+            None,
+            1000.0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_limits.status(), StatusCode::BAD_REQUEST);
+
+        let unknown = install_subscription(
+            &store,
+            "usr_a",
+            "usr_b",
+            "zzzzzzzzzzzz",
+            None,
+            None,
+            None,
+            1000.0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+
+        let sub = install_subscription(
+            &store,
+            "usr_a",
+            "usr_b",
+            "peg000000001",
+            Some("team".to_string()),
+            Some(json!({ "seats": 5 })),
+            Some("cus_1".to_string()),
+            1000.0,
+        )
+        .await
+        .expect("install succeeds");
+        assert_eq!(sub.status, "active");
+        assert_eq!(sub.plan, "team");
+        assert_eq!(sub.limits, json!({ "seats": 5 }));
+        assert_eq!(sub.service_did, "did:web:agentid.rs:usr_b:peg000000001");
+        assert_eq!(sub.billing_ref.as_deref(), Some("cus_1"));
+
+        let dup = install_subscription(
+            &store,
+            "usr_a",
+            "usr_b",
+            "peg000000001",
+            None,
+            None,
+            None,
+            1001.0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+        assert!(entitlement_authorized(&svc.did, true, &svc));
+        assert!(!entitlement_authorized(
+            "did:web:agentid.rs:usr_b:other000001",
+            true,
+            &svc
+        ));
+        assert!(entitlement_authorized("usr_b", false, &svc));
+        assert!(!entitlement_authorized("usr_a", false, &svc));
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn subscription_revoke_and_reinstall() {
+        let (store, svc) = store_with_service().await;
+        let sub = install_subscription(
+            &store,
+            "usr_a",
+            "usr_b",
+            "peg000000001",
+            None,
+            None,
+            None,
+            1000.0,
+        )
+        .await
+        .expect("install succeeds");
+
+        assert_eq!(
+            store
+                .list_subscriptions("usr_a")
+                .await
+                .expect("list mine")
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .list_subscriptions("usr_b")
+                .await
+                .expect("list other")
+                .is_empty()
+        );
+        assert!(
+            store
+                .get_subscription("usr_b", &sub.id)
+                .await
+                .expect("get as other")
+                .is_none()
+        );
+
+        let foreign = revoke_subscription_row(&store, "usr_b", &sub.id, 1002.0)
+            .await
+            .unwrap_err();
+        assert_eq!(foreign.status(), StatusCode::NOT_FOUND);
+
+        let revoked = revoke_subscription_row(&store, "usr_a", &sub.id, 1002.0)
+            .await
+            .expect("revoke succeeds");
+        assert_eq!(revoked.status, "revoked");
+        assert_eq!(revoked.updated_at, 1002.0);
+
+        let again = install_subscription(
+            &store,
+            "usr_a",
+            "usr_b",
+            "peg000000001",
+            None,
+            None,
+            None,
+            1003.0,
+        )
+        .await
+        .expect("reinstall after revoke");
+        assert_ne!(again.id, sub.id);
+        assert_eq!(again.plan, "default");
+
+        let active: Vec<_> = store
+            .list_subscriptions_for_service(&svc.did, Some("usr_a"))
+            .await
+            .expect("list for service")
+            .into_iter()
+            .filter(|s| s.status == "active")
+            .collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, again.id);
     }
 }

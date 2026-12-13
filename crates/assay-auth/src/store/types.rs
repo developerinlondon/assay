@@ -81,6 +81,24 @@ pub struct Blueprint {
     pub updated_at: f64,
 }
 
+/// Entitlement state for a tenant's subscription to a service DID.
+/// Money stays with the billing provider (`billing_ref`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Subscription {
+    pub id: String,
+    pub subscriber_tenant_id: String,
+    pub service_tenant_id: String,
+    pub service_slug: String,
+    pub service_did: String,
+    pub plan: String,
+    pub limits: serde_json::Value,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_ref: Option<String>,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
 /// Agent stamped from a blueprint, with its own slug, DID and key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentInstance {

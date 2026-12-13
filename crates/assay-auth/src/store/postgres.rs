@@ -701,6 +701,103 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         .context("auth.agent_instances set card signature")?;
         Ok(res.rows_affected() > 0)
     }
+
+    async fn create_subscription(&self, subscription: &super::Subscription) -> Result<()> {
+        let s = subscription;
+        sqlx::query(
+            "INSERT INTO auth.subscriptions
+             (id, subscriber_tenant_id, service_tenant_id, service_slug, service_did, plan, limits, status, billing_ref, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(&s.id)
+        .bind(&s.subscriber_tenant_id)
+        .bind(&s.service_tenant_id)
+        .bind(&s.service_slug)
+        .bind(&s.service_did)
+        .bind(&s.plan)
+        .bind(&s.limits)
+        .bind(&s.status)
+        .bind(&s.billing_ref)
+        .bind(s.created_at)
+        .bind(s.updated_at)
+        .execute(&self.pool)
+        .await
+        .context("auth.subscriptions insert")?;
+        Ok(())
+    }
+
+    async fn get_subscription(
+        &self,
+        subscriber_tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<super::Subscription>> {
+        let row = sqlx::query(
+            "SELECT id, subscriber_tenant_id, service_tenant_id, service_slug, service_did, plan, limits, status, billing_ref, created_at, updated_at
+             FROM auth.subscriptions WHERE subscriber_tenant_id = $1 AND id = $2",
+        )
+        .bind(subscriber_tenant_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("auth.subscriptions get")?;
+        Ok(row.map(map_subscription_row_pg))
+    }
+
+    async fn list_subscriptions(
+        &self,
+        subscriber_tenant_id: &str,
+    ) -> Result<Vec<super::Subscription>> {
+        let rows = sqlx::query(
+            "SELECT id, subscriber_tenant_id, service_tenant_id, service_slug, service_did, plan, limits, status, billing_ref, created_at, updated_at
+             FROM auth.subscriptions WHERE subscriber_tenant_id = $1 ORDER BY created_at",
+        )
+        .bind(subscriber_tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.subscriptions list")?;
+        Ok(rows.into_iter().map(map_subscription_row_pg).collect())
+    }
+
+    async fn list_subscriptions_for_service(
+        &self,
+        service_did: &str,
+        subscriber_tenant_id: Option<&str>,
+    ) -> Result<Vec<super::Subscription>> {
+        let rows = sqlx::query(
+            "SELECT id, subscriber_tenant_id, service_tenant_id, service_slug, service_did, plan, limits, status, billing_ref, created_at, updated_at
+             FROM auth.subscriptions
+             WHERE service_did = $1 AND ($2::text IS NULL OR subscriber_tenant_id = $2)
+             ORDER BY created_at",
+        )
+        .bind(service_did)
+        .bind(subscriber_tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.subscriptions list for service")?;
+        Ok(rows.into_iter().map(map_subscription_row_pg).collect())
+    }
+
+    async fn set_subscription_status(
+        &self,
+        subscriber_tenant_id: &str,
+        id: &str,
+        status: &str,
+        updated_at: f64,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "UPDATE auth.subscriptions
+             SET status = $1, updated_at = $2
+             WHERE subscriber_tenant_id = $3 AND id = $4",
+        )
+        .bind(status)
+        .bind(updated_at)
+        .bind(subscriber_tenant_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .context("auth.subscriptions set status")?;
+        Ok(res.rows_affected() > 0)
+    }
 }
 
 fn parse_strings_value(raw: serde_json::Value) -> Vec<String> {
@@ -736,5 +833,21 @@ fn map_instance_row_pg(row: sqlx::postgres::PgRow) -> super::AgentInstance {
         card_signature: row.get("card_signature"),
         card_statement: row.get("card_statement"),
         created_at: row.get("created_at"),
+    }
+}
+
+fn map_subscription_row_pg(row: sqlx::postgres::PgRow) -> super::Subscription {
+    super::Subscription {
+        id: row.get("id"),
+        subscriber_tenant_id: row.get("subscriber_tenant_id"),
+        service_tenant_id: row.get("service_tenant_id"),
+        service_slug: row.get("service_slug"),
+        service_did: row.get("service_did"),
+        plan: row.get("plan"),
+        limits: row.get("limits"),
+        status: row.get("status"),
+        billing_ref: row.get("billing_ref"),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
     }
 }
