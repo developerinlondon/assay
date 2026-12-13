@@ -369,6 +369,9 @@ async fn build_auth_ctx_pg(
     let users = PostgresUserStore::new(pool.clone()).into_dyn();
     let sessions = PostgresSessionStore::new(pool.clone()).into_dyn();
     let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions);
+    ctx = ctx.with_agent_identity(std::sync::Arc::new(
+        assay_auth::store::PostgresAgentIdentityStore::new(pool.clone()),
+    ));
 
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
@@ -489,6 +492,9 @@ async fn build_auth_ctx_sqlite(
     let users = SqliteUserStore::new(pool.clone()).into_dyn();
     let sessions = SqliteSessionStore::new(pool.clone()).into_dyn();
     let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions);
+    ctx = ctx.with_agent_identity(std::sync::Arc::new(
+        assay_auth::store::SqliteAgentIdentityStore::new(pool.clone()),
+    ));
 
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {

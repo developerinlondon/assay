@@ -21,9 +21,9 @@ pub mod sqlite;
 pub use types::*;
 
 #[cfg(feature = "backend-postgres")]
-pub use postgres::{PostgresSessionStore, PostgresUserStore};
+pub use postgres::{PostgresAgentIdentityStore, PostgresSessionStore, PostgresUserStore};
 #[cfg(feature = "backend-sqlite")]
-pub use sqlite::{SqliteSessionStore, SqliteUserStore};
+pub use sqlite::{SqliteAgentIdentityStore, SqliteSessionStore, SqliteUserStore};
 
 /// CRUD over `auth.users`, `auth.user_upstream`, `auth.passkeys`.
 ///
@@ -132,4 +132,28 @@ pub trait SessionStore: Send + Sync + 'static {
 
     /// Admin: total session count (optionally filtered by user).
     async fn count_all(&self, user_filter: Option<&str>) -> anyhow::Result<i64>;
+}
+
+/// Owner-scoped blueprints and instances. Reads return `None` for
+/// rows owned by someone else — no cross-owner existence leak.
+#[async_trait::async_trait]
+pub trait AgentIdentityStore: Send + Sync + 'static {
+    async fn create_blueprint(&self, blueprint: &Blueprint) -> anyhow::Result<()>;
+    async fn get_blueprint(
+        &self,
+        owner_id: &str,
+        id: &str,
+    ) -> anyhow::Result<Option<Blueprint>>;
+    async fn list_blueprints(&self, owner_id: &str) -> anyhow::Result<Vec<Blueprint>>;
+    async fn create_instance(&self, instance: &AgentInstance) -> anyhow::Result<()>;
+    async fn get_instance(
+        &self,
+        owner_id: &str,
+        id: &str,
+    ) -> anyhow::Result<Option<AgentInstance>>;
+    async fn list_instances(
+        &self,
+        owner_id: &str,
+        blueprint_id: Option<&str>,
+    ) -> anyhow::Result<Vec<AgentInstance>>;
 }

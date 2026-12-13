@@ -490,3 +490,183 @@ fn map_passkey_row_sqlite(row: sqlx::sqlite::SqliteRow) -> PasskeyCred {
         passkey_json: row.get("passkey_json"),
     }
 }
+
+#[derive(Clone)]
+pub struct SqliteAgentIdentityStore {
+    pool: SqlitePool,
+}
+
+impl SqliteAgentIdentityStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub fn into_dyn(self) -> Arc<dyn super::AgentIdentityStore> {
+        Arc::new(self)
+    }
+}
+
+fn json_text<T: serde::Serialize>(value: &T, fallback: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| fallback.to_string())
+}
+
+fn parse_strings(raw: &str) -> Vec<String> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+fn parse_policy(raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+#[async_trait::async_trait]
+impl super::AgentIdentityStore for SqliteAgentIdentityStore {
+    async fn create_blueprint(&self, b: &super::Blueprint) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO auth.agent_blueprints
+                 (id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&b.id)
+        .bind(&b.owner_id)
+        .bind(&b.display_name)
+        .bind(&b.harness)
+        .bind(json_text(&b.default_skills, "[]"))
+        .bind(&b.transport)
+        .bind(json_text(&b.grants, "[]"))
+        .bind(json_text(&b.policy, "{}"))
+        .bind(b.created_at)
+        .bind(b.updated_at)
+        .execute(&self.pool)
+        .await
+        .context("auth.agent_blueprints insert")?;
+        Ok(())
+    }
+
+    async fn get_blueprint(
+        &self,
+        owner_id: &str,
+        id: &str,
+    ) -> Result<Option<super::Blueprint>> {
+        let row = sqlx::query(
+            "SELECT id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
+             FROM auth.agent_blueprints WHERE owner_id = ? AND id = ?",
+        )
+        .bind(owner_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("auth.agent_blueprints select")?;
+        Ok(row.map(map_blueprint_row_sqlite))
+    }
+
+    async fn list_blueprints(&self, owner_id: &str) -> Result<Vec<super::Blueprint>> {
+        let rows = sqlx::query(
+            "SELECT id, owner_id, display_name, harness, default_skills, transport, grants, policy, created_at, updated_at
+             FROM auth.agent_blueprints WHERE owner_id = ? ORDER BY created_at",
+        )
+        .bind(owner_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.agent_blueprints list")?;
+        Ok(rows.into_iter().map(map_blueprint_row_sqlite).collect())
+    }
+
+    async fn create_instance(&self, inst: &super::AgentInstance) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO auth.agent_instances
+                 (id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&inst.id)
+        .bind(&inst.blueprint_id)
+        .bind(&inst.owner_id)
+        .bind(&inst.slug)
+        .bind(&inst.display_name)
+        .bind(&inst.did)
+        .bind(&inst.public_key)
+        .bind(&inst.status)
+        .bind(inst.created_at)
+        .execute(&self.pool)
+        .await
+        .context("auth.agent_instances insert")?;
+        Ok(())
+    }
+
+    async fn get_instance(
+        &self,
+        owner_id: &str,
+        id: &str,
+    ) -> Result<Option<super::AgentInstance>> {
+        let row = sqlx::query(
+            "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
+             FROM auth.agent_instances WHERE owner_id = ? AND id = ?",
+        )
+        .bind(owner_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .context("auth.agent_instances select")?;
+        Ok(row.map(map_instance_row_sqlite))
+    }
+
+    async fn list_instances(
+        &self,
+        owner_id: &str,
+        blueprint_id: Option<&str>,
+    ) -> Result<Vec<super::AgentInstance>> {
+        let rows = if let Some(bid) = blueprint_id {
+            sqlx::query(
+                "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
+                 FROM auth.agent_instances
+                 WHERE owner_id = ? AND blueprint_id = ? ORDER BY created_at",
+            )
+            .bind(owner_id)
+            .bind(bid)
+            .fetch_all(&self.pool)
+            .await
+        } else {
+            sqlx::query(
+                "SELECT id, blueprint_id, owner_id, slug, display_name, did, public_key, status, created_at
+                 FROM auth.agent_instances
+                 WHERE owner_id = ? ORDER BY created_at",
+            )
+            .bind(owner_id)
+            .fetch_all(&self.pool)
+            .await
+        }
+        .context("auth.agent_instances list")?;
+        Ok(rows.into_iter().map(map_instance_row_sqlite).collect())
+    }
+}
+
+fn map_blueprint_row_sqlite(row: sqlx::sqlite::SqliteRow) -> super::Blueprint {
+    let skills: String = row.get("default_skills");
+    let grants: String = row.get("grants");
+    let policy: String = row.get("policy");
+    super::Blueprint {
+        id: row.get("id"),
+        owner_id: row.get("owner_id"),
+        display_name: row.get("display_name"),
+        harness: row.get("harness"),
+        default_skills: parse_strings(&skills),
+        transport: row.get("transport"),
+        grants: parse_strings(&grants),
+        policy: parse_policy(&policy),
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+fn map_instance_row_sqlite(row: sqlx::sqlite::SqliteRow) -> super::AgentInstance {
+    super::AgentInstance {
+        id: row.get("id"),
+        blueprint_id: row.get("blueprint_id"),
+        owner_id: row.get("owner_id"),
+        slug: row.get("slug"),
+        display_name: row.get("display_name"),
+        did: row.get("did"),
+        public_key: row.get("public_key"),
+        status: row.get("status"),
+        created_at: row.get("created_at"),
+    }
+}

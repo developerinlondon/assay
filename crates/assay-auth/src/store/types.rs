@@ -52,3 +52,34 @@ pub struct Session {
     pub ip_hash: Option<String>,
     pub user_agent_hash: Option<String>,
 }
+
+/// Non-callable agent template; instances are stamped from it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Blueprint {
+    pub id: String,
+    pub owner_id: String,
+    pub display_name: String,
+    pub harness: String,
+    pub default_skills: Vec<String>,
+    pub transport: String,
+    pub grants: Vec<String>,
+    pub policy: serde_json::Value,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+/// Agent stamped from a blueprint, with its own slug, DID and key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentInstance {
+    pub id: String,
+    pub blueprint_id: String,
+    pub owner_id: String,
+    pub slug: String,
+    pub display_name: String,
+    pub did: String,
+    pub public_key: String,
+    pub status: String,
+    pub created_at: f64,
+}
+
+
