@@ -57,6 +57,17 @@
           <p class="login-status login-status-error" id="password-error" role="alert" aria-live="polite"></p>
           <button class="login-submit" id="password-submit" type="submit">Sign in</button>
         </form>
+        <section id="passkey-login">
+          <div class="login-separator"><span>or</span></div>
+          <div class="login-field">
+            <label class="login-label" for="passkey-user-id">User ID</label>
+            <input class="login-input" id="passkey-user-id" type="text" autocomplete="off" placeholder="usr_…">
+          </div>
+          <div class="login-buttons">
+            <button class="login-submit" id="passkey-submit" type="button">Sign in with a passkey</button>
+          </div>
+          <p class="login-status login-status-error" id="passkey-error" role="alert" aria-live="polite"></p>
+        </section>
         <section class="upstream-login" id="upstream-login" hidden>
           <div class="login-separator"><span>or</span></div>
           <div class="login-buttons" id="upstreams" aria-live="polite"></div>
@@ -72,6 +83,7 @@
       </div>
     </section>
   </main>
+  <script src="/auth/webauthn.js?v=__ASSETV__"></script>
   <script src="/auth/login.js?v=__ASSETV__"></script>
 </body>
 </html>
