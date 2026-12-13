@@ -2,6 +2,26 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.6.5 — 2026-12-13
+
+### Added
+
+- **Invite-gated self-service sign-up.** Depends on assay-auth 0.6.9 below; the engine binary release carries the new hosted sign-up page.
+
+## assay-dashboard 0.6.2 — 2026-12-13
+
+### Added
+
+- **Hosted sign-up page (`/auth/signup`)** with a shared WebAuthn ceremony helper (`/auth/webauthn.js`), plus passkey sign-in on the login page (user-id hint resolved server-side, asserted in the browser).
+
+## assay-auth 0.6.9 — 2026-12-13
+
+### Added
+
+- **Hashed single-use sign-up invites** (`auth.signup_invites`, migration V14) with atomic redeem in both stores. `POST /admin/signup-invites` mints a code (plaintext returned once, SHA-256 hash stored) and `GET` lists metadata.
+- **`POST /signup/start`** redeems an invite, creates a passkey-only user, and mints the session the existing passkey registration ceremony runs under — the browser enrols the passkey next, so no password ever exists for these accounts.
+
+
 ## assay-lua 0.22.1 — 2026-12-11
 
 ### Added
