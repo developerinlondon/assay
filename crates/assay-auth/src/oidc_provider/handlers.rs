@@ -44,6 +44,10 @@ const RESUME_COOKIE: &str = "assay_oidc_resume";
 /// (success or failure).
 const UPSTREAM_BINDING_COOKIE: &str = "assay_oidc_binding";
 
+/// Cookie carrying the signup invite code from `/start` to `/callback`
+/// when the provider requires invites for new-user auto-provisioning.
+const UPSTREAM_SIGNUP_INVITE_COOKIE: &str = "assay_signup_invite";
+
 // =====================================================================
 //   /authorize
 // =====================================================================
@@ -942,6 +946,7 @@ pub async fn logout_get(
 #[derive(Deserialize)]
 pub struct UpstreamStartQuery {
     pub return_to: Option<String>,
+    pub invite_code: Option<String>,
 }
 
 /// `GET /oidc/upstream/{slug}/start` — kick off federated login.
@@ -962,7 +967,11 @@ pub async fn upstream_start(
         registry,
         &provider.upstream_states,
         &slug,
-        validate_return_to(q.return_to, &provider.public_url),
+        validate_return_to(
+            q.return_to,
+            &provider.public_url,
+            &provider.allowed_return_origins,
+        ),
     )
     .await
     {
@@ -973,6 +982,15 @@ pub async fn upstream_start(
     };
     let mut response = Redirect::to(&started.redirect_url).into_response();
     if let Ok(value) = build_binding_cookie(&started.binding_token, &provider.public_url).parse() {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    if let Some(code) = q
+        .invite_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        && let Ok(value) = build_signup_invite_cookie(code, &provider.public_url).parse()
+    {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     response
@@ -1003,6 +1021,7 @@ pub async fn upstream_callback(
         None => return server_misconfigured("oidc client registry is not enabled"),
     };
     let binding_token = parse_cookie(&headers, UPSTREAM_BINDING_COOKIE);
+    let signup_invite = parse_cookie(&headers, UPSTREAM_SIGNUP_INVITE_COOKIE);
     let info = match super::federation::complete_upstream_login(
         registry,
         &provider.upstream_states,
@@ -1110,6 +1129,31 @@ pub async fn upstream_callback(
                     append_clear_binding_cookie(&mut response, &provider.public_url);
                     return response;
                 }
+                if provider.upstream_signup_invite_required {
+                    let redeemed = match signup_invite
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|c| !c.is_empty())
+                    {
+                        Some(code) => ctx
+                            .users
+                            .redeem_signup_invite(
+                                &crate::session::invite_code_hash(code),
+                                &user.id,
+                                now_secs(),
+                            )
+                            .await
+                            .unwrap_or(false),
+                        None => false,
+                    };
+                    if !redeemed {
+                        let _ = ctx.users.delete_user(&user.id).await;
+                        let mut response = invite_required_response(info.return_to.as_deref());
+                        append_clear_binding_cookie(&mut response, &provider.public_url);
+                        append_clear_signup_invite_cookie(&mut response, &provider.public_url);
+                        return response;
+                    }
+                }
                 user
             };
             if let Err(e) = ctx
@@ -1146,6 +1190,7 @@ pub async fn upstream_callback(
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     append_clear_binding_cookie(&mut response, &provider.public_url);
+    append_clear_signup_invite_cookie(&mut response, &provider.public_url);
     response
 }
 
@@ -1183,6 +1228,44 @@ fn append_clear_binding_cookie(response: &mut Response, public_url: &url::Url) {
     }
 }
 
+fn build_signup_invite_cookie(code: &str, public_url: &url::Url) -> String {
+    let secure_attr = if is_plain_http(public_url) {
+        ""
+    } else {
+        "; Secure"
+    };
+    format!(
+        "{UPSTREAM_SIGNUP_INVITE_COOKIE}={code}; Path={}; HttpOnly; SameSite=Lax; \
+         Max-Age=300{secure_attr}",
+        binding_cookie_path(public_url)
+    )
+}
+
+fn append_clear_signup_invite_cookie(response: &mut Response, public_url: &url::Url) {
+    let cleared = format!(
+        "{UPSTREAM_SIGNUP_INVITE_COOKIE}=; Path={}; Max-Age=0; HttpOnly; SameSite=Lax",
+        binding_cookie_path(public_url)
+    );
+    if let Ok(value) = cleared.parse() {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}
+
+fn with_error_param(target: &str, error: &str) -> String {
+    let sep = if target.contains('?') { '&' } else { '?' };
+    format!("{target}{sep}error={error}")
+}
+
+fn invite_required_response(return_to: Option<&str>) -> Response {
+    match return_to {
+        Some(target) => Redirect::to(&with_error_param(target, "invite_required")).into_response(),
+        None => error_html(
+            StatusCode::FORBIDDEN,
+            "A valid invite code is required to create a new account.",
+        ),
+    }
+}
+
 fn is_plain_http(url: &url::Url) -> bool {
     url.scheme() != "https"
 }
@@ -1198,7 +1281,11 @@ fn is_plain_http(url: &url::Url) -> bool {
 ///   - Absolute URLs whose origin matches `public_url`'s origin → accepted
 ///   - Everything else (protocol-relative `//evil`, cross-origin
 ///     `https://evil`, schemes like `javascript:`) → `None`
-fn validate_return_to(raw: Option<String>, public_url: &url::Url) -> Option<String> {
+fn validate_return_to(
+    raw: Option<String>,
+    public_url: &url::Url,
+    allowed_origins: &[String],
+) -> Option<String> {
     let s = raw?;
     if s.is_empty() {
         return None;
@@ -1212,9 +1299,16 @@ fn validate_return_to(raw: Option<String>, public_url: &url::Url) -> Option<Stri
     if s.starts_with('/') {
         return Some(s);
     }
-    // Accept absolute URLs only if their origin matches ours.
+    // Accept absolute URLs on our own origin or an operator-allowlisted one.
     match url::Url::parse(&s) {
-        Ok(u) if u.origin() == public_url.origin() => Some(s),
+        Ok(u)
+            if u.origin() == public_url.origin()
+                || allowed_origins
+                    .iter()
+                    .any(|o| o.trim_end_matches('/') == u.origin().ascii_serialization()) =>
+        {
+            Some(s)
+        }
         _ => None,
     }
 }
@@ -1459,13 +1553,16 @@ mod tests {
     #[test]
     fn validate_return_to_accepts_relative_path() {
         let u = return_to_issuer();
-        assert_eq!(validate_return_to(Some("/".into()), &u), Some("/".into()));
         assert_eq!(
-            validate_return_to(Some("/dashboard".into()), &u),
+            validate_return_to(Some("/".into()), &u, &[]),
+            Some("/".into())
+        );
+        assert_eq!(
+            validate_return_to(Some("/dashboard".into()), &u, &[]),
             Some("/dashboard".into())
         );
         assert_eq!(
-            validate_return_to(Some("/a?b=c#d".into()), &u),
+            validate_return_to(Some("/a?b=c#d".into()), &u, &[]),
             Some("/a?b=c#d".into())
         );
     }
@@ -1474,43 +1571,77 @@ mod tests {
     fn validate_return_to_accepts_same_origin_absolute() {
         let u = return_to_issuer();
         let here = "https://app.example.com/some/path".to_string();
-        assert_eq!(validate_return_to(Some(here.clone()), &u), Some(here));
+        assert_eq!(validate_return_to(Some(here.clone()), &u, &[]), Some(here));
     }
 
     #[test]
     fn validate_return_to_rejects_cross_origin() {
         let u = return_to_issuer();
         assert_eq!(
-            validate_return_to(Some("https://evil.com".into()), &u),
+            validate_return_to(Some("https://evil.com".into()), &u, &[]),
             None
         );
         assert_eq!(
-            validate_return_to(Some("https://evil.com/path".into()), &u),
+            validate_return_to(Some("https://evil.com/path".into()), &u, &[]),
             None
         );
         // Different subdomain — also cross-origin.
         assert_eq!(
-            validate_return_to(Some("https://other.example.com/x".into()), &u),
+            validate_return_to(Some("https://other.example.com/x".into()), &u, &[]),
             None
+        );
+    }
+
+    #[test]
+    fn validate_return_to_accepts_allowlisted_origin() {
+        let u = return_to_issuer();
+        let allowed = vec!["https://agentid.example".to_string()];
+        let target = "https://agentid.example/auth/done".to_string();
+        assert_eq!(
+            validate_return_to(Some(target.clone()), &u, &allowed),
+            Some(target)
+        );
+        assert_eq!(
+            validate_return_to(
+                Some("https://agentid.example.evil.com/auth/done".to_string()),
+                &u,
+                &allowed
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn with_error_param_appends_query() {
+        assert_eq!(
+            with_error_param("https://agentid.example/auth/signup", "invite_required"),
+            "https://agentid.example/auth/signup?error=invite_required"
+        );
+        assert_eq!(
+            with_error_param("https://agentid.example/auth/signup?x=1", "invite_required"),
+            "https://agentid.example/auth/signup?x=1&error=invite_required"
         );
     }
 
     #[test]
     fn validate_return_to_rejects_protocol_relative() {
         let u = return_to_issuer();
-        assert_eq!(validate_return_to(Some("//evil.com/x".into()), &u), None);
-        assert_eq!(validate_return_to(Some("//evil.com".into()), &u), None);
+        assert_eq!(
+            validate_return_to(Some("//evil.com/x".into()), &u, &[]),
+            None
+        );
+        assert_eq!(validate_return_to(Some("//evil.com".into()), &u, &[]), None);
     }
 
     #[test]
     fn validate_return_to_rejects_javascript_and_data_schemes() {
         let u = return_to_issuer();
         assert_eq!(
-            validate_return_to(Some("javascript:alert(1)".into()), &u),
+            validate_return_to(Some("javascript:alert(1)".into()), &u, &[]),
             None
         );
         assert_eq!(
-            validate_return_to(Some("data:text/html,<script>".into()), &u),
+            validate_return_to(Some("data:text/html,<script>".into()), &u, &[]),
             None
         );
     }
@@ -1518,7 +1649,7 @@ mod tests {
     #[test]
     fn validate_return_to_passes_through_none_and_empty() {
         let u = return_to_issuer();
-        assert_eq!(validate_return_to(None, &u), None);
-        assert_eq!(validate_return_to(Some(String::new()), &u), None);
+        assert_eq!(validate_return_to(None, &u, &[]), None);
+        assert_eq!(validate_return_to(Some(String::new()), &u, &[]), None);
     }
 }

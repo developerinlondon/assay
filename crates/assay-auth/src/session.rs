@@ -285,6 +285,7 @@ struct SignupStartBody {
     invite_code: String,
     display_name: String,
     email: Option<String>,
+    password: Option<String>,
 }
 
 /// Self-service sign-up, step 1: redeem an invite code, create a
@@ -298,7 +299,38 @@ async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBo
     if display.is_empty() || code.is_empty() {
         return bad_request("display_name and invite_code are required");
     }
-    let email_taken = match body.email.as_deref() {
+    #[cfg(not(feature = "auth-password"))]
+    if body.password.is_some() {
+        return svc_unavailable("auth-password feature not compiled in");
+    }
+    let password_hash = match body.password.as_deref() {
+        Some(password) => {
+            let email = body.email.as_deref().map(str::trim).unwrap_or("");
+            if email.is_empty() || !email.contains('@') {
+                return bad_request("a valid email is required to sign up with a password");
+            }
+            if password.len() < 10 {
+                return bad_request("password must be at least 10 characters");
+            }
+            #[cfg(feature = "auth-password")]
+            {
+                match crate::password::PasswordHasher::default().hash(password) {
+                    Ok(hash) => Some(hash),
+                    Err(e) => return server_error(&format!("hash password: {e}")),
+                }
+            }
+            #[cfg(not(feature = "auth-password"))]
+            {
+                None
+            }
+        }
+        None => None,
+    };
+    let email = match body.password.as_deref() {
+        Some(_) => body.email.as_deref().map(str::trim).map(str::to_string),
+        None => body.email.clone(),
+    };
+    let email_taken = match email.as_deref() {
         Some(email) => matches!(ctx.users.get_user_by_email(email).await, Ok(Some(_))),
         None => false,
     };
@@ -309,7 +341,7 @@ async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBo
     rand::rng().fill_bytes(&mut id_buf);
     let user = User {
         id: format!("usr_{}", data_encoding::BASE64URL_NOPAD.encode(&id_buf)),
-        email: body.email.clone(),
+        email: email.clone(),
         email_verified: false,
         display_name: Some(display.to_string()),
         created_at: now_secs(),
@@ -332,6 +364,12 @@ async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBo
             let _ = ctx.users.delete_user(&user.id).await;
             return server_error(&format!("redeem invite: {e}"));
         }
+    }
+    if let Some(hash) = password_hash
+        && let Err(e) = ctx.users.set_password_hash(&user.id, &hash).await
+    {
+        let _ = ctx.users.delete_user(&user.id).await;
+        return server_error(&format!("set password: {e}"));
     }
     mint_session_response(&ctx, &user.id, user.email.clone()).await
 }
@@ -966,6 +1004,7 @@ mod tests {
         users: Mutex<HashMap<String, User>>,
         passkeys: Mutex<HashMap<String, Vec<PasskeyCred>>>,
         invites: Mutex<HashMap<String, SignupInvite>>,
+        passwords: Mutex<HashMap<String, String>>,
     }
 
     #[async_trait::async_trait]
@@ -1006,11 +1045,15 @@ mod tests {
         async fn delete_user(&self, id: &str) -> anyhow::Result<bool> {
             Ok(self.users.lock().unwrap().remove(id).is_some())
         }
-        async fn set_password_hash(&self, _user_id: &str, _hash: &str) -> anyhow::Result<()> {
+        async fn set_password_hash(&self, user_id: &str, hash: &str) -> anyhow::Result<()> {
+            self.passwords
+                .lock()
+                .unwrap()
+                .insert(user_id.to_string(), hash.to_string());
             Ok(())
         }
-        async fn get_password_hash(&self, _user_id: &str) -> anyhow::Result<Option<String>> {
-            Ok(None)
+        async fn get_password_hash(&self, user_id: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.passwords.lock().unwrap().get(user_id).cloned())
         }
         async fn list_passkeys(&self, user_id: &str) -> anyhow::Result<Vec<PasskeyCred>> {
             Ok(self
@@ -1219,6 +1262,7 @@ mod tests {
                 invite_code: code.to_string(),
                 display_name: "Deepbrain".to_string(),
                 email: None,
+                password: None,
             })
         };
         let resp = signup_start(State(ctx.clone()), body()).await;
@@ -1227,6 +1271,111 @@ mod tests {
 
         let resp2 = signup_start(State(ctx), body()).await;
         assert_eq!(resp2.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(users.users.lock().unwrap().len(), 1);
+    }
+
+    async fn seed_signup_invite(users: &MemUserStore, code: &str) {
+        users
+            .create_signup_invite(&SignupInvite {
+                code_hash: invite_code_hash(code),
+                created_at: now_secs(),
+                expires_at: None,
+                used_by_user_id: None,
+                used_at: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[cfg(feature = "auth-password")]
+    #[tokio::test]
+    async fn signup_with_password_allows_password_login() {
+        let users = Arc::new(MemUserStore::default());
+        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
+        let ctx = AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions);
+        let code = "pw-invite-code-9999";
+        seed_signup_invite(&users, code).await;
+
+        let resp = signup_start(
+            State(ctx.clone()),
+            Json(SignupStartBody {
+                invite_code: code.to_string(),
+                display_name: "Owner".to_string(),
+                email: Some("owner@example.com".to_string()),
+                password: Some("correct horse battery".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(users.users.lock().unwrap().len(), 1);
+
+        let login = login_post(
+            State(ctx.clone()),
+            Json(LoginBody {
+                email: "owner@example.com".to_string(),
+                password: "correct horse battery".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(login.status(), StatusCode::OK);
+
+        let bad = login_post(
+            State(ctx),
+            Json(LoginBody {
+                email: "owner@example.com".to_string(),
+                password: "wrong password wrong".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[cfg(feature = "auth-password")]
+    #[tokio::test]
+    async fn signup_password_requires_email_and_length_without_burning_invite() {
+        let users = Arc::new(MemUserStore::default());
+        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
+        let ctx = AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions);
+        let code = "pw-invite-code-8888";
+        seed_signup_invite(&users, code).await;
+
+        let no_email = signup_start(
+            State(ctx.clone()),
+            Json(SignupStartBody {
+                invite_code: code.to_string(),
+                display_name: "Owner".to_string(),
+                email: None,
+                password: Some("correct horse battery".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(no_email.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(users.users.lock().unwrap().len(), 0);
+
+        let short = signup_start(
+            State(ctx.clone()),
+            Json(SignupStartBody {
+                invite_code: code.to_string(),
+                display_name: "Owner".to_string(),
+                email: Some("owner@example.com".to_string()),
+                password: Some("short".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(short.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(users.users.lock().unwrap().len(), 0);
+
+        let valid = signup_start(
+            State(ctx),
+            Json(SignupStartBody {
+                invite_code: code.to_string(),
+                display_name: "Owner".to_string(),
+                email: Some("owner@example.com".to_string()),
+                password: Some("correct horse battery".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(valid.status(), StatusCode::OK);
         assert_eq!(users.users.lock().unwrap().len(), 1);
     }
 

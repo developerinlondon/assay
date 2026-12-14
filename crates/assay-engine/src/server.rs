@@ -43,6 +43,28 @@ use crate::state::EngineState;
 /// engine boot constructed an `AuthCtx`, the OIDC spec router (mounted
 /// at `/auth/`) and the engine-internal auth router (mounted under
 /// `/api/v1/engine/auth/`) join the composition.
+fn cors_layer(origins: &[String]) -> tower_http::cors::CorsLayer {
+    use axum::http::{HeaderValue, Method, header};
+    let mut parsed = Vec::new();
+    for origin in origins {
+        match origin.parse::<HeaderValue>() {
+            Ok(value) => parsed.push(value),
+            Err(_) => tracing::warn!(origin, "ignoring invalid CORS origin in config"),
+        }
+    }
+    tower_http::cors::CorsLayer::new()
+        .allow_origin(parsed)
+        .allow_credentials(true)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+}
+
 pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> Router {
     let operator_ui_enabled = state.engine_config.dashboard.operator_enabled();
     let auth_ui_enabled = state.engine_config.dashboard.auth_ui_enabled();
@@ -114,8 +136,12 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         // zanzibar/audit + OIDC clients/upstream CRUD). Mounted under
         // `/api/v1/engine/auth/...` so the operator-facing surface
         // sits beside the engine-core + workflow APIs.
-        let engine_auth_router =
+        let mut engine_auth_router =
             assay_auth::engine_auth_router::<EngineState<S>>().with_state(state.clone());
+        if !state.engine_config.auth.cors_allowed_origins.is_empty() {
+            engine_auth_router = engine_auth_router
+                .layer(cors_layer(&state.engine_config.auth.cors_allowed_origins));
+        }
         app = app.nest("/api/v1/engine/auth", engine_auth_router);
 
         // Public DID publisher at the domain root:

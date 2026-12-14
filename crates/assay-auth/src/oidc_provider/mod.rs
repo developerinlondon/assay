@@ -106,6 +106,17 @@ pub struct OidcProviderConfig {
     /// gets by pre-populating `auth.users` via the admin API / the
     /// `/auth/users` sysops page.
     pub auto_provision: bool,
+    /// When `true` (with `auto_provision`), the federation callback may
+    /// create a new `auth.users` row only after redeeming a single-use
+    /// signup invite carried in the `assay_signup_invite` cookie (set by
+    /// `/oidc/upstream/{slug}/start?invite_code=...`). Existing linked
+    /// users are unaffected. Default `false` preserves open auto-provision.
+    pub upstream_signup_invite_required: bool,
+    /// Extra absolute origins accepted for federation `return_to`
+    /// redirects (e.g. the public product site that hosts the sign-in
+    /// pages and calls this engine as a pure API backend). Same-origin
+    /// and path-only targets are always accepted. Default empty.
+    pub allowed_return_origins: Vec<String>,
 }
 
 impl OidcProviderConfig {
@@ -146,6 +157,8 @@ impl OidcProviderConfig {
             // engine deployments set `false` via engine.toml for
             // invite-only posture.
             auto_provision: true,
+            upstream_signup_invite_required: false,
+            allowed_return_origins: Vec::new(),
         }
     }
 
@@ -154,6 +167,16 @@ impl OidcProviderConfig {
     /// `true`  → callback creates the row on first sign-in (legacy).
     pub fn with_auto_provision(mut self, on: bool) -> Self {
         self.auto_provision = on;
+        self
+    }
+
+    pub fn with_upstream_signup_invite_required(mut self, on: bool) -> Self {
+        self.upstream_signup_invite_required = on;
+        self
+    }
+
+    pub fn with_allowed_return_origins(mut self, origins: Vec<String>) -> Self {
+        self.allowed_return_origins = origins;
         self
     }
 

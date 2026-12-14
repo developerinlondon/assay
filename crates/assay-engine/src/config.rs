@@ -164,6 +164,9 @@ pub struct AuthConfig {
     /// access_tokens for resource servers. Defaults to `[issuer]`.
     #[serde(default)]
     pub audience: Vec<String>,
+    /// Browser origins allowed to call the engine-auth API cross-origin with credentials.
+    #[serde(default)]
+    pub cors_allowed_origins: Vec<String>,
     #[serde(default)]
     pub session: AuthSessionConfig,
     #[serde(default)]
@@ -330,6 +333,12 @@ pub struct AuthOidcProviderConfig {
     ///           must be set explicitly.
     #[serde(default = "default_true")]
     pub auto_provision: bool,
+    /// New-user auto-provisioning additionally requires a redeemed signup invite.
+    #[serde(default)]
+    pub upstream_signup_invite_required: bool,
+    /// Extra absolute origins accepted for federation `return_to` redirects.
+    #[serde(default)]
+    pub allowed_return_origins: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
