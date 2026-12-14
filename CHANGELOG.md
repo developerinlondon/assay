@@ -2,6 +2,19 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.6.6 — 2026-12-14
+
+### Added
+
+- **Cross-origin sign-in hosting.** `auth.cors_allowed_origins` lets a product site serve the sign-in pages and call the engine-auth API with credentials; federation `return_to` accepts operator-allowlisted origins (`auth.oidc_provider.allowed_return_origins`); `auth.oidc_provider.upstream_signup_invite_required` gates new-user auto-provisioning on a redeemed signup invite.
+
+## assay-auth 0.6.10 — 2026-12-14
+
+### Added
+
+- **Email-and-password sign-up.** `POST /signup/start` accepts `password` (minimum 10 characters, valid email required); the new account stores an argon2 hash and can password-login immediately. Omitting `password` preserves the passkey-enrolment flow.
+- **Invite-gated federation sign-up.** `/oidc/upstream/{slug}/start?invite_code=...` carries the code in a short-lived cookie; the callback redeems it before auto-provisioning a new user and redirects back with `error=invite_required` when it is missing or invalid.
+
 ## assay-engine 0.6.5 — 2026-12-13
 
 ### Added
