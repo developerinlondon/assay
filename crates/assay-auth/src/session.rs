@@ -221,7 +221,7 @@ use axum::Router;
 use axum::extract::{FromRef, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -240,6 +240,7 @@ where
         .route("/login", post(login_post))
         .route("/session", delete(logout_delete))
         .route("/whoami", get(whoami_get))
+        .route("/profile", put(profile_update))
         .route("/signup/start", post(signup_start))
         .route("/passkey/register/start", post(passkey_register_start))
         .route("/passkey/register/finish", post(passkey_register_finish))
@@ -345,6 +346,7 @@ async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBo
         email_verified: false,
         display_name: Some(display.to_string()),
         created_at: now_secs(),
+        did_slug: None,
     };
     if let Err(e) = ctx.users.create_user(&user).await {
         return server_error(&format!("create user: {e}"));
@@ -458,6 +460,20 @@ async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response 
         Ok(u) => u,
         Err(resp) => return resp,
     };
+    whoami_response(&ctx, &user).await
+}
+
+async fn whoami_response(ctx: &AuthCtx, user: &User) -> Response {
+    #[cfg(feature = "auth-password")]
+    let has_password = matches!(ctx.users.get_password_hash(&user.id).await, Ok(Some(_)));
+    #[cfg(not(feature = "auth-password"))]
+    let has_password = false;
+    let passkey_count = ctx
+        .users
+        .list_passkeys(&user.id)
+        .await
+        .map(|v| v.len())
+        .unwrap_or(0);
     (
         StatusCode::OK,
         Json(json!({
@@ -465,9 +481,38 @@ async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response 
             "email": user.email,
             "email_verified": user.email_verified,
             "display_name": user.display_name,
+            "did": user.did(),
+            "tenant_id": user.id,
+            "has_password": has_password,
+            "passkey_count": passkey_count,
         })),
     )
         .into_response()
+}
+
+#[derive(Deserialize)]
+struct ProfileUpdateBody {
+    display_name: String,
+}
+
+async fn profile_update(
+    State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
+    Json(body): Json<ProfileUpdateBody>,
+) -> Response {
+    let mut user = match session_user(&ctx, &headers).await {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let name = body.display_name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return bad_request("display_name must be 1-100 characters");
+    }
+    user.display_name = Some(name.to_string());
+    if let Err(e) = ctx.users.update_user(&user).await {
+        return server_error(&format!("update profile: {e}"));
+    }
+    whoami_response(&ctx, &user).await
 }
 
 #[derive(Deserialize)]
@@ -1010,10 +1055,11 @@ mod tests {
     #[async_trait::async_trait]
     impl UserStore for MemUserStore {
         async fn create_user(&self, user: &User) -> anyhow::Result<()> {
-            self.users
-                .lock()
-                .unwrap()
-                .insert(user.id.clone(), user.clone());
+            let mut stored = user.clone();
+            if stored.did_slug.is_none() {
+                stored.did_slug = Some(stored.did_slug());
+            }
+            self.users.lock().unwrap().insert(stored.id.clone(), stored);
             Ok(())
         }
         async fn get_user_by_id(&self, id: &str) -> anyhow::Result<Option<User>> {
@@ -1028,7 +1074,11 @@ mod tests {
                 .find(|u| u.email.as_deref() == Some(email))
                 .cloned())
         }
-        async fn update_user(&self, _user: &User) -> anyhow::Result<()> {
+        async fn update_user(&self, user: &User) -> anyhow::Result<()> {
+            self.users
+                .lock()
+                .unwrap()
+                .insert(user.id.clone(), user.clone());
             Ok(())
         }
         async fn list_users(
@@ -1452,6 +1502,7 @@ mod tests {
                 email_verified: true,
                 display_name: None,
                 created_at: now_secs(),
+                did_slug: None,
             })
             .await
             .unwrap();
@@ -1503,6 +1554,7 @@ mod tests {
                     email_verified: true,
                     display_name: None,
                     created_at: now_secs(),
+                    did_slug: None,
                 })
                 .await
                 .unwrap();
@@ -1537,6 +1589,105 @@ mod tests {
 
     fn stored_passkey_count(users: &MemUserStore) -> usize {
         users.passkeys.lock().unwrap().values().map(Vec::len).sum()
+    }
+
+    async fn call(
+        ctx: AuthCtx,
+        method: &str,
+        path: &str,
+        session_id: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(sid) = session_id {
+            req = req.header(header::COOKIE, format!("{SESSION_COOKIE}={sid}"));
+        }
+        let body = body.map(|b| Body::from(b.to_string())).unwrap_or_default();
+        let resp = router::<AuthCtx>()
+            .with_state(ctx)
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn whoami_includes_did_tenant_and_auth_methods() {
+        let (_, ctx, sid) = registration_fixture().await;
+        let (status, body) = call(ctx, "GET", "/whoami", Some(&sid), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["user_id"], json!("user_a"));
+        assert_eq!(body["tenant_id"], json!("user_a"));
+        assert_eq!(body["did"], json!("did:web:agentid.rs:user_a:a"));
+        assert_eq!(body["has_password"], json!(false));
+        assert_eq!(body["passkey_count"], json!(0));
+    }
+
+    #[tokio::test]
+    async fn profile_update_changes_name_keeps_did() {
+        let (users, ctx, sid) = registration_fixture().await;
+        let (status, body) = call(
+            ctx.clone(),
+            "PUT",
+            "/profile",
+            Some(&sid),
+            Some(json!({"display_name": "Alice A"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["display_name"], json!("Alice A"));
+        assert_eq!(body["did"], json!("did:web:agentid.rs:user_a:a"));
+        let stored = users.get_user_by_id("user_a").await.unwrap().unwrap();
+        assert_eq!(stored.display_name.as_deref(), Some("Alice A"));
+
+        let (status, _) = call(
+            ctx.clone(),
+            "PUT",
+            "/profile",
+            Some(&sid),
+            Some(json!({"display_name": "  "})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = call(
+            ctx,
+            "PUT",
+            "/profile",
+            None,
+            Some(json!({"display_name": "Nope"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn human_did_resolves_only_for_matching_slug() {
+        let (users, _, _) = registration_fixture().await;
+        let doc = crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "a")
+            .await
+            .expect("human DID resolves");
+        assert_eq!(doc["id"], json!("did:web:agentid.rs:user_a:a"));
+        assert!(
+            crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "alice",)
+                .await
+                .is_none()
+        );
+        assert!(
+            crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_missing", "a",)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

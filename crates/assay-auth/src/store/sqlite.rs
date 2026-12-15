@@ -38,14 +38,15 @@ impl UserStore for SqliteUserStore {
     async fn create_user(&self, user: &User) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.users
-                 (id, email, email_verified, display_name, password_hash, created_at)
-             VALUES (?, ?, ?, ?, NULL, ?)",
+                 (id, email, email_verified, display_name, password_hash, created_at, did_slug)
+             VALUES (?, ?, ?, ?, NULL, ?, ?)",
         )
         .bind(&user.id)
         .bind(&user.email)
         .bind(if user.email_verified { 1i64 } else { 0i64 })
         .bind(&user.display_name)
         .bind(user.created_at)
+        .bind(user.did_slug())
         .execute(&self.pool)
         .await
         .context("auth.users insert")?;
@@ -54,7 +55,7 @@ impl UserStore for SqliteUserStore {
 
     async fn get_user_by_id(&self, id: &str) -> Result<Option<User>> {
         let row = sqlx::query(
-            "SELECT id, email, email_verified, display_name, created_at
+            "SELECT id, email, email_verified, display_name, created_at, did_slug
              FROM auth.users WHERE id = ?",
         )
         .bind(id)
@@ -66,7 +67,7 @@ impl UserStore for SqliteUserStore {
 
     async fn get_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let row = sqlx::query(
-            "SELECT id, email, email_verified, display_name, created_at
+            "SELECT id, email, email_verified, display_name, created_at, did_slug
              FROM auth.users WHERE email = ?",
         )
         .bind(email)
@@ -225,7 +226,7 @@ impl UserStore for SqliteUserStore {
         let rows = if let Some(needle) = search {
             let pat = format!("%{}%", needle.to_lowercase());
             sqlx::query(
-                "SELECT id, email, email_verified, display_name, created_at
+                "SELECT id, email, email_verified, display_name, created_at, did_slug
                  FROM auth.users
                  WHERE LOWER(COALESCE(email, '')) LIKE ?
                     OR LOWER(COALESCE(display_name, '')) LIKE ?
@@ -241,7 +242,7 @@ impl UserStore for SqliteUserStore {
             .context("auth.users list (search)")?
         } else {
             sqlx::query(
-                "SELECT id, email, email_verified, display_name, created_at
+                "SELECT id, email, email_verified, display_name, created_at, did_slug
                  FROM auth.users
                  ORDER BY created_at DESC
                  LIMIT ? OFFSET ?",
@@ -512,6 +513,7 @@ fn map_user_row_sqlite(row: sqlx::sqlite::SqliteRow) -> User {
         email_verified: email_verified != 0,
         display_name: row.get("display_name"),
         created_at: row.get("created_at"),
+        did_slug: row.get("did_slug"),
     }
 }
 

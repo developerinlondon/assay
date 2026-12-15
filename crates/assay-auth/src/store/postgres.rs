@@ -36,14 +36,15 @@ impl UserStore for PostgresUserStore {
     async fn create_user(&self, user: &User) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.users
-                 (id, email, email_verified, display_name, password_hash, created_at)
-             VALUES ($1, $2, $3, $4, NULL, $5)",
+                 (id, email, email_verified, display_name, password_hash, created_at, did_slug)
+             VALUES ($1, $2, $3, $4, NULL, $5, $6)",
         )
         .bind(&user.id)
         .bind(&user.email)
         .bind(user.email_verified)
         .bind(&user.display_name)
         .bind(user.created_at)
+        .bind(user.did_slug())
         .execute(&self.pool)
         .await
         .context("auth.users insert")?;
@@ -52,7 +53,7 @@ impl UserStore for PostgresUserStore {
 
     async fn get_user_by_id(&self, id: &str) -> Result<Option<User>> {
         let row = sqlx::query(
-            "SELECT id, email, email_verified, display_name, created_at
+            "SELECT id, email, email_verified, display_name, created_at, did_slug
              FROM auth.users WHERE id = $1",
         )
         .bind(id)
@@ -64,7 +65,7 @@ impl UserStore for PostgresUserStore {
 
     async fn get_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let row = sqlx::query(
-            "SELECT id, email, email_verified, display_name, created_at
+            "SELECT id, email, email_verified, display_name, created_at, did_slug
              FROM auth.users WHERE email = $1",
         )
         .bind(email)
@@ -225,7 +226,7 @@ impl UserStore for PostgresUserStore {
         let rows = if let Some(needle) = search {
             let pat = format!("%{}%", needle.to_lowercase());
             sqlx::query(
-                "SELECT id, email, email_verified, display_name, created_at
+                "SELECT id, email, email_verified, display_name, created_at, did_slug
                  FROM auth.users
                  WHERE LOWER(COALESCE(email, '')) LIKE $1
                     OR LOWER(COALESCE(display_name, '')) LIKE $1
@@ -240,7 +241,7 @@ impl UserStore for PostgresUserStore {
             .context("auth.users list (search)")?
         } else {
             sqlx::query(
-                "SELECT id, email, email_verified, display_name, created_at
+                "SELECT id, email, email_verified, display_name, created_at, did_slug
                  FROM auth.users
                  ORDER BY created_at DESC
                  LIMIT $1 OFFSET $2",
@@ -509,6 +510,7 @@ fn map_user_row_pg(row: sqlx::postgres::PgRow) -> User {
         email_verified: row.get("email_verified"),
         display_name: row.get("display_name"),
         created_at: row.get("created_at"),
+        did_slug: row.get("did_slug"),
     }
 }
 

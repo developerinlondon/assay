@@ -1,6 +1,6 @@
 [package]
 name = "assay-auth"
-version = "0.6.10"
+version = "0.6.11"
 categories = ["authentication", "cryptography", "asynchronous"]
 edition = "2024"
 keywords = ["oidc", "zanzibar", "passkey", "biscuit", "auth"]

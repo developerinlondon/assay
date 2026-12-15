@@ -2,6 +2,19 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.6.7 — 2026-12-15
+
+### Added
+
+- **Human and tenant DIDs.** Depends on assay-auth 0.6.11 below; the engine binary release carries the extended `/whoami`, the new `PUT /profile`, and the CLI `register` verb (`stamp` kept as an alias).
+
+## assay-auth 0.6.11 — 2026-12-15
+
+### Added
+
+- **Human DIDs.** Every user gets a stable DID slug (`auth.users.did_slug`, migration V15), minted at creation from the email local-part or display name and derived deterministically for pre-V15 rows. The human DID document resolves at `/{tenant}/{slug}/did.json` when no agent instance matches, and a tenant DID document resolves at `/{tenant}/did.json` with the owner human DID as controller.
+- **Richer `/whoami` and `PUT /profile`.** `/whoami` now returns `did`, `tenant_id`, `has_password` and `passkey_count`. `PUT /profile` updates the signed-in user's `display_name` (1–100 characters) and returns the same shape; the DID slug never changes with the name.
+
 ## assay-engine 0.6.6 — 2026-12-14
 
 ### Added

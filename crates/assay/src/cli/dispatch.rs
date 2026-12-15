@@ -133,7 +133,7 @@ pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> 
             cli::agentid::blueprint_create(&opts, &body).await
         }
         AgentIdCommands::BlueprintList => cli::agentid::blueprint_list(&opts).await,
-        AgentIdCommands::Stamp {
+        AgentIdCommands::Register {
             blueprint_id,
             name,
             public_key,

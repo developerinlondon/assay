@@ -20,10 +20,10 @@ use crate::gate::{CallerSource, extract_caller};
 use crate::state::AdminApiKeys;
 use crate::store::{
     AgentIdentityStore, AgentInstance, Blueprint, ProfileReadError, RecoveryProfileReader,
-    SkillManifestEntry,
+    SkillManifestEntry, User,
 };
 
-pub const AGENT_DID_DOMAIN: &str = "agentid.rs";
+pub use crate::store::types::AGENT_DID_DOMAIN;
 
 const SLUG_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 const SLUG_LEN: usize = 12;
@@ -493,7 +493,68 @@ async fn did_document_handler(
     };
     match resolve_did_document(store.as_ref(), &tenant, &slug).await {
         Ok(doc) => Json(doc).into_response(),
+        Err(r) if r.status() == StatusCode::NOT_FOUND => {
+            match resolve_human_did_document(ctx.users.as_ref(), &tenant, &slug).await {
+                Some(doc) => Json(doc).into_response(),
+                None => *r,
+            }
+        }
         Err(r) => *r,
+    }
+}
+
+fn human_did_document(user: &User) -> Value {
+    let did = user.did();
+    json!({
+        "@context": ["https://www.w3.org/ns/did/v1"],
+        "id": did,
+        "service": [{
+            "id": format!("{did}#agentid"),
+            "type": "AgentIDService",
+            "serviceEndpoint": format!(
+                "https://{AGENT_DID_DOMAIN}/{}/{}",
+                user.id,
+                user.did_slug()
+            ),
+        }],
+    })
+}
+
+pub(crate) async fn resolve_human_did_document(
+    users: &dyn crate::store::UserStore,
+    tenant: &str,
+    slug: &str,
+) -> Option<Value> {
+    let user = users.get_user_by_id(tenant).await.ok()??;
+    if user.did_slug() == slug {
+        Some(human_did_document(&user))
+    } else {
+        None
+    }
+}
+
+fn tenant_did_document(user: &User) -> Value {
+    let did = format!("did:web:{AGENT_DID_DOMAIN}:{}", user.id);
+    json!({
+        "@context": ["https://www.w3.org/ns/did/v1"],
+        "id": did,
+        "controller": user.did(),
+        "service": [{
+            "id": format!("{did}#agentid"),
+            "type": "AgentIDTenantService",
+            "serviceEndpoint": format!("https://{AGENT_DID_DOMAIN}/{}", user.id),
+            "agentDidNamespace": format!("did:web:{AGENT_DID_DOMAIN}:{}:", user.id),
+        }],
+    })
+}
+
+async fn tenant_did_document_handler(
+    State(ctx): State<AuthCtx>,
+    Path(tenant): Path<String>,
+) -> Response {
+    match ctx.users.get_user_by_id(&tenant).await {
+        Ok(Some(user)) => Json(tenant_did_document(&user)).into_response(),
+        _ => *err(StatusCode::NOT_FOUND, "not found"),
     }
 }
 
@@ -626,6 +687,7 @@ where
     AuthCtx: FromRef<S>,
 {
     Router::new()
+        .route("/{tenant}/did.json", get(tenant_did_document_handler))
         .route("/{tenant}/{slug}/did.json", get(did_document_handler))
         .route("/{tenant}/{slug}/agent-card.json", get(agent_card_handler))
 }
@@ -1914,6 +1976,34 @@ mod tests {
         assert_eq!(
             doc["service"][0]["serviceEndpoint"],
             json!("https://agentid.rs/usr_a/abc123def456/did.json")
+        );
+    }
+
+    #[test]
+    fn human_and_tenant_did_document_shapes() {
+        let user = User {
+            id: "usr_a".to_string(),
+            email: Some("alice@example.com".to_string()),
+            email_verified: true,
+            display_name: Some("Alice".to_string()),
+            created_at: 0.0,
+            did_slug: None,
+        };
+        let human = human_did_document(&user);
+        assert_eq!(human["id"], json!("did:web:agentid.rs:usr_a:alice"));
+        assert_eq!(
+            human["service"][0]["serviceEndpoint"],
+            json!("https://agentid.rs/usr_a/alice")
+        );
+        let tenant = tenant_did_document(&user);
+        assert_eq!(tenant["id"], json!("did:web:agentid.rs:usr_a"));
+        assert_eq!(
+            tenant["controller"],
+            json!("did:web:agentid.rs:usr_a:alice")
+        );
+        assert_eq!(
+            tenant["service"][0]["agentDidNamespace"],
+            json!("did:web:agentid.rs:usr_a:")
         );
     }
 

@@ -126,6 +126,13 @@ fn add_blueprint_instance_methods<M: UserDataMethods<AgentIdHandle>>(methods: &m
             async move { to_lua(&lua, client.stamp_instance(&bp, &name, &pubkey).await) }
         },
     );
+    methods.add_async_method(
+        "register_instance",
+        |lua, this, (bp, name, pubkey): (String, String, String)| {
+            let client = this.client.clone();
+            async move { to_lua(&lua, client.stamp_instance(&bp, &name, &pubkey).await) }
+        },
+    );
     methods.add_async_method("list_instances", |lua, this, ()| {
         let client = this.client.clone();
         async move { to_lua(&lua, client.list_instances().await) }

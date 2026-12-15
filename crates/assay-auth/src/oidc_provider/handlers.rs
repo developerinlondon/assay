@@ -1123,6 +1123,7 @@ pub async fn upstream_callback(
                     email_verified: info.email_verified,
                     display_name: info.display_name.clone(),
                     created_at: now_secs(),
+                    did_slug: None,
                 };
                 if let Err(e) = ctx.users.create_user(&user).await {
                     let mut response = server_error_html(&format!("create user: {e}"));
