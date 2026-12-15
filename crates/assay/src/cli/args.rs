@@ -358,8 +358,9 @@ pub(crate) enum AgentIdCommands {
         body: String,
     },
     BlueprintList,
-    /// Stamp an instance; generates a keypair unless --public-key is given
-    Stamp {
+    /// Register an agent instance from a blueprint; generates a keypair unless --public-key is given
+    #[command(alias = "stamp")]
+    Register {
         blueprint_id: String,
         #[arg(long)]
         name: String,

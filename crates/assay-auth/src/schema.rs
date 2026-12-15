@@ -78,7 +78,8 @@ pub const MODULE_NAME: &str = "auth";
 ///      `auth.agent_instances` (instance-signed agent card).
 /// V13: `auth.subscriptions` (marketplace entitlement state).
 /// V14: `auth.signup_invites` (hashed, single-use sign-up invite codes).
-pub const MIGRATION_VERSION: i32 = 14;
+/// V15: `did_slug` column on `auth.users` (human DID slug, minted at creation).
+pub const MIGRATION_VERSION: i32 = 15;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -901,6 +902,15 @@ pub const SQLITE_DDL_V14: &[(&str, &str)] = &[(
     )",
 )];
 
+pub const PG_DDL_V15: &str = r#"
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS did_slug TEXT;
+"#;
+
+pub const SQLITE_DDL_V15: &[(&str, &str)] = &[(
+    "users_did_slug",
+    "ALTER TABLE auth.users ADD COLUMN did_slug TEXT",
+)];
+
 pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
     (
         "subscriptions",
@@ -951,7 +961,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         .context("acquire schema migration advisory lock")?;
     for ddl in [
         PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14,
+        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15,
     ] {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
@@ -1001,6 +1011,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(SQLITE_DDL_V7)
         .chain(SQLITE_DDL_V11)
         .chain(SQLITE_DDL_V12)
+        .chain(SQLITE_DDL_V15)
     {
         if let Err(e) = sqlx::query(stmt).execute(pool).await {
             let msg = format!("{e}");

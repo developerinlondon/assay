@@ -140,6 +140,7 @@ fn userinfo_filters_by_scope() {
         email_verified: true,
         display_name: Some("Alice".to_string()),
         created_at: 0.0,
+        did_slug: None,
     };
     let v = build_userinfo(&user, &["openid".to_string()]);
     assert_eq!(v["sub"], "user_alice");

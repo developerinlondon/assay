@@ -15,6 +15,78 @@ pub struct User {
     pub email_verified: bool,
     pub display_name: Option<String>,
     pub created_at: f64,
+    /// Human DID slug (the last segment of the user's DID). Minted at
+    /// creation; `None` only on rows written before schema V15, where
+    /// readers derive it deterministically via `User::did_slug`.
+    #[serde(default)]
+    pub did_slug: Option<String>,
+}
+
+/// Domain every AgentID DID resolves under (did:web host).
+pub const AGENT_DID_DOMAIN: &str = "agentid.rs";
+
+impl User {
+    /// Stored DID slug, or the deterministic derivation for legacy rows.
+    pub fn did_slug(&self) -> String {
+        match &self.did_slug {
+            Some(slug) if !slug.is_empty() => slug.clone(),
+            _ => derive_did_slug(self.email.as_deref(), self.display_name.as_deref(), &self.id),
+        }
+    }
+
+    /// This human's DID: `did:web:agentid.rs:<user-id>:<slug>`. For a
+    /// personal tenant the user id is also the tenant id.
+    pub fn did(&self) -> String {
+        format!("did:web:{AGENT_DID_DOMAIN}:{}:{}", self.id, self.did_slug())
+    }
+}
+
+pub fn derive_did_slug(email: Option<&str>, display_name: Option<&str>, user_id: &str) -> String {
+    let local = email.map(|e| e.split('@').next().unwrap_or("")).unwrap_or("");
+    let slug = sanitize_did_slug(local);
+    if !slug.is_empty() {
+        return slug;
+    }
+    let slug = sanitize_did_slug(display_name.unwrap_or(""));
+    if !slug.is_empty() {
+        return slug;
+    }
+    let tail: String = user_id
+        .chars()
+        .rev()
+        .filter(|c| c.is_alphanumeric())
+        .take(8)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if tail.is_empty() {
+        "user".to_string()
+    } else {
+        format!("user-{tail}")
+    }
+}
+
+fn sanitize_did_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true;
+    for ch in raw.chars() {
+        let ch = ch.to_ascii_lowercase();
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() {
+            out.push(ch);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
 }
 
 /// One stored WebAuthn credential. `transports` is a comma-separated
@@ -129,4 +201,45 @@ pub struct AgentInstance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_statement: Option<String>,
     pub created_at: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(email: Option<&str>, name: Option<&str>, slug: Option<&str>) -> User {
+        User {
+            id: "usr_abc123XYZ9".to_string(),
+            email: email.map(str::to_string),
+            email_verified: true,
+            display_name: name.map(str::to_string),
+            created_at: 0.0,
+            did_slug: slug.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn slug_derives_from_email_local_part() {
+        assert_eq!(
+            user(Some("Nayeem.Syed+tag@Example.com"), None, None).did_slug(),
+            "nayeem-syed-tag"
+        );
+        assert_eq!(user(Some("smn7818@gmail.com"), None, None).did_slug(), "smn7818");
+    }
+
+    #[test]
+    fn slug_falls_back_to_display_name_then_id_tail() {
+        assert_eq!(
+            user(None, Some("Nayeem Syed"), None).did_slug(),
+            "nayeem-syed"
+        );
+        assert_eq!(user(None, None, None).did_slug(), "user-c123XYZ9");
+    }
+
+    #[test]
+    fn stored_slug_wins_and_did_format() {
+        let u = user(Some("a@b.co"), Some("Alice"), Some("alice-custom"));
+        assert_eq!(u.did_slug(), "alice-custom");
+        assert_eq!(u.did(), "did:web:agentid.rs:usr_abc123XYZ9:alice-custom");
+    }
 }

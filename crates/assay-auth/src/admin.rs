@@ -197,6 +197,7 @@ async fn create_user_handler(
         email_verified: body.email_verified,
         display_name: body.display_name,
         created_at: now_secs(),
+        did_slug: None,
     };
     if let Err(e) = ctx.users.create_user(&user).await {
         return server_error(&format!("create user: {e}"));

@@ -99,6 +99,7 @@ mod tests {
             email_verified: true,
             display_name: Some("Alice".to_string()),
             created_at: 0.0,
+            did_slug: None,
         }
     }
 
