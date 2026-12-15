@@ -241,6 +241,7 @@ where
         .route("/session", delete(logout_delete))
         .route("/whoami", get(whoami_get))
         .route("/profile", put(profile_update))
+        .route("/password", put(password_set))
         .route("/signup/start", post(signup_start))
         .route("/passkey/register/start", post(passkey_register_start))
         .route("/passkey/register/finish", post(passkey_register_finish))
@@ -513,6 +514,59 @@ async fn profile_update(
         return server_error(&format!("update profile: {e}"));
     }
     whoami_response(&ctx, &user).await
+}
+
+#[derive(Deserialize)]
+struct PasswordSetBody {
+    password: String,
+    current_password: Option<String>,
+}
+
+/// Set or change the signed-in user's password. The first password (for
+/// e.g. Google-provisioned accounts) needs no proof beyond the session;
+/// changing an existing password requires the current one.
+async fn password_set(
+    State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordSetBody>,
+) -> Response {
+    #[cfg(not(feature = "auth-password"))]
+    {
+        let _ = (ctx, headers, body);
+        svc_unavailable("auth-password feature not compiled in")
+    }
+    #[cfg(feature = "auth-password")]
+    {
+        let user = match session_user(&ctx, &headers).await {
+            Ok(u) => u,
+            Err(resp) => return resp,
+        };
+        if body.password.len() < 10 {
+            return bad_request("password must be at least 10 characters");
+        }
+        let existing = match ctx.users.get_password_hash(&user.id).await {
+            Ok(hash) => hash,
+            Err(e) => return server_error(&format!("load password hash: {e}")),
+        };
+        if let Some(hash) = existing {
+            let Some(current) = body.current_password.as_deref() else {
+                return bad_request("current_password is required to change your password");
+            };
+            match crate::password::PasswordHasher::default().verify(current, &hash) {
+                Ok(true) => {}
+                Ok(false) => return unauthorized("current password is incorrect"),
+                Err(e) => return server_error(&format!("verify password: {e}")),
+            }
+        }
+        let new_hash = match crate::password::PasswordHasher::default().hash(&body.password) {
+            Ok(hash) => hash,
+            Err(e) => return server_error(&format!("hash password: {e}")),
+        };
+        if let Err(e) = ctx.users.set_password_hash(&user.id, &new_hash).await {
+            return server_error(&format!("store password: {e}"));
+        }
+        whoami_response(&ctx, &user).await
+    }
 }
 
 #[derive(Deserialize)]
@@ -1619,6 +1673,63 @@ mod tests {
             status,
             serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn password_set_first_time_needs_no_current() {
+        let (_, ctx, sid) = registration_fixture().await;
+        let (status, body) = call(
+            ctx.clone(),
+            "PUT",
+            "/password",
+            Some(&sid),
+            Some(json!({"password": "correct horse battery"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["has_password"], json!(true));
+
+        // Second set now requires the current password.
+        let (status, _) = call(
+            ctx.clone(),
+            "PUT",
+            "/password",
+            Some(&sid),
+            Some(json!({"password": "another long password"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, _) = call(
+            ctx.clone(),
+            "PUT",
+            "/password",
+            Some(&sid),
+            Some(json!({"password": "another long password", "current_password": "wrong password here"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = call(
+            ctx.clone(),
+            "PUT",
+            "/password",
+            Some(&sid),
+            Some(json!({"password": "another long password", "current_password": "correct horse battery"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // Short passwords are rejected before any current-password check.
+        let (status, _) = call(
+            ctx,
+            "PUT",
+            "/password",
+            Some(&sid),
+            Some(json!({"password": "short", "current_password": "another long password"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

@@ -2,6 +2,18 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.6.8 — 2026-12-15
+
+### Added
+
+- **Self-service password.** Depends on assay-auth 0.6.12 below; the engine binary release carries `PUT /password` so Google-provisioned accounts can set a password and sign in with email and password from any device.
+
+## assay-auth 0.6.12 — 2026-12-15
+
+### Added
+
+- **`PUT /password`.** The signed-in user sets their first password (no proof beyond the session — for Google-provisioned accounts) or changes an existing one (requires `current_password`). Minimum 10 characters, same rule as sign-up. Returns the `/whoami` shape.
+
 ## assay-engine 0.6.7 — 2026-12-15
 
 ### Added
