@@ -1997,7 +1997,10 @@ mod tests {
         );
         let tenant = tenant_did_document(&user);
         assert_eq!(tenant["id"], json!("did:web:agentid.rs:usr_a"));
-        assert_eq!(tenant["controller"], json!("did:web:agentid.rs:usr_a:alice"));
+        assert_eq!(
+            tenant["controller"],
+            json!("did:web:agentid.rs:usr_a:alice")
+        );
         assert_eq!(
             tenant["service"][0]["agentDidNamespace"],
             json!("did:web:agentid.rs:usr_a:")

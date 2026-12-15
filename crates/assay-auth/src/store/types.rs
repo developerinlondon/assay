@@ -30,7 +30,11 @@ impl User {
     pub fn did_slug(&self) -> String {
         match &self.did_slug {
             Some(slug) if !slug.is_empty() => slug.clone(),
-            _ => derive_did_slug(self.email.as_deref(), self.display_name.as_deref(), &self.id),
+            _ => derive_did_slug(
+                self.email.as_deref(),
+                self.display_name.as_deref(),
+                &self.id,
+            ),
         }
     }
 
@@ -42,7 +46,9 @@ impl User {
 }
 
 pub fn derive_did_slug(email: Option<&str>, display_name: Option<&str>, user_id: &str) -> String {
-    let local = email.map(|e| e.split('@').next().unwrap_or("")).unwrap_or("");
+    let local = email
+        .map(|e| e.split('@').next().unwrap_or(""))
+        .unwrap_or("");
     let slug = sanitize_did_slug(local);
     if !slug.is_empty() {
         return slug;
@@ -224,7 +230,10 @@ mod tests {
             user(Some("Nayeem.Syed+tag@Example.com"), None, None).did_slug(),
             "nayeem-syed-tag"
         );
-        assert_eq!(user(Some("smn7818@gmail.com"), None, None).did_slug(), "smn7818");
+        assert_eq!(
+            user(Some("smn7818@gmail.com"), None, None).did_slug(),
+            "smn7818"
+        );
     }
 
     #[test]

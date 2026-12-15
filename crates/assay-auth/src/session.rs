@@ -1075,7 +1075,10 @@ mod tests {
                 .cloned())
         }
         async fn update_user(&self, user: &User) -> anyhow::Result<()> {
-            self.users.lock().unwrap().insert(user.id.clone(), user.clone());
+            self.users
+                .lock()
+                .unwrap()
+                .insert(user.id.clone(), user.clone());
             Ok(())
         }
         async fn list_users(
@@ -1671,31 +1674,19 @@ mod tests {
     #[tokio::test]
     async fn human_did_resolves_only_for_matching_slug() {
         let (users, _, _) = registration_fixture().await;
-        let doc = crate::agent_identity::resolve_human_did_document(
-            users.as_ref(),
-            "user_a",
-            "a",
-        )
-        .await
-        .expect("human DID resolves");
+        let doc = crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "a")
+            .await
+            .expect("human DID resolves");
         assert_eq!(doc["id"], json!("did:web:agentid.rs:user_a:a"));
         assert!(
-            crate::agent_identity::resolve_human_did_document(
-                users.as_ref(),
-                "user_a",
-                "alice",
-            )
-            .await
-            .is_none()
+            crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "alice",)
+                .await
+                .is_none()
         );
         assert!(
-            crate::agent_identity::resolve_human_did_document(
-                users.as_ref(),
-                "user_missing",
-                "a",
-            )
-            .await
-            .is_none()
+            crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_missing", "a",)
+                .await
+                .is_none()
         );
     }
 
