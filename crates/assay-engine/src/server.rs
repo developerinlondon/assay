@@ -5,6 +5,7 @@
 //! - `/api/v1/engine/core/*`     engine-core admin (admin-bearer-gated)
 //! - `/api/v1/engine/workflow/*` workflow API (admin-bearer-gated)
 //! - `/api/v1/engine/auth/*`     engine-internal auth + admin
+//! - `/api/v1/engine/mail/*`     mail module (principal-authenticated)
 //! - `/api/v1/vault/*`           vault module (admin-bearer-gated)
 //! - `/v1/*`                     Vault/OpenBao KV2 read facade (opt-in)
 //! - `/healthz`                  redirect to `/api/v1/engine/core/health`
@@ -159,6 +160,15 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         if operator_ui_enabled {
             app = app.merge(assay_dashboard::auth_console_router());
         }
+    }
+
+    // Mail module. Authenticates every call as an AgentID principal inside
+    // its own handlers (machine JWT or session), so it is not wrapped in the
+    // admin-bearer gate the other module routers use.
+    #[cfg(feature = "mail")]
+    if state.mail.is_some() && state.auth.is_some() {
+        let mail = assay_mail::api::router::<EngineState<S>>().with_state(state.clone());
+        app = app.nest("/api/v1/engine/mail", mail);
     }
 
     // Vault module — plan 17 / v0.3.0. Mounted under /api/v1/vault when

@@ -1,0 +1,168 @@
+//! The mail module is opt-in: absent unless `auto_enable_modules` (or the
+//! `engine.modules` row) turns it on, and once on it answers only to
+//! principals, never to the admin api-key.
+
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const ADMIN_KEY: &str = "mail-module-test-key";
+
+struct Engine {
+    child: Child,
+    port: u16,
+    _tmp: tempfile::TempDir,
+}
+
+impl Engine {
+    fn spawn(auto_enable: &str) -> Self {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("engine.toml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                r#"
+{auto_enable}
+
+[server]
+bind_addr = "127.0.0.1:{port}"
+
+[backend]
+type = "sqlite"
+path = "{db}"
+
+[auth]
+admin_api_keys = ["{ADMIN_KEY}"]
+
+[vault.sealing]
+allow_plaintext_kek = true
+
+[logging]
+level = "error"
+format = "pretty"
+"#,
+                db = tmp.path().join("engine.db").display()
+            ),
+        )
+        .unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_assay-engine"))
+            .args(["serve", "--config"])
+            .arg(&cfg_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn engine");
+        Self {
+            child,
+            port,
+            _tmp: tmp,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    async fn wait_ready(&self, client: &reqwest::Client) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Ok(r) = client
+                .get(self.url("/api/v1/engine/core/active-modules"))
+                .send()
+                .await
+                && r.status().is_success()
+            {
+                return;
+            }
+            assert!(Instant::now() < deadline, "engine did not become ready");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn active_modules(&self, client: &reqwest::Client) -> Vec<String> {
+        let body: serde_json::Value = client
+            .get(self.url("/api/v1/engine/core/active-modules"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        body["modules"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|m| m.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mail_is_off_by_default() {
+    let engine = Engine::spawn("");
+    let client = reqwest::Client::new();
+    engine.wait_ready(&client).await;
+    assert!(
+        !engine
+            .active_modules(&client)
+            .await
+            .contains(&"mail".to_string())
+    );
+    let r = client
+        .get(engine.url("/api/v1/engine/mail/inbox"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.status(),
+        404,
+        "an engine that did not opt in serves no mail routes"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enabled_mail_authenticates_principals_not_the_admin_key() {
+    let engine = Engine::spawn(r#"auto_enable_modules = ["mail"]"#);
+    let client = reqwest::Client::new();
+    engine.wait_ready(&client).await;
+    assert!(
+        engine
+            .active_modules(&client)
+            .await
+            .contains(&"mail".to_string())
+    );
+
+    let anonymous = client
+        .get(engine.url("/api/v1/engine/mail/inbox"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+
+    let admin = client
+        .get(engine.url("/api/v1/engine/mail/inbox"))
+        .bearer_auth(ADMIN_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        admin.status(),
+        403,
+        "the admin key is not a principal and cannot read anyone's mail"
+    );
+}

@@ -323,12 +323,13 @@ dependencies = [
 
 [[package]]
 name = "assay-engine"
-version = "0.6.9"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "assay-auth",
  "assay-dashboard",
  "assay-domain",
+ "assay-mail",
  "assay-vault",
  "assay-workflow",
  "async-trait",
@@ -407,6 +408,24 @@ dependencies = [
  "zbus",
  "zeroize",
  "zstd",
+]
+
+[[package]]
+name = "assay-mail"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "assay-auth",
+ "assay-domain",
+ "async-trait",
+ "axum",
+ "rand 0.9.2",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

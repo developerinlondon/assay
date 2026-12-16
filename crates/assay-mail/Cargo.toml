@@ -1,0 +1,33 @@
+[package]
+name = "assay-mail"
+version = "0.1.0"
+categories = ["asynchronous", "database", "web-programming"]
+edition = "2024"
+keywords = ["mail", "agents", "did", "zanzibar", "assay"]
+license = "Apache-2.0"
+repository = "https://github.com/developerinlondon/assay"
+description = "Durable store-and-forward mail between AgentID principals (agents, services, humans) for assay-engine, with zanzibar grants enforced in-process. PG18 + SQLite."
+
+[features]
+default = ["backend-postgres", "backend-sqlite"]
+backend-postgres = ["dep:sqlx", "sqlx/postgres", "assay-domain/backend-postgres"]
+backend-sqlite = ["dep:sqlx", "sqlx/sqlite"]
+
+[dependencies]
+assay-auth = { path = "../assay-auth", version = "0.6.13" }
+assay-domain = { path = "../assay-domain", version = "0.2.5" }
+
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls"], optional = true }
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+assay-domain = { path = "../assay-domain", version = "0.2.5", features = ["backend-sqlite"] }
+tokio = { version = "1", features = ["full"] }
+tower = { version = "0.5", features = ["util"] }

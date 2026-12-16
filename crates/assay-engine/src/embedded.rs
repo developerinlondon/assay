@@ -167,6 +167,14 @@ async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<E
             None => auth_ctx,
         };
 
+    #[cfg(feature = "mail")]
+    let mail_ctx = build_mail_ctx(
+        &cfg.mail,
+        &b.modules,
+        std::sync::Arc::new(assay_mail::store::PostgresMailStore::new(b.pool.clone())),
+        &b.bus,
+    );
+
     compose(
         cfg,
         store,
@@ -175,6 +183,8 @@ async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<E
         b.instance_id,
         Some(auth_ctx),
         vault_ctx,
+        #[cfg(feature = "mail")]
+        mail_ctx,
         EmbeddedPool::Postgres(b.pool),
     )
     .await
@@ -206,6 +216,14 @@ async fn build_sqlite(
             None => auth_ctx,
         };
 
+    #[cfg(feature = "mail")]
+    let mail_ctx = build_mail_ctx(
+        &cfg.mail,
+        &b.modules,
+        std::sync::Arc::new(assay_mail::store::SqliteMailStore::new(b.pool.clone())),
+        &b.bus,
+    );
+
     compose(
         cfg,
         store,
@@ -214,9 +232,38 @@ async fn build_sqlite(
         b.instance_id,
         Some(auth_ctx),
         vault_ctx,
+        #[cfg(feature = "mail")]
+        mail_ctx,
         EmbeddedPool::Sqlite(b.pool),
     )
     .await
+}
+
+/// Mail context, present only when the `mail` module row is enabled.
+#[cfg(feature = "mail")]
+fn build_mail_ctx(
+    cfg: &crate::config::MailConfig,
+    modules: &[String],
+    store: std::sync::Arc<dyn assay_mail::store::MailStore>,
+    bus: &Arc<dyn EngineEventBus>,
+) -> Option<assay_mail::MailCtx> {
+    if !modules.iter().any(|m| m == "mail") {
+        return None;
+    }
+    let limits = assay_mail::MailLimits {
+        max_body_bytes: cfg.max_body_bytes,
+        hop_cap: cfg.hop_cap,
+        rate_limit_per_pair: cfg.rate_limit_per_pair,
+        rate_window_secs: cfg.rate_window_secs,
+        default_ttl_secs: cfg.default_ttl_secs,
+        max_page_size: cfg.max_page_size,
+        purge_grace_secs: cfg.purge_grace_secs,
+        audit_retention_secs: cfg.audit_retention_secs,
+        purge_interval_secs: cfg.purge_interval_secs,
+    };
+    let ctx = assay_mail::MailCtx::new(store, Arc::clone(bus), limits);
+    assay_mail::spawn_maintenance(&ctx);
+    Some(ctx)
 }
 
 /// Common composition step shared between PG + SQLite paths.
@@ -242,6 +289,7 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
     auth_ctx: Option<assay_auth::AuthCtx>,
     #[cfg(feature = "vault")] vault_ctx: Option<assay_vault::VaultCtx>,
     #[cfg(not(feature = "vault"))] _vault_ctx: Option<()>,
+    #[cfg(feature = "mail")] mail_ctx: Option<assay_mail::MailCtx>,
     pool: EmbeddedPool,
 ) -> anyhow::Result<EmbeddedEngine> {
     // Precondition: refuse to start when auth is on and no operator
@@ -299,6 +347,8 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
         auth: auth_ctx,
         #[cfg(feature = "vault")]
         vault: vault_ctx,
+        #[cfg(feature = "mail")]
+        mail: mail_ctx,
         admin_api_keys,
         modules: Arc::new(modules.clone()),
         instance_id,

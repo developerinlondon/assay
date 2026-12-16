@@ -28,6 +28,8 @@ pub struct EngineConfig {
     #[serde(default)]
     pub vault: VaultConfig,
     #[serde(default)]
+    pub mail: MailConfig,
+    #[serde(default)]
     pub dashboard: DashboardConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -524,6 +526,45 @@ impl Default for HashicorpCompatConfig {
 
 fn default_vault_compat_mount() -> String {
     "secrets".to_string()
+}
+
+/// `[mail]` limits. The module itself is switched on through
+/// `engine.modules` (`auto_enable_modules = ["mail"]` on first boot).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct MailConfig {
+    /// Largest accepted message body, in bytes.
+    pub max_body_bytes: usize,
+    /// Longest reply chain; a reply that would exceed it is refused.
+    pub hop_cap: i32,
+    /// Messages one sender may create for one recipient per window.
+    pub rate_limit_per_pair: i64,
+    pub rate_window_secs: u64,
+    /// Lifetime of a message, and the ceiling for a sender-chosen `ttl_secs`.
+    pub default_ttl_secs: u64,
+    pub max_page_size: i64,
+    /// Expired messages are deleted this long after they expire.
+    pub purge_grace_secs: u64,
+    /// Audit rows older than this are deleted.
+    pub audit_retention_secs: u64,
+    pub purge_interval_secs: u64,
+}
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            max_body_bytes: 64 * 1024,
+            hop_cap: 8,
+            rate_limit_per_pair: 30,
+            rate_window_secs: 60,
+            default_ttl_secs: 30 * 86_400,
+            max_page_size: 100,
+            purge_grace_secs: 7 * 86_400,
+            audit_retention_secs: 90 * 86_400,
+            purge_interval_secs: 3_600,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

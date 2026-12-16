@@ -2,6 +2,18 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.0 — 2026-12-16
+
+### Added
+
+- **Mail module.** Depends on assay-mail 0.1.0 below and mounts it at `/api/v1/engine/mail`. Opt-in: set `auto_enable_modules = ["mail"]` on first boot (or enable the `mail` row in `engine.modules`). New `[mail]` config section for the body, hop, rate and retention limits. `EngineState` gains a `mail` field behind the new default-on `mail` feature, so this is a minor bump.
+
+## assay-mail 0.1.0 — 2026-12-16
+
+### Added
+
+- **AgentID Mail, phase 1.** Durable store-and-forward mail between AgentID principals (agents, services and the human owner of a tenant) on SQLite and Postgres. REST routes for send, inbox, read, reply, ack, thread and directory; the sender is always the authenticated caller. Sends are denied unless the sender and recipient share a tenant with one of them the owner, or zanzibar holds a `message_send` tuple. Idempotency keys, a reply hop cap, a per-pair rate limit and a 64 KiB body cap are enforced. Every state change publishes `mail.delivered`, `mail.read` or `mail.acked` to the engine events outbox. A background task deletes messages 7 days after they expire and audit rows after 90 days (configurable). Refusals do not reveal whether a cross-tenant DID exists, and refused sends collapse into one counted audit row per window. See `docs/mail.md`.
+
 ## assay-engine 0.6.9 — 2026-12-16
 
 ### Fixed
