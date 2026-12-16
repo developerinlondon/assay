@@ -875,9 +875,9 @@ CREATE TABLE IF NOT EXISTS auth.subscriptions (
     created_at           DOUBLE PRECISION NOT NULL,
     updated_at           DOUBLE PRECISION NOT NULL
 );
-CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_subscriber
+CREATE INDEX IF NOT EXISTS idx_auth_subscriptions_subscriber
     ON auth.subscriptions (subscriber_tenant_id);
-CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_service
+CREATE INDEX IF NOT EXISTS idx_auth_subscriptions_service
     ON auth.subscriptions (service_did);
 "#;
 
@@ -940,6 +940,12 @@ pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
     ),
 ];
 
+#[cfg(any(feature = "backend-postgres", test))]
+pub(crate) const PG_DDL_PACKS: [&str; 15] = [
+    PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
+    PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15,
+];
+
 /// Postgres migration runner.
 ///
 /// Applies every DDL pack V1–V8 in order. Splits each pack into
@@ -959,10 +965,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     assay_domain::engine::acquire_schema_lock(&mut tx)
         .await
         .context("acquire schema migration advisory lock")?;
-    for ddl in [
-        PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-        PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15,
-    ] {
+    for ddl in PG_DDL_PACKS {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
                 .execute(&mut *tx)
@@ -1087,6 +1090,34 @@ mod tests {
         // and as the SQLite ATTACH alias / PG schema name. Renaming it is a
         // breaking storage change; gate it behind a real version bump.
         assert_eq!(MODULE_NAME, "auth");
+    }
+
+    #[test]
+    fn pg_index_names_are_never_schema_qualified() {
+        // Postgres rejects `CREATE INDEX auth.name ...` with a syntax error and
+        // the engine refuses to boot; the index always lands in its table's
+        // schema, so the name must be bare.
+        for (pack, ddl) in PG_DDL_PACKS.iter().enumerate() {
+            for line in ddl.lines() {
+                let upper = line.trim_start().to_ascii_uppercase();
+                let Some(rest) = upper
+                    .strip_prefix("CREATE UNIQUE INDEX ")
+                    .or_else(|| upper.strip_prefix("CREATE INDEX "))
+                else {
+                    continue;
+                };
+                let name = rest
+                    .trim_start_matches("IF NOT EXISTS ")
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("");
+                assert!(
+                    !name.contains('.'),
+                    "PG_DDL_V{} has a schema-qualified index name: {line}",
+                    pack + 1
+                );
+            }
+        }
     }
 
     #[cfg(feature = "backend-postgres")]

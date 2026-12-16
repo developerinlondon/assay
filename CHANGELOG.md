@@ -2,6 +2,24 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.6.9 — 2026-12-16
+
+### Fixed
+
+- **Boots on Postgres again.** Depends on assay-auth 0.6.13 and assay-vault 0.6.3 below. Every Postgres-backed engine built on assay-auth 0.6.8 or later failed its boot migration and exited, so the Fly flagship (`auth.assay.rs`) stopped serving.
+
+## assay-auth 0.6.13 — 2026-12-16
+
+### Fixed
+
+- **Postgres migration V13.** The two `subscriptions` indexes were created with schema-qualified names (`auth.idx_…`), which Postgres rejects as a syntax error, so the migration aborted and the engine refused to boot. The names are bare now (Postgres places an index in its table's schema). A test fails if any Postgres DDL pack names an index with a schema prefix.
+
+## assay-vault 0.6.3 — 2026-12-16
+
+### Fixed
+
+- **Builds against assay-auth 0.6.11+.** The Bitwarden-compat account path already sets `did_slug` on `User`, but the crate was never republished, so the published 0.6.2 failed to compile against the newer assay-auth and blocked every engine release since 2026-12-15.
+
 ## assay-engine 0.6.8 — 2026-12-15
 
 ### Added
