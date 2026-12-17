@@ -1,0 +1,28 @@
+name: Tag API probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Create and delete a throwaway tag through the Git Data API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="probe-tag-api-${GITHUB_RUN_ID}"
+          sha=$(git rev-parse HEAD)
+          git log --oneline -3 -- .github/workflows
+          object=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags" -f tag="$tag" -f message="probe" -f object="$sha" -f type=commit --jq .sha)
+          gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${tag}" -f sha="$object" >/dev/null
+          echo "created ${tag} at ${sha}"
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${tag}"
+          echo "deleted ${tag}"
