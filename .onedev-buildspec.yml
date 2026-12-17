@@ -8,6 +8,18 @@ jobs:
         withLfs: false
         withSubmodules: false
         condition: SUCCESSFUL
+      - !GenerateChecksumStep
+        name: cargo lock checksum
+        files: Cargo.lock rust-toolchain.toml
+        targetFile: cargo-lock-checksum
+        condition: SUCCESSFUL
+      - !SetupCacheStep
+        name: cargo target cache
+        key: cargo-target-ci-@file:cargo-lock-checksum@
+        paths:
+          - target
+        uploadStrategy: UPLOAD_IF_NOT_HIT
+        condition: SUCCESSFUL
       - !CommandStep
         name: commit credits
         runInContainer: true
@@ -40,6 +52,7 @@ jobs:
         image: rust:1.97.1
         interpreter: !DefaultInterpreter
           commands: |
+            export CARGO_INCREMENTAL=0
             cargo build --tests --locked
             cargo test --locked -- --skip _pg
         useTTY: false
@@ -62,6 +75,7 @@ jobs:
             su postgres -c "$bin/initdb -D /tmp/pg/data --auth=trust" >/dev/null
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
+            export CARGO_INCREMENTAL=0
             cargo test --locked -p assay-mail --test store_pg --test files_pg
         useTTY: false
         condition: SUCCESSFUL
@@ -72,9 +86,24 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             rustup component add clippy
+            export CARGO_INCREMENTAL=0
             cargo clippy --workspace --all-targets --locked -- -D warnings
         useTTY: false
         condition: ALWAYS
+      - !CommandStep
+        name: keep only dependencies in the cache
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            du -sh target
+            for p in $(cargo metadata --no-deps --format-version 1 | grep -o '"name":"[^"]*","version"' | cut -d'"' -f4); do
+              cargo clean --quiet -p "$p"
+            done
+            du -sh target
+        useTTY: false
+        condition: SUCCESSFUL
     triggers:
       - !PullRequestUpdateTrigger {}
       - !BranchUpdateTrigger
