@@ -733,14 +733,17 @@ async fn migrate_human_subjects(_: &assay_auth::AuthCtx) -> anyhow::Result<()> {
 /// Tenants past their deletion grace period are purged on a timer.
 #[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
 fn spawn_tenant_purge(ctx: assay_auth::AuthCtx) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-        loop {
-            tick.tick().await;
-            match assay_auth::console::routes::tenant::danger::purge_due(&ctx).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(purged = n, "purged deleted tenants"),
-                Err(e) => tracing::warn!(error = %e, "tenant purge"),
+    assay_domain::supervise::spawn_supervised("tenant-purge", move || {
+        let ctx = ctx.clone();
+        async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+            loop {
+                tick.tick().await;
+                match assay_auth::console::routes::tenant::danger::purge_due(&ctx).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(purged = n, "purged deleted tenants"),
+                    Err(e) => tracing::warn!(error = %e, "tenant purge"),
+                }
             }
         }
     });
@@ -753,17 +756,20 @@ fn spawn_tenant_purge(_: assay_auth::AuthCtx) {}
 /// on `/register`, so they cannot pile up when registration is off.
 #[cfg(feature = "auth-oidc-provider")]
 fn spawn_mcp_sweep(provider: assay_auth::oidc_provider::OidcProviderConfig) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
-        loop {
-            tick.tick().await;
-            if let Err(e) = assay_auth::oidc_provider::mcp::sweep_expired(
-                &provider,
-                assay_auth::oidc_provider::mcp::registration::SWEEP_BATCH,
-            )
-            .await
-            {
-                tracing::warn!(error = %e, "mcp registration sweep");
+    assay_domain::supervise::spawn_supervised("mcp-registration-sweep", move || {
+        let provider = provider.clone();
+        async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+            loop {
+                tick.tick().await;
+                if let Err(e) = assay_auth::oidc_provider::mcp::sweep_expired(
+                    &provider,
+                    assay_auth::oidc_provider::mcp::registration::SWEEP_BATCH,
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "mcp registration sweep");
+                }
             }
         }
     });

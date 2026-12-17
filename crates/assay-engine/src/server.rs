@@ -279,20 +279,16 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
 
 fn with_panic_guard(app: Router) -> Router {
     app.layer(tower_http::catch_panic::CatchPanicLayer::custom(
-        handler_panicked,
+        |_: Box<dyn std::any::Any + Send>| handler_panicked(),
     ))
 }
 
-/// A panicking handler answers 500 and is logged; the server keeps
-/// serving every other request. Only effective when the binary is built
-/// with `panic = "unwind"` (the `server` profile).
-fn handler_panicked(err: Box<dyn std::any::Any + Send + 'static>) -> Response {
-    let detail = err
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| err.downcast_ref::<&str>().copied())
-        .unwrap_or("non-string panic payload");
-    tracing::error!(panic = detail, "request handler panicked");
+/// A panicking handler answers 500 and the server keeps serving every other
+/// request. The panic hook logs where it happened; the payload is not logged
+/// here because it can carry request data. Only effective when the binary is
+/// built with `panic = "unwind"` (the `server` profile).
+fn handler_panicked() -> Response {
+    tracing::error!("request handler panicked; answered 500");
     (StatusCode::INTERNAL_SERVER_ERROR, "internal server error").into_response()
 }
 
@@ -426,6 +422,10 @@ pub async fn serve<S: WorkflowStore + Clone + 'static>(
 /// composed router) and by downstream embedders who want to add
 /// their own middleware / merge with their own router before
 /// serving.
+///
+/// Routes an embedder merges or nests after [`build_app`] sit outside
+/// its panic guard: wrap them in `tower_http::catch_panic` too, or one
+/// panicking handler still drops its connection without a response.
 pub async fn bind_and_serve(bind_addr: &str, app: axum::Router) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await

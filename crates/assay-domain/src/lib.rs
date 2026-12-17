@@ -6,6 +6,7 @@
 pub mod engine;
 pub mod events;
 pub mod store;
+pub mod supervise;
 pub mod types;
 
 pub use store::WorkflowStore;

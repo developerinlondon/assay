@@ -134,7 +134,19 @@ async fn evaluate_namespace_schedules<S: WorkflowStore>(
             continue;
         }
 
-        let workflow_id = start_scheduled_run(store, namespace, &sched, now).await?;
+        let Some(workflow_id) = start_scheduled_run(store, namespace, &sched, now).await? else {
+            // Skip the slot so the collision is reported once, not every tick.
+            store
+                .update_schedule_last_run(
+                    namespace,
+                    &sched.name,
+                    sched.last_run_at.unwrap_or(now),
+                    next_run,
+                    sched.last_workflow_id.as_deref().unwrap_or(""),
+                )
+                .await?;
+            continue;
+        };
 
         store
             .update_schedule_last_run(namespace, &sched.name, now, next_run, &workflow_id)
@@ -154,8 +166,19 @@ async fn start_scheduled_run<S: WorkflowStore>(
     namespace: &str,
     sched: &WorkflowSchedule,
     now: f64,
-) -> Result<String> {
-    let workflow_id = format!("{}-{}", sched.name, now as u64);
+) -> Result<Option<String>> {
+    let workflow_id = scheduled_workflow_id(namespace, sched, now);
+    if let Some(existing) = store.get_workflow(&workflow_id).await? {
+        if existing.namespace == namespace {
+            return Ok(Some(workflow_id));
+        }
+        error!(
+            "Schedule '{}' in namespace '{namespace}': workflow id {workflow_id} already \
+             belongs to namespace '{}'; skipping this slot",
+            sched.name, existing.namespace
+        );
+        return Ok(None);
+    }
     let run_id = format!("run-{workflow_id}");
 
     let wf = WorkflowRecord {
@@ -193,7 +216,18 @@ async fn start_scheduled_run<S: WorkflowStore>(
     // worker can pick them up. Without this they'd sit PENDING forever.
     store.mark_workflow_dispatchable(&workflow_id).await?;
 
-    Ok(workflow_id)
+    Ok(Some(workflow_id))
+}
+
+/// Named after the due slot, not the clock, so a pass that dies between
+/// starting the run and advancing `next_run_at` finds this run on the next
+/// pass instead of starting another one. Workflow ids are global while
+/// schedule names are per namespace, so the namespace is in the id too, with
+/// its length after it: read from the right, slot, length and namespace come
+/// off unambiguously, so `a-b`/`c` and `a`/`b-c` cannot share an id.
+fn scheduled_workflow_id(namespace: &str, sched: &WorkflowSchedule, now: f64) -> String {
+    let slot = sched.next_run_at.unwrap_or(now) as u64;
+    format!("{}-{namespace}-{}-{slot}", sched.name, namespace.len())
 }
 
 /// `next_run_at` to persist for a schedule being created. The scheduler reads

@@ -161,7 +161,7 @@ That still works — it builds every crate in the workspace. To get just one bin
 
 ```bash
 cargo build --release -p assay-lua --bin assay           # runtime
-cargo build --release -p assay-engine --bin assay-engine # engine
+cargo build --profile server -p assay-engine --bin assay-engine # engine (panic = "unwind")
 ```
 
 The `assay` binary (`assay-lua` crate) is smaller in 0.13.0 (~11 MB stripped vs ~14 MB in 0.12)

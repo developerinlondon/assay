@@ -20,7 +20,7 @@ local ROOT = env.get("ASSAY_REPO_ROOT") or "."
 -- v0.13.0: runtime + engine are two binaries. Engine runs the HTTP API;
 -- `assay` runs the worker Lua script.
 local ASSAY_BIN = ROOT .. "/target/release/assay"
-local ENGINE_BIN = ROOT .. "/target/release/assay-engine"
+local ENGINE_BIN = ROOT .. "/target/server/assay-engine"
 local HERE = ROOT .. "/crates/assay-workflow/tests-e2e"
 local WORKER = HERE .. "/fixtures/demo-worker.lua"
 

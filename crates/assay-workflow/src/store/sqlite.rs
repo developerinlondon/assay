@@ -409,13 +409,16 @@ impl SqliteStore {
     /// Start background task to keep the lock alive.
     pub fn spawn_lock_heartbeat(self: &std::sync::Arc<Self>) {
         let store = std::sync::Arc::clone(self);
-        tokio::spawn(async move {
-            let mut tick =
-                tokio::time::interval(std::time::Duration::from_secs(LOCK_HEARTBEAT_SECS));
-            loop {
-                tick.tick().await;
-                if let Err(e) = store.refresh_engine_lock().await {
-                    tracing::error!("Engine lock heartbeat failed: {e}");
+        assay_domain::supervise::spawn_supervised("workflow-lock-heartbeat", move || {
+            let store = std::sync::Arc::clone(&store);
+            async move {
+                let mut tick =
+                    tokio::time::interval(std::time::Duration::from_secs(LOCK_HEARTBEAT_SECS));
+                loop {
+                    tick.tick().await;
+                    if let Err(e) = store.refresh_engine_lock().await {
+                        tracing::error!("Engine lock heartbeat failed: {e}");
+                    }
                 }
             }
         });

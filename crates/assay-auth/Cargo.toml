@@ -1,6 +1,6 @@
 [package]
 name = "assay-auth"
-version = "0.7.7"
+version = "0.7.8"
 categories = ["authentication", "cryptography", "asynchronous"]
 edition = "2024"
 keywords = ["oidc", "zanzibar", "passkey", "biscuit", "auth"]
@@ -54,7 +54,7 @@ backend-postgres = ["dep:sqlx", "sqlx/postgres", "assay-domain/backend-postgres"
 backend-sqlite = ["dep:sqlx", "sqlx/sqlite"]
 
 [dependencies]
-assay-domain = { path = "../assay-domain", version = "0.2.5" }
+assay-domain = { path = "../assay-domain", version = "0.2.6" }
 
 # Shared primitives — small, used unconditionally
 anyhow = "1"

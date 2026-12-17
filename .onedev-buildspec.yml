@@ -45,6 +45,19 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
+        name: engine server profile build
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            # Released engines are built with the unwinding `server` profile;
+            # tests always unwind, so only a real build proves the wiring.
+            cargo build --locked --profile server -p assay-engine --bin assay-engine
+            test -x target/server/assay-engine
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
         name: messages postgres tests
         runInContainer: true
         image: rust:1.97.1
@@ -63,6 +76,18 @@ jobs:
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
             cargo test --locked -p assay-mail --test store_pg --test files_pg
+            # assay-auth's Postgres tests reset the shared auth schema, so they
+            # run one at a time, and a test that skipped instead of reaching
+            # Postgres fails the job.
+            export ASSAY_TEST_DATABASE_URL="$TEST_DATABASE_URL"
+            rc=0
+            cargo test --locked -p assay-auth --test oidc_provider --test password_recovery --test zanzibar -- --test-threads=1 --nocapture >/tmp/auth-pg.log 2>&1 || rc=$?
+            cat /tmp/auth-pg.log
+            test "$rc" -eq 0
+            if grep -E "ASSAY_TEST_DATABASE_URL (not set|unset)" /tmp/auth-pg.log; then echo "assay-auth Postgres tests skipped" >&2; exit 1; fi
+            n=$(grep -cE "^test (pg_tests|postgres_tests|postgres_store)::.* ok$" /tmp/auth-pg.log || true)
+            echo "assay-auth Postgres tests passed: $n"
+            test "$n" -ge 7
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep

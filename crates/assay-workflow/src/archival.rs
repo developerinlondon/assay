@@ -26,6 +26,7 @@ use tracing::{debug, error, info, warn};
 use crate::store::WorkflowStore;
 
 #[cfg(feature = "s3-archival")]
+#[derive(Clone)]
 pub struct ArchivalConfig {
     pub bucket: String,
     pub prefix: String,

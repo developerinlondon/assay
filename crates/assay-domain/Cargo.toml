@@ -5,7 +5,7 @@
 # the workflow-engine domain model (types + the WorkflowStore trait)
 # shared across assay-workflow, assay-auth, assay-engine, assay-dashboard.
 name = "assay-domain"
-version = "0.2.5"
+version = "0.2.6"
 categories = ["asynchronous", "database"]
 edition = "2024"
 keywords = ["workflow", "assay", "domain"]
@@ -24,7 +24,7 @@ async-trait = "0.1"
 futures-core = "0.3"
 futures-util = "0.3"
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 tracing = "0.1"
 
 # Backend implementations of EngineEventBus are feature-gated. Upstream
@@ -44,4 +44,4 @@ backend-sqlite = ["dep:sqlx", "sqlx/sqlite", "dep:uuid"]
 
 [dev-dependencies]
 serial_test = "3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "test-util"] }

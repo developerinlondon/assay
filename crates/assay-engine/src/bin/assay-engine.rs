@@ -69,6 +69,7 @@ enum FilesAction {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    assay_domain::supervise::install_panic_hook();
     let cli = Cli::parse();
 
     match cli.command {

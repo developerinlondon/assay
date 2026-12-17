@@ -177,14 +177,17 @@ pub fn spawn_verify(ctx: &MailCtx) -> Vec<tokio::task::JoinHandle<()>> {
     (0..ctx.files.cfg.verify_concurrency.max(1))
         .map(|_| {
             let ctx = ctx.clone();
-            tokio::spawn(async move {
-                loop {
-                    match run_once(&ctx).await {
-                        Ok(true) => {}
-                        Ok(false) => tokio::time::sleep(Duration::from_secs(2)).await,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "files verify: worker error");
-                            tokio::time::sleep(Duration::from_secs(5)).await;
+            assay_domain::supervise::spawn_supervised("files-verify", move || {
+                let ctx = ctx.clone();
+                async move {
+                    loop {
+                        match run_once(&ctx).await {
+                            Ok(true) => {}
+                            Ok(false) => tokio::time::sleep(Duration::from_secs(2)).await,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "files verify: worker error");
+                                tokio::time::sleep(Duration::from_secs(5)).await;
+                            }
                         }
                     }
                 }

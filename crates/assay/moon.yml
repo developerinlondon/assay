@@ -60,7 +60,7 @@ tasks:
     # downstream dashboard-e2e then failed with "target/release/
     # assay-engine: No such file or directory". This task composes the
     # CLI build with the engine binary build for full-stack e2e jobs.
-    command: "cargo build --release -p assay-engine --bin assay-engine"
+    command: "cargo build --profile server -p assay-engine --bin assay-engine"
     inputs:
       - "@group(rust-sources)"
     options:

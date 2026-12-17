@@ -2,6 +2,41 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.10, assay-auth 0.7.8, assay-mail 0.2.5, assay-domain 0.2.6, assay-workflow 0.4.10 and assay-vault 0.6.7 — unreleased
+
+### Fixed
+
+- **Background loops restart after a panic.** With `panic = "unwind"` a panic in a detached task ends
+  only that task, so a scheduler or heartbeat could stop while the engine still looked healthy.
+  The workflow scheduler, timer poller, health monitor, dispatch recovery, archival, SQLite engine
+  lock heartbeat, engine instance heartbeat, engine events cleanup, tenant purge, dynamic
+  registration sweep, messages maintenance and delivery, the message-file drift job, probe, reaper and sweeps and verify workers, and external JWKS refresh now run under
+  `assay_domain::supervise::spawn_supervised`. A panic is logged at `ERROR` with the task name and
+  the loop restarts after 1 s, doubling to 60 s while it keeps failing.
+- Engine builds in `moon`, the e2e runners and the migration guide use the `server` profile
+  (`target/server/assay-engine`), so local and CI engines match the released binary.
+- `bind_and_serve` documents that routes added after `build_app` sit outside its panic guard.
+- **Panic messages are truncated to 80 characters.** `assay-engine` installs
+  `assay_domain::supervise::install_panic_hook`, which replaces the default hook (it printed the
+  whole message to stderr) with one `ERROR` event carrying `file:line` and the first 80 characters
+  of the message. Before tracing is initialised the same line goes to stderr, with a backtrace when
+  `RUST_BACKTRACE` asks for one. The request guard and the task supervisor add no copy of their
+  own, so a message built from request data reaches the log only up to that limit.
+- **Scheduled runs are named per namespace.** A due slot starts workflow
+  `{schedule}-{namespace}-{namespace length}-{slot}`, so the same schedule name in two namespaces,
+  or names and namespaces that only differ in where a hyphen falls, no longer share an id. If an id
+  is already held by another namespace's run, the scheduler logs one `ERROR` and moves the schedule
+  to its next fire instead of retrying every tick.
+- The message-file sweeps keep their minute count across a supervised restart, so a loop that
+  panics more than once every 12 hours still runs the orphan-object and probe-leftover sweeps, and
+  a restart no longer reruns the hourly orphan-upload scan straight away.
+- **Aborting the mail maintenance handle stops the message-file workers too.** `spawn_maintenance`
+  used to discard the handles of the drift job, probe, reaper, sweeps and verify workers; its handle
+  now owns them (`assay_domain::supervise::with_children`).
+- **Locks a panic could poison no longer fail later requests.** The vault's BYOK session map uses
+  `parking_lot::Mutex` instead of a `std` mutex that answered every later unlock with a panic once
+  poisoned, and the Postgres event-bus listener registry recovers a poisoned lock.
+
 ## assay-engine 0.7.9, assay-mail 0.2.4 and assay-auth 0.7.7 — 2026-12-17
 
 ### Added

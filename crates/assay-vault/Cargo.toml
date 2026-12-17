@@ -1,6 +1,6 @@
 [package]
 name = "assay-vault"
-version = "0.6.6"
+version = "0.6.7"
 categories = ["cryptography", "asynchronous", "database"]
 edition = "2024"
 keywords = ["vault", "secrets", "kv", "transit", "biscuit"]

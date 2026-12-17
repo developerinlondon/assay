@@ -5,10 +5,11 @@
 //! server-derived realm key.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
 use crate::crypto::aead::{KEY_LEN, NONCE_LEN, decrypt, encrypt, random_nonce};
@@ -70,14 +71,11 @@ impl ByokSessions {
             kek: Zeroizing::new(kek),
             expires: Instant::now() + Duration::from_secs(UNLOCK_TTL_SECS),
         };
-        self.inner
-            .lock()
-            .expect("byok sessions mutex poisoned")
-            .insert(realm.to_string(), entry);
+        self.inner.lock().insert(realm.to_string(), entry);
     }
 
     pub fn get(&self, realm: &str) -> Option<[u8; KEY_LEN]> {
-        let mut map = self.inner.lock().expect("byok sessions mutex poisoned");
+        let mut map = self.inner.lock();
         let entry = map.get(realm)?;
         if entry.expires <= Instant::now() {
             map.remove(realm);
@@ -87,10 +85,7 @@ impl ByokSessions {
     }
 
     pub fn lock(&self, realm: &str) {
-        self.inner
-            .lock()
-            .expect("byok sessions mutex poisoned")
-            .remove(realm);
+        self.inner.lock().remove(realm);
     }
 
     pub fn is_unlocked(&self, realm: &str) -> bool {

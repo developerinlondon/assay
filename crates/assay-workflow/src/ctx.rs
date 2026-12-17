@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use assay_domain::supervise::spawn_supervised;
 use tokio::task::JoinHandle;
 use tracing::info;
 
@@ -45,15 +46,30 @@ pub struct WorkflowCtx<S: WorkflowStore> {
 impl<S: WorkflowStore> WorkflowCtx<S> {
     /// Start the context with all background tasks.
     pub fn start(store: Arc<S>) -> Self {
-        let _scheduler = tokio::spawn(scheduler::run_scheduler(Arc::clone(&store)));
-        let _timer_poller = tokio::spawn(timers::run_timer_poller(Arc::clone(&store)));
-        let _health_monitor = tokio::spawn(health::run_health_monitor(Arc::clone(&store)));
-        let _dispatch_recovery =
-            tokio::spawn(dispatch_recovery::run_dispatch_recovery(Arc::clone(&store)));
+        let s = Arc::clone(&store);
+        let _scheduler = spawn_supervised("workflow-scheduler", move || {
+            scheduler::run_scheduler(Arc::clone(&s))
+        });
+        let s = Arc::clone(&store);
+        let _timer_poller = spawn_supervised("workflow-timer-poller", move || {
+            timers::run_timer_poller(Arc::clone(&s))
+        });
+        let s = Arc::clone(&store);
+        let _health_monitor = spawn_supervised("workflow-health-monitor", move || {
+            health::run_health_monitor(Arc::clone(&s))
+        });
+        let s = Arc::clone(&store);
+        let _dispatch_recovery = spawn_supervised("workflow-dispatch-recovery", move || {
+            dispatch_recovery::run_dispatch_recovery(Arc::clone(&s))
+        });
 
         #[cfg(feature = "s3-archival")]
-        let _archival = crate::archival::ArchivalConfig::from_env()
-            .map(|cfg| tokio::spawn(crate::archival::run_archival(Arc::clone(&store), cfg)));
+        let _archival = crate::archival::ArchivalConfig::from_env().map(|cfg| {
+            let s = Arc::clone(&store);
+            spawn_supervised("workflow-archival", move || {
+                crate::archival::run_archival(Arc::clone(&s), cfg.clone())
+            })
+        });
 
         info!("Workflow engine started");
 

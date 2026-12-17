@@ -10,7 +10,7 @@ local TESTS_DIR = ROOT .. "/crates/assay-engine/tests-lua"
 local INIT_LUA = ROOT .. "/crates/assay-engine/examples/init/init.lua"
 
 local ASSAY_BIN = env.get("ASSAY_BIN") or ROOT .. "/target/release/assay"
-local ENGINE_BIN = env.get("ASSAY_ENGINE_BIN") or ROOT .. "/target/release/assay-engine"
+local ENGINE_BIN = env.get("ASSAY_ENGINE_BIN") or ROOT .. "/target/server/assay-engine"
 
 local PORT = tonumber(env.get("ASSAY_ENGINE_LUA_PORT") or env.get("ASSAY_E2E_PORT") or "18420")
 local BASE = "http://127.0.0.1:" .. tostring(PORT)

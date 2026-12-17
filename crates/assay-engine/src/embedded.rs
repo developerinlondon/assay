@@ -353,11 +353,15 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
     // Hourly sweep of the engine_events outbox. Detached — the handle
     // lives for the process lifetime; nothing to await for clean
     // shutdown (prune is idempotent, missed tick is fine).
-    tokio::spawn(assay_workflow::events_cleanup::run_events_cleanup(
-        Arc::clone(&bus),
-        std::time::Duration::from_secs(3600),
-        cfg.engine_events_ttl_secs,
-    ));
+    let cleanup_bus = Arc::clone(&bus);
+    let events_ttl_secs = cfg.engine_events_ttl_secs;
+    assay_domain::supervise::spawn_supervised("engine-events-cleanup", move || {
+        assay_workflow::events_cleanup::run_events_cleanup(
+            Arc::clone(&cleanup_bus),
+            std::time::Duration::from_secs(3600),
+            events_ttl_secs,
+        )
+    });
 
     let whitelabel = Arc::new(WhitelabelConfig::from_env());
     let asset_version = env!("CARGO_PKG_VERSION").to_string();

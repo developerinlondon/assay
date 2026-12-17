@@ -66,7 +66,7 @@ impl PgEngineEventBus {
         let reg = REGISTRY.get_or_init(|| Mutex::new(HashSet::new()));
         let ch = channel_name(namespace);
         {
-            let mut g = reg.lock().unwrap();
+            let mut g = reg.lock().unwrap_or_else(|e| e.into_inner());
             if !g.insert(ch.clone()) {
                 return;
             }

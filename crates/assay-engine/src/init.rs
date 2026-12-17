@@ -347,22 +347,25 @@ async fn record_engine_migration_pg(
 #[cfg(feature = "backend-postgres")]
 fn spawn_pg_instance_lifecycle(pool: sqlx::PgPool, id: uuid::Uuid) {
     use assay_domain::engine::PgEngineSchema;
-    let schema = PgEngineSchema::new(pool.clone());
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(INSTANCE_HEARTBEAT_SECS));
-        loop {
-            tick.tick().await;
-            if let Err(e) = schema.heartbeat_instance(id).await {
-                tracing::warn!(?e, %id, "engine.instances heartbeat failed");
-            }
-            // Best-effort stale cleanup. Idempotent — multiple instances
-            // racing the same DELETE is fine.
-            let cutoff_sql = format!(
-                "DELETE FROM engine.instances
+    assay_domain::supervise::spawn_supervised("engine-instance-heartbeat", move || {
+        let pool = pool.clone();
+        let schema = PgEngineSchema::new(pool.clone());
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(INSTANCE_HEARTBEAT_SECS));
+            loop {
+                tick.tick().await;
+                if let Err(e) = schema.heartbeat_instance(id).await {
+                    tracing::warn!(?e, %id, "engine.instances heartbeat failed");
+                }
+                // Best-effort stale cleanup. Idempotent — multiple instances
+                // racing the same DELETE is fine.
+                let cutoff_sql = format!(
+                    "DELETE FROM engine.instances
                  WHERE last_heartbeat < EXTRACT(EPOCH FROM NOW()) - {INSTANCE_STALE_SECS}"
-            );
-            if let Err(e) = sqlx::query(&cutoff_sql).execute(&pool).await {
-                tracing::debug!(?e, "engine.instances stale cleanup failed");
+                );
+                if let Err(e) = sqlx::query(&cutoff_sql).execute(&pool).await {
+                    tracing::debug!(?e, "engine.instances stale cleanup failed");
+                }
             }
         }
     });
@@ -576,13 +579,15 @@ async fn record_engine_migration_sqlite(
 #[cfg(feature = "backend-sqlite")]
 fn spawn_sqlite_instance_lifecycle(pool: sqlx::SqlitePool, id: uuid::Uuid) {
     use assay_domain::engine::SqliteEngineSchema;
-    let schema = SqliteEngineSchema::new(pool);
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(INSTANCE_HEARTBEAT_SECS));
-        loop {
-            tick.tick().await;
-            if let Err(e) = schema.heartbeat_instance(id).await {
-                tracing::warn!(?e, %id, "engine.instances heartbeat failed");
+    assay_domain::supervise::spawn_supervised("engine-instance-heartbeat", move || {
+        let schema = SqliteEngineSchema::new(pool.clone());
+        async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(INSTANCE_HEARTBEAT_SECS));
+            loop {
+                tick.tick().await;
+                if let Err(e) = schema.heartbeat_instance(id).await {
+                    tracing::warn!(?e, %id, "engine.instances heartbeat failed");
+                }
             }
         }
     });

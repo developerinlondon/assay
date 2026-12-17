@@ -179,25 +179,31 @@ impl ExternalJwtIssuer {
         let interval = self.refresh_interval;
         let issuer_url = self.issuer_url.clone();
 
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(interval).await;
-                match fetch_jwks(&client, &jwks_uri).await {
-                    Ok(fresh) => {
-                        *jwks.write() = fresh;
-                        tracing::debug!(
-                            target: "assay-auth::external_jwt",
-                            issuer = %issuer_url,
-                            "refreshed jwks"
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            target: "assay-auth::external_jwt",
-                            issuer = %issuer_url,
-                            error = %e,
-                            "failed to refresh jwks; keeping previous keys"
-                        );
+        assay_domain::supervise::spawn_supervised("external-jwks-refresh", move || {
+            let client = client.clone();
+            let jwks = Arc::clone(&jwks);
+            let jwks_uri = jwks_uri.clone();
+            let issuer_url = issuer_url.clone();
+            async move {
+                loop {
+                    tokio::time::sleep(interval).await;
+                    match fetch_jwks(&client, &jwks_uri).await {
+                        Ok(fresh) => {
+                            *jwks.write() = fresh;
+                            tracing::debug!(
+                                target: "assay-auth::external_jwt",
+                                issuer = %issuer_url,
+                                "refreshed jwks"
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                target: "assay-auth::external_jwt",
+                                issuer = %issuer_url,
+                                error = %e,
+                                "failed to refresh jwks; keeping previous keys"
+                            );
+                        }
                     }
                 }
             }

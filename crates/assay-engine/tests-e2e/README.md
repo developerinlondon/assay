@@ -13,13 +13,13 @@ npm install                                  # one-time
 npx playwright install --with-deps chromium  # one-time
 
 # Build the engine binary first (the seed-sample subcommand needs it):
-cargo build --release -p assay-engine --features backend-sqlite,auth,server
+cargo build --profile server -p assay-engine --features backend-sqlite,auth,server
 
 # Run everything (boots engine + seeds + tests + tears down):
 bash run.sh
 
 # Or run pieces separately if you want a long-running engine:
-ASSAY_ENGINE_BIN=../../../target/release/assay-engine bash fixtures/seed.sh
+ASSAY_ENGINE_BIN=../../../target/server/assay-engine bash fixtures/seed.sh
 npx playwright test
 npx playwright test --headed
 npx playwright show-report

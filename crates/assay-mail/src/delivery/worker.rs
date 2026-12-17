@@ -22,16 +22,27 @@ const PARALLEL: usize = 8;
 pub fn spawn_delivery(ctx: &MailCtx) -> Option<tokio::task::JoinHandle<()>> {
     let delivery = ctx.delivery.clone()?;
     let ctx = ctx.clone();
-    Some(tokio::spawn(async move {
-        let gate = Arc::new(Semaphore::new(PARALLEL));
-        loop {
-            run_once(&ctx, &delivery, &gate).await;
-            tokio::select! {
-                _ = ctx.wake.notified() => {}
-                _ = tokio::time::sleep(delivery.poll_interval) => {}
+    // One gate for the life of the process: sends still running from a loop
+    // that panicked keep their permits, so a restarted loop cannot exceed
+    // PARALLEL.
+    let gate = Arc::new(Semaphore::new(PARALLEL));
+    Some(assay_domain::supervise::spawn_supervised(
+        "mail-delivery",
+        move || {
+            let ctx = ctx.clone();
+            let delivery = delivery.clone();
+            let gate = Arc::clone(&gate);
+            async move {
+                loop {
+                    run_once(&ctx, &delivery, &gate).await;
+                    tokio::select! {
+                        _ = ctx.wake.notified() => {}
+                        _ = tokio::time::sleep(delivery.poll_interval) => {}
+                    }
+                }
             }
-        }
-    }))
+        },
+    ))
 }
 
 /// Claim and send every due job once. Returns how many were attempted.
@@ -63,7 +74,13 @@ pub async fn run_once(ctx: &MailCtx, delivery: &DeliveryCtx, gate: &Arc<Semaphor
         }));
     }
     for handle in running {
-        let _ = handle.await;
+        if let Err(e) = handle.await
+            && e.is_panic()
+        {
+            tracing::error!(
+                "mail delivery: a send panicked; its job is retried when its lease lapses"
+            );
+        }
     }
     count
 }

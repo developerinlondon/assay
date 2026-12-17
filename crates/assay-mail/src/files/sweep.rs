@@ -3,6 +3,8 @@
 //! and per-pass delete caps, probe leftovers, drift correction, and the
 //! loops that run them all.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::json;
@@ -340,6 +342,29 @@ fn every(secs: u64) -> tokio::time::Interval {
     i
 }
 
+/// Run `body(tick)` once a minute under supervision. The count outlives a
+/// restart, so a loop that panics often still reaches its rarer jobs instead
+/// of starting the count over each time.
+fn spawn_minutely<F, Fut>(name: &'static str, body: F) -> tokio::task::JoinHandle<()>
+where
+    F: Fn(u64) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let ticks = Arc::new(AtomicU64::new(0));
+    let body = Arc::new(body);
+    assay_domain::supervise::spawn_supervised(name, move || {
+        let ticks = Arc::clone(&ticks);
+        let body = Arc::clone(&body);
+        async move {
+            let mut minute = every(60);
+            loop {
+                minute.tick().await;
+                body(ticks.fetch_add(1, Ordering::Relaxed)).await;
+            }
+        }
+    })
+}
+
 fn log(what: &str, r: anyhow::Result<impl std::fmt::Debug>) {
     if let Err(e) = r {
         tracing::warn!(error = %e, "files: {what} failed");
@@ -351,47 +376,57 @@ fn log(what: &str, r: anyhow::Result<impl std::fmt::Debug>) {
 pub fn spawn(ctx: &MailCtx) -> Vec<tokio::task::JoinHandle<()>> {
     let mut handles = Vec::new();
     let c = ctx.clone();
-    handles.push(tokio::spawn(async move {
-        let mut daily = every(86_400);
-        loop {
-            daily.tick().await;
-            log("drift correction", correct_drift(&c).await);
-            log(
-                "rate prune",
-                c.store.prune_rates(now_secs() - 2.0 * 86_400.0).await,
-            );
-            log(
-                "session prune",
-                c.store
-                    .prune_uploads(now_secs() - SESSION_RETENTION_SECS)
-                    .await,
-            );
-        }
-    }));
+    handles.push(assay_domain::supervise::spawn_supervised(
+        "files-drift",
+        move || {
+            let c = c.clone();
+            async move {
+                let mut daily = every(86_400);
+                loop {
+                    daily.tick().await;
+                    log("drift correction", correct_drift(&c).await);
+                    log(
+                        "rate prune",
+                        c.store.prune_rates(now_secs() - 2.0 * 86_400.0).await,
+                    );
+                    log(
+                        "session prune",
+                        c.store
+                            .prune_uploads(now_secs() - SESSION_RETENTION_SECS)
+                            .await,
+                    );
+                }
+            }
+        },
+    ));
     if ctx.files.s3().is_none() {
         return handles;
     }
     let c = ctx.clone();
-    handles.push(tokio::spawn(async move {
-        while let Err(e) = probe::check_marker(&c, true).await {
-            tracing::warn!(error = %e, "files: boot marker check failed; retrying in 60 s");
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-        let interval = c.files.cfg.probe_interval_secs;
-        loop {
-            let wait = match probe::run(&c).await {
-                probe::Probe::Inconclusive => 300,
-                _ => interval,
-            };
-            tokio::time::sleep(Duration::from_secs(wait.max(60))).await;
-        }
-    }));
+    handles.push(assay_domain::supervise::spawn_supervised(
+        "files-probe",
+        move || {
+            let c = c.clone();
+            async move {
+                while let Err(e) = probe::check_marker(&c, true).await {
+                    tracing::warn!(error = %e, "files: boot marker check failed; retrying in 60 s");
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                let interval = c.files.cfg.probe_interval_secs;
+                loop {
+                    let wait = match probe::run(&c).await {
+                        probe::Probe::Inconclusive => 300,
+                        _ => interval,
+                    };
+                    tokio::time::sleep(Duration::from_secs(wait.max(60))).await;
+                }
+            }
+        },
+    ));
     let c = ctx.clone();
-    handles.push(tokio::spawn(async move {
-        let mut minute = every(60);
-        let mut ticks: u64 = 0;
-        loop {
-            minute.tick().await;
+    handles.push(spawn_minutely("files-sweeps", move |ticks| {
+        let c = c.clone();
+        async move {
             log("reaper", reap(&c).await);
             log("tenant close", close_deleted_tenants(&c).await);
             log("outbox", drain_outbox(&c).await);
@@ -402,9 +437,39 @@ pub fn spawn(ctx: &MailCtx) -> Vec<tokio::task::JoinHandle<()>> {
                 log("orphan objects", orphan_objects(&c).await);
                 log("probe leftovers", probe_leftovers(&c).await);
             }
-            ticks += 1;
         }
     }));
     handles.extend(verify::spawn_verify(ctx));
     handles
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_keeps_the_minute_count_so_rare_jobs_still_come_round() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let handle = spawn_minutely("test-sweeps", move |tick| {
+            let record = Arc::clone(&record);
+            async move {
+                record.lock().unwrap().push(tick);
+                if tick % 2 == 1 {
+                    panic!("sweep bug");
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        handle.abort();
+        let _ = handle.await;
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.len() > 4, "{seen:?}");
+        assert!(
+            seen.windows(2).all(|w| w[1] == w[0] + 1),
+            "every restart must continue the count: {seen:?}"
+        );
+    }
 }
