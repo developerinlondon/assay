@@ -1,0 +1,279 @@
+//! Who may call a console route: a signed-in user with the route's role in
+//! the selected tenant, or that user's personal access token carrying the
+//! route's scope. Machine tokens, user JWTs and the admin api-key are
+//! refused, so an agent or an OAuth client can never manage a tenant.
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+
+use super::{console_store, fail, internal, now_secs};
+use crate::agent_lifecycle::proof::sha256_hex;
+use crate::console::tenancy::{Role, effective_role, lifecycle_block, selected_tenant};
+use crate::console::tenancy_store::TENANT_DELETED;
+use crate::ctx::AuthCtx;
+use crate::gate::bearer_token;
+use crate::session::{SESSION_COOKIE, SessionManager};
+use crate::state::AdminApiKeys;
+
+pub const PAT_PREFIX: &str = "aid_pat_";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    AuditRead,
+    GrantsRead,
+    GrantsWrite,
+    MailRead,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 4] = [
+        Scope::AuditRead,
+        Scope::GrantsRead,
+        Scope::GrantsWrite,
+        Scope::MailRead,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::AuditRead => "audit:read",
+            Scope::GrantsRead => "grants:read",
+            Scope::GrantsWrite => "grants:write",
+            Scope::MailRead => "mail:read",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Scope> {
+        Scope::ALL.into_iter().find(|s| s.as_str() == raw)
+    }
+}
+
+/// What a route needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Any member; a token with the scope may call it.
+    Read(Scope),
+    /// Admin or owner; a token with the scope may call it.
+    Manage(Scope),
+    /// Any member, session only.
+    Member,
+    /// Admin or owner, session only.
+    Admin,
+    /// Owner, session only. Still allowed while the tenant is scheduled for
+    /// deletion, so the owner can cancel.
+    Owner,
+    /// The caller's own account (sessions, passkeys, tokens, preferences),
+    /// session only. The selected tenant is ignored.
+    Account,
+}
+
+impl Access {
+    fn scope(self) -> Option<Scope> {
+        match self {
+            Access::Read(s) | Access::Manage(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    fn role(self) -> Option<Role> {
+        match self {
+            Access::Read(_) | Access::Member => Some(Role::Member),
+            Access::Manage(_) | Access::Admin => Some(Role::Admin),
+            Access::Owner => Some(Role::Owner),
+            Access::Account => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerVia {
+    Session { session_id: String },
+    Token { token_id: String, tenant_id: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct Owner {
+    /// The tenant the call acts in.
+    pub tenant_id: String,
+    /// The signed-in user.
+    pub user_id: String,
+    /// `None` for [`Access::Account`] routes.
+    pub role: Option<Role>,
+    pub via: OwnerVia,
+}
+
+impl Owner {
+    /// The actor recorded in the tenant audit feed.
+    pub fn actor(&self) -> String {
+        match &self.via {
+            OwnerVia::Session { .. } => format!("user:{}", self.user_id),
+            OwnerVia::Token { token_id, .. } => format!("user:{}/token:{token_id}", self.user_id),
+        }
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        match &self.via {
+            OwnerVia::Session { session_id } => Some(session_id),
+            OwnerVia::Token { .. } => None,
+        }
+    }
+}
+
+fn session_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
+    raw.split(';').find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == SESSION_COOKIE).then(|| v.to_string())
+    })
+}
+
+/// Resolve the caller for a console route needing `access`.
+pub async fn owner(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+) -> Result<Owner, Box<Response>> {
+    let (user_id, via) = authenticate(headers, ctx, keys, access).await?;
+    let Some(needed) = access.role() else {
+        return Ok(Owner {
+            tenant_id: user_id.clone(),
+            user_id,
+            role: None,
+            via,
+        });
+    };
+    let selected = selected_tenant(headers, &user_id);
+    let tenant = match &via {
+        OwnerVia::Token { tenant_id, .. } => {
+            if headers.contains_key(crate::console::tenancy::TENANT_HEADER)
+                && selected != *tenant_id
+            {
+                return Err(fail(
+                    StatusCode::FORBIDDEN,
+                    "this token is bound to another tenant",
+                ));
+            }
+            tenant_id.clone()
+        }
+        OwnerVia::Session { .. } => selected,
+    };
+    let store = console_store(ctx)?;
+    let role = effective_role(store.as_ref(), &tenant, &user_id)
+        .await
+        .map_err(|e| internal("resolve role", e))?
+        .ok_or_else(|| fail(StatusCode::FORBIDDEN, "not a member of that tenant"))?;
+    if role < needed {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            &format!("this needs the {} role", needed.as_str()),
+        ));
+    }
+    let blocked = lifecycle_block(store.as_ref(), &tenant)
+        .await
+        .map_err(|e| internal("tenant state", e))?;
+    match blocked.as_deref() {
+        Some(TENANT_DELETED) => {
+            return Err(fail(StatusCode::FORBIDDEN, "the tenant was deleted"));
+        }
+        Some(_) if !matches!(access, Access::Owner | Access::Read(_) | Access::Member) => {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                "the tenant is scheduled for deletion; its owner can cancel that",
+            ));
+        }
+        _ => {}
+    }
+    Ok(Owner {
+        tenant_id: tenant,
+        user_id,
+        role: Some(role),
+        via,
+    })
+}
+
+async fn authenticate(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+) -> Result<(String, OwnerVia), Box<Response>> {
+    if let Some(token) = bearer_token(headers) {
+        if token.starts_with(PAT_PREFIX) {
+            return token_user(ctx, token, access.scope()).await;
+        }
+        if keys.enabled() && keys.check(token) {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                "the admin key names no tenant; sign in as a tenant member",
+            ));
+        }
+    }
+    if let Some(sid) = session_cookie(headers) {
+        let mgr = SessionManager::with_default_duration(ctx.sessions.clone());
+        if let Ok(Some(session)) = mgr.resolve(&sid).await
+            && !session.user_id.starts_with("did:")
+        {
+            return Ok((session.user_id, OwnerVia::Session { session_id: sid }));
+        }
+    }
+    if bearer_token(headers).is_some() {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "this route needs a signed-in session or a personal access token",
+        ));
+    }
+    Err(fail(StatusCode::UNAUTHORIZED, "sign in required"))
+}
+
+async fn token_user(
+    ctx: &AuthCtx,
+    token: &str,
+    scope: Option<Scope>,
+) -> Result<(String, OwnerVia), Box<Response>> {
+    let store = console_store(ctx)?;
+    let now = now_secs();
+    let row = store
+        .token_by_hash(&sha256_hex(token))
+        .await
+        .map_err(|e| internal("look up token", e))?
+        .filter(|t| t.is_live(now))
+        .ok_or_else(|| {
+            fail(
+                StatusCode::UNAUTHORIZED,
+                "token invalid, expired or revoked",
+            )
+        })?;
+    let Some(scope) = scope else {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "personal access tokens cannot use this route",
+        ));
+    };
+    if !row.scopes.iter().any(|s| s == scope.as_str()) {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            &format!("token lacks the {} scope", scope.as_str()),
+        ));
+    }
+    let user = ctx
+        .users
+        .get_user_by_id(&row.user_id)
+        .await
+        .map_err(|e| internal("look up token owner", e))?;
+    if user.is_none() {
+        return Err(fail(
+            StatusCode::UNAUTHORIZED,
+            "token owner no longer exists",
+        ));
+    }
+    if let Err(e) = store.touch_token(&row.id, now).await {
+        tracing::warn!(error = %e, "console: could not record token use");
+    }
+    Ok((
+        row.user_id,
+        OwnerVia::Token {
+            token_id: row.id,
+            tenant_id: row.tenant_id,
+        },
+    ))
+}

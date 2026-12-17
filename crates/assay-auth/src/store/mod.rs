@@ -28,6 +28,24 @@ pub use lifecycle::{
 };
 pub use types::*;
 
+/// Rewrite `?` placeholders to Postgres `$n`, so one SQL body serves both
+/// backends.
+#[cfg(feature = "backend-postgres")]
+pub(crate) fn numbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut n = 0;
+    for ch in sql.chars() {
+        if ch == '?' {
+            n += 1;
+            out.push('$');
+            out.push_str(&n.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 #[cfg(feature = "backend-postgres")]
 pub use postgres::{PostgresAgentIdentityStore, PostgresSessionStore, PostgresUserStore};
 #[cfg(feature = "backend-sqlite")]

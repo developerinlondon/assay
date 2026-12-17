@@ -1,0 +1,154 @@
+#![cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::FromRef;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{delete, get, patch, post};
+use serde_json::json;
+
+use crate::ctx::AuthCtx;
+use crate::state::AdminApiKeys;
+use crate::zanzibar::ZanzibarStore;
+
+use super::store::ConsoleStore;
+
+pub mod access;
+pub mod audit;
+pub mod clients;
+pub mod grants;
+pub mod groups;
+pub mod last_seen;
+pub mod me;
+pub mod namespaces;
+pub mod owner;
+pub mod requests;
+pub mod subjects;
+pub mod subscriptions;
+pub mod tenant;
+pub mod tokens;
+
+pub use owner::{Access, Owner, Scope, owner};
+
+pub(crate) type Reply = Result<Response, Box<Response>>;
+
+pub(crate) fn fail(status: StatusCode, message: &str) -> Box<Response> {
+    Box::new((status, Json(json!({ "error": message }))).into_response())
+}
+
+pub(crate) fn internal(context: &str, e: impl std::fmt::Display) -> Box<Response> {
+    tracing::error!(error = %e, "console: {context}");
+    fail(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+}
+
+pub(crate) fn flatten(result: Reply) -> Response {
+    result.unwrap_or_else(|r| *r)
+}
+
+pub(crate) fn console_store(ctx: &AuthCtx) -> Result<Arc<dyn ConsoleStore>, Box<Response>> {
+    ctx.console.clone().ok_or_else(|| {
+        fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "console store not configured",
+        )
+    })
+}
+
+pub(crate) fn zanzibar(ctx: &AuthCtx) -> Result<Arc<dyn ZanzibarStore>, Box<Response>> {
+    ctx.zanzibar.clone().ok_or_else(|| {
+        fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "authorization store not configured",
+        )
+    })
+}
+
+pub(crate) fn new_id(prefix: &str) -> String {
+    let bytes = crate::agent_identity::random_bytes::<12>();
+    format!(
+        "{prefix}_{}",
+        data_encoding::BASE32_NOPAD
+            .encode(&bytes)
+            .to_ascii_lowercase()
+    )
+}
+
+pub(crate) fn now_secs() -> f64 {
+    crate::agent_identity::now_secs()
+}
+
+/// Every console route, mounted under `/api/v1/engine/auth`.
+pub fn router<S>() -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    AuthCtx: FromRef<S>,
+    AdminApiKeys: FromRef<S>,
+{
+    Router::new()
+        .route("/groups", get(groups::list).post(groups::create))
+        .route(
+            "/groups/{slug}",
+            get(groups::get_one)
+                .patch(groups::rename)
+                .delete(groups::remove),
+        )
+        .route(
+            "/groups/{slug}/members",
+            post(groups::add_member).delete(groups::remove_member),
+        )
+        .route(
+            "/grants",
+            get(grants::list)
+                .post(grants::create)
+                .delete(grants::remove),
+        )
+        .route("/grants/vocabulary", get(grants::vocabulary))
+        .route("/grants/requests", get(requests::list))
+        .route("/grants/requests/{id}/approve", post(requests::approve))
+        .route("/grants/requests/{id}/deny", post(requests::deny))
+        .route("/grant-requests", post(requests::create))
+        .route("/access", get(access::view))
+        .route("/audit", get(audit::list))
+        .route("/audit/summary", get(audit::summary))
+        .route("/me/sessions", get(me::sessions).delete(me::revoke_others))
+        .route("/me/sessions/{id}", delete(me::revoke_session))
+        .route("/me/passkeys", get(me::passkeys))
+        .route(
+            "/me/passkeys/{id}",
+            patch(me::rename_passkey).delete(me::remove_passkey),
+        )
+        .route("/me/tokens", get(tokens::list).post(tokens::create))
+        .route("/me/tokens/{id}", delete(tokens::revoke))
+        .route("/me/clients", get(clients::list))
+        .route("/me/clients/{client_id}", delete(clients::disconnect))
+        .route("/members", get(tenant::members::list))
+        .route(
+            "/members/{user_id}",
+            patch(tenant::members::change_role).delete(tenant::members::remove),
+        )
+        .route(
+            "/members/invites",
+            get(tenant::members::list_invites).post(tenant::members::create_invite),
+        )
+        .route(
+            "/members/invites/{id}",
+            delete(tenant::members::revoke_invite),
+        )
+        .route("/members/accept", post(tenant::members::accept))
+        .route("/me/tenants", get(tenant::members::my_tenants))
+        .route(
+            "/me/notifications",
+            get(tenant::notifications::get).put(tenant::notifications::put),
+        )
+        .route("/danger", get(tenant::danger::state))
+        .route(
+            "/danger/delete-tenant/cancel",
+            post(tenant::danger::cancel_delete),
+        )
+        .route("/danger/{action}", post(tenant::danger::request))
+        .route("/danger/{action}/confirm", post(tenant::danger::confirm))
+        .route("/subscriptions/{id}/pause", post(subscriptions::pause))
+        .route("/subscriptions/{id}/resume", post(subscriptions::resume))
+}

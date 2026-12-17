@@ -6,6 +6,8 @@
 pub mod profile;
 
 #[cfg(feature = "auth-jwt")]
+pub(crate) mod exchange_audit;
+#[cfg(feature = "auth-jwt")]
 mod keys;
 #[cfg(feature = "auth-jwt")]
 pub mod proof;

@@ -260,3 +260,19 @@ pub fn mint_key_id() -> String {
         .to_ascii_lowercase();
     format!("key-{}", &tail[..10])
 }
+
+/// Kind and key id of an identity event as the tenant audit feed shows it.
+pub(crate) fn audit_shape(e: &AgentEvent) -> (&'static str, Option<String>) {
+    let kind = if e.event.starts_with("key.") || e.event.starts_with("reenrol_code.") {
+        "key"
+    } else {
+        "agent"
+    };
+    let key_id = e
+        .detail
+        .get("key_id")
+        .or_else(|| e.detail.get("new_key_id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    (kind, key_id)
+}

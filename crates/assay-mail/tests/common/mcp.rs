@@ -3,9 +3,7 @@
 //! token endpoint's own function, and JSON-RPC calls against `/mcp`.
 
 use assay_auth::oidc_provider::OidcProviderConfig;
-use assay_auth::oidc_provider::mcp::grant::{
-    AgentChoice, McpAccessClaims, issue_tokens, stamp_or_reuse,
-};
+use assay_auth::oidc_provider::mcp::grant::{AgentChoice, McpAccessClaims, issue_tokens};
 use assay_auth::oidc_provider::mcp::{McpConfig, McpProvider, SqliteMcpStore};
 use assay_auth::oidc_provider::store::*;
 use assay_auth::oidc_provider::types::{OidcClient, TokenAuthMethod};
@@ -75,7 +73,14 @@ impl World {
             .as_ref()
             .expect("oidc provider")
             .clients;
-        let instance = stamp_or_reuse(
+        let mcp = self
+            .auth
+            .oidc_provider
+            .as_ref()
+            .and_then(|p| p.mcp.as_ref())
+            .expect("mcp provider");
+        let instance = assay_auth::oidc_provider::mcp::connections::connect_agent(
+            mcp,
             store.as_ref(),
             tenant,
             &client(),

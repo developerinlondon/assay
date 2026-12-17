@@ -37,6 +37,10 @@ pub struct AuthCtx {
     pub sessions: Arc<dyn SessionStore>,
     /// Agent identity store (blueprints/instances). Optional.
     pub agent_identity: Option<Arc<dyn AgentIdentityStore>>,
+    /// Tenant console state: groups, grant requests, personal access
+    /// tokens, tenant audit, agent last-seen. Optional; console routes
+    /// answer 503 without it.
+    pub console: Option<Arc<dyn crate::console::ConsoleStore>>,
     /// Optional vault-backed profile reader for recovery bundles.
     /// Wired by the engine when the vault module is present.
     pub recovery_profile: Option<Arc<dyn crate::store::RecoveryProfileReader>>,
@@ -113,6 +117,7 @@ impl AuthCtx {
             users,
             sessions,
             agent_identity: None,
+            console: None,
             recovery_profile: None,
             #[cfg(feature = "auth-recovery")]
             recovery: None,
@@ -214,6 +219,11 @@ impl AuthCtx {
 
     pub fn with_agent_identity(mut self, store: Arc<dyn AgentIdentityStore>) -> Self {
         self.agent_identity = Some(store);
+        self
+    }
+
+    pub fn with_console(mut self, store: Arc<dyn crate::console::ConsoleStore>) -> Self {
+        self.console = Some(store);
         self
     }
 

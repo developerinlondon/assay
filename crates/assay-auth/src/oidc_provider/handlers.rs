@@ -696,6 +696,7 @@ async fn grant_authorization_code(
                 );
             };
             if let Err(msg) = super::mcp::grant::complete_transfer(
+                ctx,
                 store.as_ref(),
                 transfer,
                 &consumed.user_id,

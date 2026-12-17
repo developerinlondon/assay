@@ -267,6 +267,26 @@ async fn insert_event(conn: &mut SqliteConnection, e: &AgentEvent) -> Result<()>
     .execute(&mut *conn)
     .await
     .context("auth.agent_identity_events insert")?;
+    let (kind, key_id) = crate::store::lifecycle::audit_shape(e);
+    sqlx::query(
+        "INSERT INTO auth.tenant_audit
+             (id, tenant_id, created_at, last_at, kind, action, outcome, actor,
+              agent_did, key_id, detail, count)
+         VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, 1)",
+    )
+    .bind(&e.id)
+    .bind(&e.tenant_id)
+    .bind(e.created_at)
+    .bind(e.created_at)
+    .bind(kind)
+    .bind(&e.event)
+    .bind(&e.actor)
+    .bind(&e.did)
+    .bind(key_id)
+    .bind(e.detail.to_string())
+    .execute(&mut *conn)
+    .await
+    .context("auth.tenant_audit mirror")?;
     Ok(())
 }
 
@@ -561,8 +581,9 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
     }
 
     async fn record_event(&self, e: &AgentEvent) -> Result<()> {
-        let mut conn = self.pool().acquire().await.context("acquire connection")?;
-        insert_event(&mut conn, e).await
+        let mut tx = self.pool().begin().await.context("begin event")?;
+        insert_event(&mut tx, e).await?;
+        tx.commit().await.context("commit event")
     }
 
     async fn transfer_to_engine_custody(&self, e: &AgentEvent) -> Result<bool> {

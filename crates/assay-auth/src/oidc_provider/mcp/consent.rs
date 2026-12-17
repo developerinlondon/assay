@@ -8,9 +8,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use subtle::ConstantTimeEq;
 
-use super::grant::{
-    AgentChoice, BindError, ConnectableAgent, connectable_instances, resolve_scopes, stamp_or_reuse,
-};
+use super::grant::{AgentChoice, BindError, ConnectableAgent, resolve_scopes};
 use super::pages::{Icon, document, icon, identicon, short_did};
 use super::{audit, lookup_client, mcp};
 use crate::ctx::AuthCtx;
@@ -347,7 +345,7 @@ pub fn render(view: &ConsentView<'_>) -> String {
     let code = view.user_code.map(device_code_section).unwrap_or_default();
     let body = format!(
         r#"<div class="card">{header}{code}{facts}
-<form method="post" action="{action}"><input type="hidden" name="csrf_token" value="{csrf}">{hidden}
+<form method="post" action="{action}" autocomplete="off"><input type="hidden" name="csrf_token" value="{csrf}">{hidden}
 {perms}{picker}
 <div class="actions"><div class="btns"><button class="btn btn-p" type="submit" name="decision" value="allow">{check}Approve and connect</button><button class="btn" type="submit" name="decision" value="deny">Deny</button></div>
 <p class="after">{info}<span><b>You can disconnect this any time</b> by revoking the agent in your AgentID console.</span></p></div></form></div>
@@ -539,9 +537,27 @@ pub async fn agent_consent_post(
         Ok(s) => s,
         Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
     };
-    let binding = match stamp_or_reuse(
+    let tenant = match super::connections::approval_tenant(&ctx, &session.user_id).await {
+        Ok(t) => t,
+        Err(msg) => return error_html(StatusCode::FORBIDDEN, &msg),
+    };
+    if matches!(
+        form.choice(),
+        AgentChoice::Existing {
+            transfer_custody: true,
+            ..
+        }
+    ) && !super::connections::may_transfer(&ctx, &tenant, &session.user_id).await
+    {
+        return error_html(
+            StatusCode::FORBIDDEN,
+            "Only an owner can move a key-held agent to this app.",
+        );
+    }
+    let binding = match super::connections::connect_agent(
+        mcp,
         store.as_ref(),
-        &session.user_id,
+        &tenant,
         &client,
         form.choice(),
         &mcp.config.scopes,
@@ -616,7 +632,7 @@ pub async fn render_for_authorize(
     let Some(mcp) = mcp(provider) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let instances = connectable_instances(store.as_ref(), &session.user_id).await;
+    let instances = super::connections::offered_agents(ctx, store.as_ref(), &session.user_id).await;
     let action = format!("{}/authorize/agent", provider.issuer);
     let resource = mcp.resource();
     let owner = owner_label(ctx, &session.user_id).await;

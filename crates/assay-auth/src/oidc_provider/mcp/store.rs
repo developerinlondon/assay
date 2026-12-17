@@ -42,6 +42,29 @@ pub struct DeviceGrant {
     pub expires_at: f64,
 }
 
+/// One owner's connection to an OAuth client: the agent it is bound to and
+/// whether anything live still backs it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Connection {
+    pub tenant_id: String,
+    pub client_id: String,
+    pub kind: String,
+    pub instance_id: Option<String>,
+    pub created_at: f64,
+    pub updated_at: f64,
+    /// An active bound agent, an unexpired refresh token, or an approval
+    /// still in flight.
+    pub live: bool,
+}
+
+/// An approval reserved its row this long ago and has not bound an agent
+/// yet: it still holds its slot under the per-owner cap.
+pub const RESERVATION_SECS: f64 = 600.0;
+
+fn unsupported<T>() -> Result<T> {
+    Err(anyhow::anyhow!("this McpStore does not track connections"))
+}
+
 #[async_trait]
 pub trait McpStore: Send + Sync + 'static {
     async fn put_registration(&self, reg: &ClientRegistration) -> Result<()>;
@@ -90,7 +113,64 @@ pub trait McpStore: Send + Sync + 'static {
     /// poll already consumed it.
     async fn consume_device(&self, device_code_hash: &str) -> Result<bool>;
     async fn delete_expired_devices(&self, now: f64) -> Result<u64>;
+
+    /// Upsert the `(tenant, client)` row and mark it reserved, so it counts
+    /// as an approval in flight; its bound agent stays. `true` when new.
+    async fn reserve_connection(
+        &self,
+        _tenant_id: &str,
+        _client_id: &str,
+        _kind: &str,
+        _now: f64,
+    ) -> Result<bool> {
+        unsupported()
+    }
+    async fn bind_connection(
+        &self,
+        _tenant_id: &str,
+        _client_id: &str,
+        _instance_id: &str,
+        _now: f64,
+    ) -> Result<()> {
+        unsupported()
+    }
+    /// End a reservation: a row that never bound an agent is deleted, a
+    /// bound one keeps its agent.
+    async fn release_connection(&self, _tenant_id: &str, _client_id: &str) -> Result<()> {
+        unsupported()
+    }
+    /// The owner's live connections of `kind`, counted from the owner's own
+    /// rows only.
+    async fn count_live_connections(
+        &self,
+        _tenant_id: &str,
+        _kind: &str,
+        _now: f64,
+    ) -> Result<i64> {
+        unsupported()
+    }
+    async fn list_connections(&self, _tenant_id: &str, _now: f64) -> Result<Vec<Connection>> {
+        unsupported()
+    }
+    /// When the owner's connection to the client was made, or `None` once it
+    /// is disconnected. Access tokens issued before it are dead.
+    async fn connection_since(&self, _tenant_id: &str, _client_id: &str) -> Result<Option<f64>> {
+        unsupported()
+    }
+    /// Revoke the refresh tokens the client holds for any of the owner's
+    /// agents and drop the connection. `false` when nothing matched.
+    async fn disconnect(&self, _tenant_id: &str, _client_id: &str) -> Result<bool> {
+        unsupported()
+    }
 }
+
+const LIVE_CONNECTION: &str = "((c.reserved_at IS NOT NULL AND c.reserved_at > ?)
+    OR EXISTS (SELECT 1 FROM auth.agent_instances i
+               WHERE i.id = c.instance_id AND i.tenant_id = c.tenant_id AND i.status = 'active')
+    OR EXISTS (SELECT 1 FROM auth.oidc_refresh_tokens r
+               JOIN auth.agent_instances i2 ON i2.did = r.user_id
+               WHERE r.client_id = c.client_id AND i2.tenant_id = c.tenant_id
+                 AND NOT r.revoked AND r.expires_at > ?))";
 
 fn encode_scopes(v: &[String]) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".to_string())
@@ -358,6 +438,183 @@ macro_rules! mcp_store_impl {
                 Ok(res.rows_affected() == 1)
             }
 
+            async fn reserve_connection(
+                &self,
+                tenant_id: &str,
+                client_id: &str,
+                kind: &str,
+                now: f64,
+            ) -> Result<bool> {
+                let inserted = sqlx::query(&$conv(
+                    "INSERT INTO auth.mcp_connections
+                         (tenant_id, client_id, kind, instance_id, reserved_at, created_at, updated_at)
+                     VALUES (?, ?, ?, NULL, ?, ?, ?)
+                     ON CONFLICT (tenant_id, client_id) DO NOTHING",
+                ))
+                .bind(tenant_id)
+                .bind(client_id)
+                .bind(kind)
+                .bind(now)
+                .bind(now)
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .context("auth.mcp_connections reserve")?
+                .rows_affected()
+                    == 1;
+                if !inserted {
+                    sqlx::query(&$conv(
+                        "UPDATE auth.mcp_connections SET reserved_at = ?, updated_at = ?, kind = ?
+                         WHERE tenant_id = ? AND client_id = ?",
+                    ))
+                    .bind(now)
+                    .bind(now)
+                    .bind(kind)
+                    .bind(tenant_id)
+                    .bind(client_id)
+                    .execute(&self.pool)
+                    .await
+                    .context("auth.mcp_connections touch")?;
+                }
+                Ok(inserted)
+            }
+
+            async fn bind_connection(
+                &self,
+                tenant_id: &str,
+                client_id: &str,
+                instance_id: &str,
+                now: f64,
+            ) -> Result<()> {
+                sqlx::query(&$conv(
+                    "UPDATE auth.mcp_connections SET instance_id = ?, reserved_at = NULL, updated_at = ?
+                     WHERE tenant_id = ? AND client_id = ?",
+                ))
+                .bind(instance_id)
+                .bind(now)
+                .bind(tenant_id)
+                .bind(client_id)
+                .execute(&self.pool)
+                .await
+                .context("auth.mcp_connections bind")?;
+                Ok(())
+            }
+
+            async fn release_connection(&self, tenant_id: &str, client_id: &str) -> Result<()> {
+                sqlx::query(&$conv(
+                    "DELETE FROM auth.mcp_connections
+                     WHERE tenant_id = ? AND client_id = ? AND instance_id IS NULL",
+                ))
+                .bind(tenant_id)
+                .bind(client_id)
+                .execute(&self.pool)
+                .await
+                .context("auth.mcp_connections release")?;
+                sqlx::query(&$conv(
+                    "UPDATE auth.mcp_connections SET reserved_at = NULL
+                     WHERE tenant_id = ? AND client_id = ?",
+                ))
+                .bind(tenant_id)
+                .bind(client_id)
+                .execute(&self.pool)
+                .await
+                .context("auth.mcp_connections unreserve")?;
+                Ok(())
+            }
+
+            async fn count_live_connections(
+                &self,
+                tenant_id: &str,
+                kind: &str,
+                now: f64,
+            ) -> Result<i64> {
+                use sqlx::Row;
+                let sql = format!(
+                    "SELECT COUNT(*) AS n FROM auth.mcp_connections c
+                     WHERE c.tenant_id = ? AND c.kind = ? AND {LIVE_CONNECTION}"
+                );
+                let row = sqlx::query(&$conv(&sql))
+                    .bind(tenant_id)
+                    .bind(kind)
+                    .bind(now - RESERVATION_SECS)
+                    .bind(now)
+                    .fetch_one(&self.pool)
+                    .await
+                    .context("auth.mcp_connections count")?;
+                Ok(row.get::<i64, _>("n"))
+            }
+
+            async fn list_connections(&self, tenant_id: &str, now: f64) -> Result<Vec<Connection>> {
+                use sqlx::Row;
+                let sql = format!(
+                    "SELECT c.*, CASE WHEN {LIVE_CONNECTION} THEN 1 ELSE 0 END AS live
+                     FROM auth.mcp_connections c
+                     WHERE c.tenant_id = ?
+                     ORDER BY c.updated_at DESC"
+                );
+                let rows = sqlx::query(&$conv(&sql))
+                    .bind(now - RESERVATION_SECS)
+                    .bind(now)
+                    .bind(tenant_id)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("auth.mcp_connections list")?;
+                Ok(rows
+                    .iter()
+                    .map(|r| Connection {
+                        tenant_id: r.get("tenant_id"),
+                        client_id: r.get("client_id"),
+                        kind: r.get("kind"),
+                        instance_id: r.get("instance_id"),
+                        created_at: r.get("created_at"),
+                        updated_at: r.get("updated_at"),
+                        live: r.get::<i32, _>("live") == 1,
+                    })
+                    .collect())
+            }
+
+            async fn connection_since(
+                &self,
+                tenant_id: &str,
+                client_id: &str,
+            ) -> Result<Option<f64>> {
+                use sqlx::Row;
+                let row = sqlx::query(&$conv(
+                    "SELECT created_at FROM auth.mcp_connections
+                     WHERE tenant_id = ? AND client_id = ?",
+                ))
+                .bind(tenant_id)
+                .bind(client_id)
+                .fetch_optional(&self.pool)
+                .await
+                .context("auth.mcp_connections since")?;
+                Ok(row.map(|r| r.get::<f64, _>("created_at")))
+            }
+
+            async fn disconnect(&self, tenant_id: &str, client_id: &str) -> Result<bool> {
+                let revoked = sqlx::query(&$conv(
+                    "UPDATE auth.oidc_refresh_tokens SET revoked = TRUE
+                     WHERE client_id = ? AND NOT revoked
+                       AND user_id IN (SELECT did FROM auth.agent_instances WHERE tenant_id = ?)",
+                ))
+                .bind(client_id)
+                .bind(tenant_id)
+                .execute(&self.pool)
+                .await
+                .context("auth.oidc_refresh_tokens disconnect")?
+                .rows_affected();
+                let dropped = sqlx::query(&$conv(
+                    "DELETE FROM auth.mcp_connections WHERE tenant_id = ? AND client_id = ?",
+                ))
+                .bind(tenant_id)
+                .bind(client_id)
+                .execute(&self.pool)
+                .await
+                .context("auth.mcp_connections delete")?
+                .rows_affected();
+                Ok(revoked > 0 || dropped > 0)
+            }
+
             async fn delete_expired_devices(&self, now: f64) -> Result<u64> {
                 let res = sqlx::query(&$conv(
                     "DELETE FROM auth.oidc_device_codes WHERE expires_at <= ?",
@@ -376,20 +633,8 @@ macro_rules! mcp_store_impl {
 mod pg {
     use super::*;
 
-    /// Rewrite `?` placeholders to Postgres `$n`.
     pub(super) fn numbered(sql: &str) -> String {
-        let mut out = String::with_capacity(sql.len() + 8);
-        let mut n = 0;
-        for ch in sql.chars() {
-            if ch == '?' {
-                n += 1;
-                out.push('$');
-                out.push_str(&n.to_string());
-            } else {
-                out.push(ch);
-            }
-        }
-        out
+        crate::store::numbered(sql)
     }
 
     mcp_store_impl!(

@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use assay_auth::AuthCtx;
+use assay_auth::console::routes::audit::{Event, record};
 use assay_auth::state::AdminApiKeys;
 
 use super::error::{ApiError, api_error, api_error_code, internal, rate_limited};
@@ -140,7 +141,7 @@ async fn resolve_recipient(
             if parse_did(did).is_some_and(|(tenant, _)| tenant == sender.tenant_id) {
                 return Err(api_error(ApiError::NotFound, "recipient not found"));
             }
-            Err(deny(ctx, &sender.did, "(unresolved)").await)
+            Err(deny(ctx, auth, sender, "(unresolved)").await)
         }
         (None, Some(name)) => resolve_by_name(auth, sender, name).await,
         _ => Err(api_error(
@@ -197,7 +198,20 @@ fn enforce_hop_cap(ctx: &MailCtx, out: &Outgoing<'_>) -> Result<(), Box<Response
 
 /// The one refusal for "no such recipient" and "not granted", audited once
 /// per sender, recipient and window.
-async fn deny(ctx: &MailCtx, sender_did: &str, recipient_did: &str) -> Box<Response> {
+async fn deny(
+    ctx: &MailCtx,
+    auth: &AuthCtx,
+    sender: &Principal,
+    recipient_did: &str,
+) -> Box<Response> {
+    let sender_did = sender.did.as_str();
+    tenant_audit(auth, sender, recipient_did, |e| {
+        e.denied().collapse(
+            &format!("mail:{sender_did}:{recipient_did}"),
+            ctx.limits.rate_window_secs as f64,
+        )
+    })
+    .await;
     tracing::warn!(
         sender = sender_did,
         recipient = recipient_did,
@@ -216,6 +230,22 @@ async fn deny(ctx: &MailCtx, sender_did: &str, recipient_did: &str) -> Box<Respo
         tracing::warn!(error = %e, "mail: could not audit a denied send");
     }
     api_error(ApiError::Forbidden, "recipient not reachable")
+}
+
+/// The sender's tenant feed: one row per message sent, one collapsed row
+/// per refused sender and recipient pair.
+async fn tenant_audit(
+    auth: &AuthCtx,
+    sender: &Principal,
+    recipient_did: &str,
+    shape: impl FnOnce(Event) -> Event,
+) {
+    let mut event =
+        Event::new(&sender.tenant_id, "message", "mail.send", &sender.did).subject(recipient_did);
+    if !sender.is_owner() {
+        event = event.agent(&sender.did);
+    }
+    record(auth, shape(event)).await;
 }
 
 fn build_message(ctx: &MailCtx, out: &Outgoing<'_>) -> Message {
@@ -291,7 +321,7 @@ async fn deliver(
         .await
         .map_err(|e| internal("check message_send grant", &e))?;
     if granted.is_none() {
-        return Err(deny(ctx, &out.sender.did, &out.recipient.did).await);
+        return Err(deny(ctx, auth, out.sender, &out.recipient.did).await);
     }
     if let Some(key) = out.idempotency_key.as_deref()
         && let Some(prior) = ctx
@@ -328,6 +358,11 @@ async fn deliver(
         }
         InsertOutcome::Created => {
             publish(ctx, "mail.delivered", &message).await;
+            let id = message.id.clone();
+            tenant_audit(auth, out.sender, &message.recipient_did, |e| {
+                e.detail(json!({ "message_id": id }))
+            })
+            .await;
             let stored = Stored {
                 message,
                 delivery: crate::types::Delivery {

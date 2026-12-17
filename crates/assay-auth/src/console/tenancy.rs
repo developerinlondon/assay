@@ -1,0 +1,184 @@
+//! Who belongs to a tenant and with what role. A tenant is named by its
+//! founding user's id; the founder is its owner unless a membership row says
+//! otherwise (after a transfer, or `none` once removed). Everyone else holds
+//! a role only through a row, which only an accepted invite creates.
+
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
+use serde_json::json;
+
+use super::store::ConsoleStore;
+use super::tenancy_store::{TENANT_DELETED, TENANT_PENDING_DELETION, TENANT_PURGING};
+
+/// Request header that picks which tenant a member acts in. Absent, the
+/// caller acts in the tenant named by its own user id.
+pub const TENANT_HEADER: &str = "x-agentid-tenant";
+pub const ROLE_NONE: &str = "none";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Member,
+    Admin,
+    Owner,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Member => "member",
+            Role::Admin => "admin",
+            Role::Owner => "owner",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Role> {
+        match raw {
+            "member" => Some(Role::Member),
+            "admin" => Some(Role::Admin),
+            "owner" => Some(Role::Owner),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a user holding `holder` may hand out `granted`: admins invite
+/// members, only owners invite admins and owners.
+pub fn may_grant(holder: Option<Role>, granted: Role) -> bool {
+    match holder {
+        Some(Role::Owner) => true,
+        Some(Role::Admin) => granted == Role::Member,
+        _ => false,
+    }
+}
+
+/// The founder-as-owner shortcut, checked against membership: `true` when
+/// `user` holds at least `needed` in its own tenant. Without a console
+/// store a user is always the owner of its own tenant.
+pub async fn holds_own_tenant(
+    console: Option<&dyn ConsoleStore>,
+    user: &str,
+    needed: Role,
+) -> anyhow::Result<bool> {
+    let Some(store) = console else {
+        return Ok(true);
+    };
+    Ok(effective_role(store, user, user)
+        .await?
+        .is_some_and(|r| r >= needed)
+        && lifecycle_block(store, user).await?.is_none())
+}
+
+pub fn selected_tenant(headers: &HeaderMap, user_id: &str) -> String {
+    headers
+        .get(TENANT_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(user_id)
+        .to_string()
+}
+
+pub async fn effective_role(
+    store: &dyn ConsoleStore,
+    tenant: &str,
+    user: &str,
+) -> anyhow::Result<Option<Role>> {
+    Ok(match store.get_member(tenant, user).await? {
+        Some(m) => Role::parse(&m.role),
+        None if tenant == user => Some(Role::Owner),
+        None => None,
+    })
+}
+
+/// Users holding `owner` in `tenant`, the implicit founder included.
+pub async fn owners(store: &dyn ConsoleStore, tenant: &str) -> anyhow::Result<Vec<String>> {
+    let rows = store.list_members(tenant).await?;
+    let mut out: Vec<String> = rows
+        .iter()
+        .filter(|m| m.role == Role::Owner.as_str())
+        .map(|m| m.user_id.clone())
+        .collect();
+    if !rows.iter().any(|m| m.user_id == tenant) && !out.iter().any(|u| u == tenant) {
+        out.push(tenant.to_string());
+    }
+    Ok(out)
+}
+
+/// `Some(status)` when the tenant is scheduled for deletion or deleted.
+pub async fn lifecycle_block(
+    store: &dyn ConsoleStore,
+    tenant: &str,
+) -> anyhow::Result<Option<String>> {
+    Ok(store
+        .tenant_state(tenant)
+        .await?
+        .map(|s| s.status)
+        .filter(|s| s == TENANT_PENDING_DELETION || s == TENANT_PURGING || s == TENANT_DELETED))
+}
+
+fn refuse(status: StatusCode, message: &str) -> Box<Response> {
+    Box::new((status, Json(json!({ "error": message }))).into_response())
+}
+
+/// The tenant a signed-in user manages agents and services in, for the
+/// identity routes outside the console: the selected tenant, where the
+/// user must be an admin or owner and the tenant must not be scheduled for
+/// deletion. Without a console store only the user's own tenant exists.
+pub async fn managed_tenant(
+    console: Option<&dyn ConsoleStore>,
+    headers: &HeaderMap,
+    user_id: &str,
+) -> Result<String, Box<Response>> {
+    let tenant = selected_tenant(headers, user_id);
+    let Some(store) = console else {
+        return if tenant == user_id {
+            Ok(tenant)
+        } else {
+            Err(refuse(StatusCode::FORBIDDEN, "not a member of that tenant"))
+        };
+    };
+    let internal = |e: anyhow::Error| {
+        tracing::error!(error = %e, "tenancy lookup");
+        refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    };
+    let role = effective_role(store, &tenant, user_id)
+        .await
+        .map_err(internal)?;
+    if !role.is_some_and(|r| r >= Role::Admin) {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "managing agents needs the admin or owner role in that tenant",
+        ));
+    }
+    if lifecycle_block(store, &tenant)
+        .await
+        .map_err(internal)?
+        .is_some()
+    {
+        return Err(refuse(
+            StatusCode::FORBIDDEN,
+            "the tenant is scheduled for deletion",
+        ));
+    }
+    Ok(tenant)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_order_member_admin_owner() {
+        assert!(Role::Owner > Role::Admin && Role::Admin > Role::Member);
+        assert_eq!(Role::parse(ROLE_NONE), None);
+        assert_eq!(Role::parse("owner"), Some(Role::Owner));
+    }
+
+    #[test]
+    fn the_header_selects_and_absence_means_own_tenant() {
+        let mut h = HeaderMap::new();
+        assert_eq!(selected_tenant(&h, "usr_a"), "usr_a");
+        h.insert(TENANT_HEADER, "usr_b".parse().unwrap());
+        assert_eq!(selected_tenant(&h, "usr_a"), "usr_b");
+    }
+}

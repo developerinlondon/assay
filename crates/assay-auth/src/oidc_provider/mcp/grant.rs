@@ -17,6 +17,9 @@ use crate::oidc_provider::types::{CustodyTransfer, OidcClient};
 use crate::store::{AgentEvent, AgentIdentityStore, AgentInstance, Blueprint, CUSTODY_ENGINE};
 
 pub const TOKEN_USE_ACCESS: &str = "access";
+/// An OAuth-connected agent's last-seen is written at most this often per
+/// instance and node.
+const LAST_SEEN_EVERY_SECS: f64 = 60.0;
 const MAX_AGENT_NAME_CHARS: usize = 80;
 const IDENTITY_SCOPES: [&str; 3] = ["openid", "email", "profile"];
 
@@ -285,14 +288,19 @@ pub fn transfer_event(
 
 /// Run the transfer a redeemed code carries, for the code's subject `did`.
 /// Refused when the agent changed since the owner approved (revoked,
-/// already moved, made a service, or not the subject).
+/// already moved, made a service, or not the subject), or when the approver
+/// is no longer an owner of a live tenant.
 pub async fn complete_transfer(
+    ctx: &AuthCtx,
     store: &dyn AgentIdentityStore,
     transfer: &CustodyTransfer,
     did: &str,
     client_id: &str,
 ) -> Result<(), &'static str> {
     let refused = "the agent can no longer be transferred";
+    if !super::connections::may_transfer(ctx, &transfer.tenant_id, &transfer.actor).await {
+        return Err(refused);
+    }
     let instance = match store
         .get_instance(&transfer.tenant_id, &transfer.instance_id)
         .await
@@ -374,6 +382,18 @@ fn random_jti() -> String {
     data_encoding::BASE64URL_NOPAD.encode(&buf)
 }
 
+/// `false` while the tenant is scheduled for deletion, being purged or
+/// deleted, and when its state cannot be read.
+async fn tenant_open(ctx: &AuthCtx, tenant: &str) -> bool {
+    match ctx.console.as_deref() {
+        None => true,
+        Some(store) => matches!(
+            crate::console::tenancy::lifecycle_block(store, tenant).await,
+            Ok(None)
+        ),
+    }
+}
+
 /// Mint an access token (and a rotating refresh token when the client
 /// holds the refresh grant) for the agent instance `did`.
 pub async fn issue_tokens(
@@ -424,6 +444,13 @@ pub async fn issue_tokens(
             });
         }
     };
+    if !tenant_open(ctx, &instance.tenant_id).await {
+        return token_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "the agent's tenant is suspended",
+        );
+    }
     let now = now_secs() as i64;
     let ttl = mcp.config.access_token_ttl_secs;
     let scope = scopes.join(" ");
@@ -503,7 +530,8 @@ pub fn verify_mcp_access_token(
 }
 
 /// Full per-request check for the MCP endpoint: bearer header, token
-/// validity for the configured resource, and a still-active instance.
+/// validity for the configured resource, a still-active instance, and a
+/// connection the owner has not disconnected since the token was issued.
 /// Failures carry the RFC 9728 `WWW-Authenticate` challenge.
 pub async fn authorize_mcp_bearer(
     ctx: &AuthCtx,
@@ -536,10 +564,36 @@ pub async fn authorize_mcp_bearer(
         .ok_or_else(|| challenge(None))?;
     let claims = verify_mcp_access_token(jwt, &resource, token)
         .map_err(|_| challenge(Some("invalid_token")))?;
-    match store.get_instance_by_did(&claims.sub).await {
-        Ok(Some(inst)) if inst.status == "active" => Ok((claims, inst)),
-        _ => Err(challenge(Some("invalid_token"))),
+    let inst = match store.get_instance_by_did(&claims.sub).await {
+        Ok(Some(inst)) if inst.status == "active" => inst,
+        _ => return Err(challenge(Some("invalid_token"))),
+    };
+    if !tenant_open(ctx, &inst.tenant_id).await {
+        return Err(challenge(Some("invalid_token")));
     }
+    match mcp
+        .store
+        .connection_since(&inst.tenant_id, &claims.client_id)
+        .await
+    {
+        Ok(Some(since)) if claims.iat as f64 >= since.floor() => {}
+        _ => return Err(challenge(Some("invalid_token"))),
+    }
+    let now = now_secs();
+    if let Some(console) = ctx.console.as_ref()
+        && mcp.limiter.allow(
+            &format!("last-seen:{}", inst.id),
+            1,
+            LAST_SEEN_EVERY_SECS,
+            now,
+        )
+        && let Err(e) = console
+            .touch_last_seen(&inst.tenant_id, &inst.id, None, now)
+            .await
+    {
+        tracing::warn!(error = %e, "record MCP agent last-seen");
+    }
+    Ok((claims, inst))
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ use super::types::OidcClient;
 use crate::ctx::AuthCtx;
 
 pub mod cimd;
+pub mod connections;
 pub mod consent;
 pub mod device;
 pub mod grant;
@@ -36,7 +37,7 @@ pub use cimd::{CimdFetcher, HttpCimdFetcher};
 pub use store::PostgresMcpStore;
 #[cfg(feature = "backend-sqlite")]
 pub use store::SqliteMcpStore;
-pub use store::{ClientRegistration, DeviceGrant, McpStore};
+pub use store::{ClientRegistration, Connection, DeviceGrant, McpStore};
 
 pub const DEVICE_CODE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 pub const OFFLINE_ACCESS: &str = "offline_access";

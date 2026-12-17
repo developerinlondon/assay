@@ -167,6 +167,7 @@ impl World {
             SqliteSessionStore::new(pool.clone()).into_dyn(),
         )
         .with_agent_identity(Arc::new(SqliteAgentIdentityStore::new(pool.clone())))
+        .with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn())
         .with_zanzibar(zanzibar.clone())
         .with_jwt(jwt);
         if mcp {

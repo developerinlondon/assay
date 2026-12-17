@@ -11,10 +11,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::consent::{AgentConsentForm, ConsentView, owner_label, page, render, session_with_csrf};
-use super::grant::{
-    ConnectableAgent, connectable_instances, issue_tokens, resolve_scopes, stamp_or_reuse,
-    token_error,
-};
+use super::grant::{ConnectableAgent, issue_tokens, resolve_scopes, token_error};
 use super::pages::{Icon, Tone, document, icon, status_card};
 use super::store::{DEVICE_APPROVED, DEVICE_CONSUMED, DEVICE_DENIED, DEVICE_PENDING, DeviceGrant};
 use super::{
@@ -278,7 +275,8 @@ pub async fn device_get(
             );
         }
     };
-    let instances = connectable_instances(store.as_ref(), &session.user_id).await;
+    let instances =
+        super::connections::offered_agents(&ctx, store.as_ref(), &session.user_id).await;
     page(device_consent(
         issuer,
         mcp,
@@ -390,9 +388,14 @@ pub async fn device_post(
         Ok(Some(c)) => c,
         _ => return error_html(StatusCode::BAD_REQUEST, "unknown client"),
     };
-    let instance = match stamp_or_reuse(
+    let tenant = match super::connections::approval_tenant(&ctx, &session.user_id).await {
+        Ok(t) => t,
+        Err(msg) => return error_html(StatusCode::FORBIDDEN, &msg),
+    };
+    let instance = match super::connections::connect_agent(
+        mcp,
         store.as_ref(),
-        &session.user_id,
+        &tenant,
         &client,
         consent.choice(),
         &mcp.config.scopes,

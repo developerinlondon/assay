@@ -16,6 +16,7 @@ use crate::types::MailCtx;
 
 pub mod envelope;
 pub mod error;
+pub(crate) mod owner;
 pub(crate) mod read;
 pub(crate) mod send;
 
@@ -34,6 +35,16 @@ where
         .route("/inbox", get(read::inbox))
         .route("/threads/{id}", get(read::thread))
         .route("/directory", get(read::directory))
+        .route("/owner/unread", get(owner::unread))
+        .route("/owner/agents/{instance_id}/inbox", get(owner::inbox))
+        .route(
+            "/owner/agents/{instance_id}/threads/{thread_id}",
+            get(owner::thread),
+        )
+        .route(
+            "/owner/agents/{instance_id}/messages/{id}",
+            get(owner::message),
+        )
 }
 
 pub(crate) fn flatten(result: Result<Response, Box<Response>>) -> Response {

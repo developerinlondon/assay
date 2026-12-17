@@ -149,6 +149,18 @@ pub async fn live_agent(
     if instance.status != "active" {
         return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
     }
+    if let Some(console) = ctx.console.as_deref() {
+        match crate::console::tenancy::lifecycle_block(console, &instance.tenant_id).await {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "the agent's tenant is suspended",
+                ));
+            }
+            Err(e) => return Err(lookup_failed(e)),
+        }
+    }
     let keys = store.list_keys(&instance.id).await.map_err(lookup_failed)?;
     let key_id = match claims.agent_key.as_deref() {
         Some(id) => {

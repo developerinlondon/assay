@@ -74,6 +74,8 @@ where
     // OIDC spec flows.
     #[cfg(feature = "auth-oidc-provider")]
     let r = r.merge(crate::oidc_provider::admin_router::<S>());
+    #[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
+    let r = r.merge(crate::console::routes::router::<S>());
     r
 }
 

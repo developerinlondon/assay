@@ -25,7 +25,7 @@ pub const ADMIN_KEY: &str = "admin-test-key";
 
 #[derive(Clone)]
 pub struct TestState {
-    auth: AuthCtx,
+    pub auth: AuthCtx,
 }
 
 impl FromRef<TestState> for AuthCtx {

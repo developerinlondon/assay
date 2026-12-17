@@ -104,7 +104,7 @@ pub fn document(title: &str, owner: Option<&str>, wide: bool, body: &str) -> Str
     let who = owner
         .map(|o| {
             format!(
-                r#"<span class="who">Signed in as <b>{}</b><br><a href="/auth/logout">Not you? Switch account</a></span>"#,
+                r#"<span class="who">Signed in as <b><!--email_off-->{}<!--/email_off--></b><br><a href="/auth/logout">Not you? Switch account</a></span>"#,
                 esc(o)
             )
         })
@@ -192,6 +192,12 @@ pub fn short_did(did: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_owner_email_is_shielded_from_edge_obfuscation() {
+        let page = document("t", Some("owner@example.com"), false, "");
+        assert!(page.contains("<!--email_off-->owner@example.com<!--/email_off-->"));
+    }
 
     #[test]
     fn csp_pins_exactly_the_inline_stylesheet() {

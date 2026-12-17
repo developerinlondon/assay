@@ -88,7 +88,8 @@ pub const MODULE_NAME: &str = "auth";
 ///      binary replaced the key). `approved` on `auth.subscriptions`.
 /// V18: `custody_transfer` on `auth.oidc_authorization_codes`: a custody
 ///      transfer the owner approved, applied only when the code is redeemed.
-pub const MIGRATION_VERSION: i32 = 18;
+/// V19: tenant console tables (see [`crate::console::schema`]).
+pub const MIGRATION_VERSION: i32 = 19;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1196,10 +1197,26 @@ pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 18] = [
-    PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-    PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15, PG_DDL_V16,
-    PG_DDL_V17, PG_DDL_V18,
+pub(crate) const PG_DDL_PACKS: [&str; 19] = [
+    PG_DDL_V1,
+    PG_DDL_V2,
+    PG_DDL_V3,
+    PG_DDL_V4,
+    PG_DDL_V5,
+    PG_DDL_V6,
+    PG_DDL_V7,
+    PG_DDL_V8,
+    PG_DDL_V9,
+    PG_DDL_V10,
+    PG_DDL_V11,
+    PG_DDL_V12,
+    PG_DDL_V13,
+    PG_DDL_V14,
+    PG_DDL_V15,
+    PG_DDL_V16,
+    PG_DDL_V17,
+    PG_DDL_V18,
+    crate::console::schema::PG_DDL_V19,
 ];
 
 /// Postgres migration runner.
@@ -1317,8 +1334,18 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
+    for (label, stmt) in crate::console::schema::SQLITE_DDL_V19_COLUMNS {
+        if let Err(e) = sqlx::query(stmt).execute(pool).await
+            && !format!("{e}").contains("duplicate column name")
+        {
+            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
+        }
+    }
     // After V16_COLUMNS: the key backfill reads `custody`.
-    for (label, stmt) in SQLITE_DDL_V17 {
+    for (label, stmt) in SQLITE_DDL_V17
+        .iter()
+        .chain(crate::console::schema::SQLITE_DDL_V19)
+    {
         sqlx::query(stmt)
             .execute(pool)
             .await

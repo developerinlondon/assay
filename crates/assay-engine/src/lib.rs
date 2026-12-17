@@ -362,6 +362,26 @@ async fn build_vault_ctx_sqlite(
     Ok(Some(ctx))
 }
 
+#[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
+async fn ensure_agentid_namespaces(
+    zanzibar: &dyn assay_auth::zanzibar::ZanzibarStore,
+) -> anyhow::Result<()> {
+    let defined = assay_auth::console::routes::namespaces::ensure_namespaces(zanzibar)
+        .await
+        .map_err(|e| anyhow::anyhow!("agentid zanzibar namespaces: {e}"))?;
+    if !defined.is_empty() {
+        tracing::info!(?defined, "defined missing AgentID zanzibar namespaces");
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "auth-zanzibar", not(feature = "auth-oidc-provider")))]
+async fn ensure_agentid_namespaces(
+    _: &dyn assay_auth::zanzibar::ZanzibarStore,
+) -> anyhow::Result<()> {
+    Ok(())
+}
+
 #[cfg(feature = "backend-postgres")]
 async fn build_auth_ctx_pg(
     cfg: &EngineConfig,
@@ -374,6 +394,7 @@ async fn build_auth_ctx_pg(
     ctx = ctx.with_agent_identity(std::sync::Arc::new(
         assay_auth::store::PostgresAgentIdentityStore::new(pool.clone()),
     ));
+    ctx = ctx.with_console(assay_auth::console::PostgresConsoleStore::new(pool.clone()).into_dyn());
 
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
@@ -435,6 +456,7 @@ async fn build_auth_ctx_pg(
         let zanzibar: Arc<dyn assay_auth::zanzibar::ZanzibarStore> = Arc::new(
             assay_auth::zanzibar::PostgresZanzibarStore::new(pool.clone()),
         );
+        ensure_agentid_namespaces(zanzibar.as_ref()).await?;
         ctx = ctx.with_zanzibar(zanzibar);
     }
 
@@ -495,6 +517,8 @@ async fn build_auth_ctx_pg(
         }
     }
 
+    migrate_human_subjects(&ctx).await?;
+    spawn_tenant_purge(ctx.clone());
     Ok(ctx)
 }
 
@@ -510,6 +534,7 @@ async fn build_auth_ctx_sqlite(
     ctx = ctx.with_agent_identity(std::sync::Arc::new(
         assay_auth::store::SqliteAgentIdentityStore::new(pool.clone()),
     ));
+    ctx = ctx.with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn());
 
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
@@ -568,6 +593,7 @@ async fn build_auth_ctx_sqlite(
     {
         let zanzibar: Arc<dyn assay_auth::zanzibar::ZanzibarStore> =
             Arc::new(assay_auth::zanzibar::SqliteZanzibarStore::new(pool.clone()));
+        ensure_agentid_namespaces(zanzibar.as_ref()).await?;
         ctx = ctx.with_zanzibar(zanzibar);
     }
 
@@ -626,6 +652,8 @@ async fn build_auth_ctx_sqlite(
         }
     }
 
+    migrate_human_subjects(&ctx).await?;
+    spawn_tenant_purge(ctx.clone());
     Ok(ctx)
 }
 
@@ -665,6 +693,42 @@ async fn discover_external_issuers(
 /// Issuer for JWTs minted via the `auth-jwt` module. Defaults to
 /// `<auth.public_url>/auth` when unset, matching where the auth
 /// router is mounted.
+#[cfg(feature = "auth-zanzibar")]
+async fn migrate_human_subjects(ctx: &assay_auth::AuthCtx) -> anyhow::Result<()> {
+    let n = assay_auth::principal::migrate_human_subjects(ctx)
+        .await
+        .map_err(|e| anyhow::anyhow!("rewrite human DID tuples: {e}"))?;
+    tracing::info!(
+        rewritten = n,
+        "zanzibar tuples naming a human by DID rewritten to user subjects"
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "auth-zanzibar"))]
+async fn migrate_human_subjects(_: &assay_auth::AuthCtx) -> anyhow::Result<()> {
+    Ok(())
+}
+
+/// Tenants past their deletion grace period are purged on a timer.
+#[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
+fn spawn_tenant_purge(ctx: assay_auth::AuthCtx) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            match assay_auth::console::routes::tenant::danger::purge_due(&ctx).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(purged = n, "purged deleted tenants"),
+                Err(e) => tracing::warn!(error = %e, "tenant purge"),
+            }
+        }
+    });
+}
+
+#[cfg(not(all(feature = "auth-zanzibar", feature = "auth-oidc-provider")))]
+fn spawn_tenant_purge(_: assay_auth::AuthCtx) {}
+
 /// Expired dynamic registrations and device codes are deleted here, not only
 /// on `/register`, so they cannot pile up when registration is off.
 #[cfg(feature = "auth-oidc-provider")]

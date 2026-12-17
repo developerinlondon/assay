@@ -1,0 +1,143 @@
+//! Persistence for tenant membership, invites, danger-zone confirmations,
+//! tenant state and notification preferences.
+
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Member {
+    pub tenant_id: String,
+    pub user_id: String,
+    pub role: String,
+    pub created_at: f64,
+    pub updated_at: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Invite {
+    pub id: String,
+    pub tenant_id: String,
+    #[serde(skip)]
+    pub code_hash: String,
+    pub role: String,
+    pub created_by: String,
+    pub created_at: f64,
+    pub expires_at: f64,
+    pub used_by: Option<String>,
+    pub used_at: Option<f64>,
+    pub revoked_at: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoleChange {
+    pub user_id: String,
+    /// `None` removes the member.
+    pub role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirmation {
+    pub token_hash: String,
+    pub tenant_id: String,
+    pub user_id: String,
+    pub action: String,
+    pub params: Value,
+    pub created_at: f64,
+    pub expires_at: f64,
+}
+
+pub const TENANT_PENDING_DELETION: &str = "pending_deletion";
+pub const TENANT_PURGING: &str = "purging";
+/// A `purging` claim this old belongs to a purger that died; the next
+/// purge takes it over.
+pub const STALE_PURGE_SECS: f64 = 600.0;
+pub const TENANT_DELETED: &str = "deleted";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TenantState {
+    pub tenant_id: String,
+    pub status: String,
+    pub delete_after: Option<f64>,
+    pub requested_by: String,
+    pub updated_at: f64,
+}
+
+#[async_trait::async_trait]
+pub trait TenancyStore: Send + Sync + 'static {
+    async fn list_members(&self, tenant_id: &str) -> anyhow::Result<Vec<Member>>;
+    async fn get_member(&self, tenant_id: &str, user_id: &str) -> anyhow::Result<Option<Member>>;
+    /// Insert or change a member's role.
+    async fn put_member(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        role: &str,
+        now: f64,
+    ) -> anyhow::Result<()>;
+    async fn delete_member(&self, tenant_id: &str, user_id: &str) -> anyhow::Result<bool>;
+    /// Add a member from an accepted invite: insert when absent, or revive a
+    /// removed (`none`) row. Never changes a live member's role, and never
+    /// gives the founder a row unless it was removed. `false` when nothing
+    /// changed.
+    async fn join_member(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        role: &str,
+        now: f64,
+    ) -> anyhow::Result<bool>;
+    async fn memberships(&self, user_id: &str) -> anyhow::Result<Vec<Member>>;
+    /// Apply role changes (`None` removes the member; for the founder it
+    /// stores `none`) and count owners in one serialised transaction.
+    /// Nothing changes, and the result is `false`, if a change names someone
+    /// who is not a member or no owner would remain.
+    async fn change_roles(
+        &self,
+        tenant_id: &str,
+        changes: &[RoleChange],
+        now: f64,
+    ) -> anyhow::Result<bool>;
+
+    async fn create_invite(&self, invite: &Invite) -> anyhow::Result<()>;
+    async fn list_invites(&self, tenant_id: &str) -> anyhow::Result<Vec<Invite>>;
+    async fn revoke_invite(&self, tenant_id: &str, id: &str, now: f64) -> anyhow::Result<bool>;
+    /// Claim an unused, unrevoked, unexpired invite for `user_id`. `None`
+    /// when no such invite exists or another redemption won.
+    async fn redeem_invite(
+        &self,
+        code_hash: &str,
+        user_id: &str,
+        now: f64,
+    ) -> anyhow::Result<Option<Invite>>;
+
+    async fn create_confirmation(&self, c: &Confirmation) -> anyhow::Result<()>;
+    /// Use a confirmation once. It must match the tenant, the user and the
+    /// action it was issued for, and be unexpired.
+    async fn consume_confirmation(
+        &self,
+        token_hash: &str,
+        tenant_id: &str,
+        user_id: &str,
+        action: &str,
+        now: f64,
+    ) -> anyhow::Result<Option<Confirmation>>;
+
+    async fn tenant_state(&self, tenant_id: &str) -> anyhow::Result<Option<TenantState>>;
+    async fn put_tenant_state(&self, state: &TenantState) -> anyhow::Result<()>;
+    /// Remove the state row only while it still has `status`.
+    async fn clear_tenant_state(&self, tenant_id: &str, status: &str) -> anyhow::Result<bool>;
+    /// Tenants due for purging: `pending_deletion` past their grace period,
+    /// and `purging` claims older than [`STALE_PURGE_SECS`].
+    async fn due_deletions(&self, now: f64) -> anyhow::Result<Vec<TenantState>>;
+    /// Claim a due tenant for purging (or take over a stale claim). `false`
+    /// when it was cancelled, is not due, or a live purger holds it.
+    async fn claim_deletion(&self, tenant_id: &str, now: f64) -> anyhow::Result<bool>;
+
+    async fn notification_prefs(&self, user_id: &str) -> anyhow::Result<Option<Value>>;
+    async fn put_notification_prefs(
+        &self,
+        user_id: &str,
+        prefs: &Value,
+        now: f64,
+    ) -> anyhow::Result<()>;
+}

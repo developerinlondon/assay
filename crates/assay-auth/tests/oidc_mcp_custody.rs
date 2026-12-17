@@ -59,6 +59,22 @@ async fn mcp_lab() -> Lab {
     mcp_lab_with(false).await
 }
 
+/// With a console store, so tenant roles and suspension apply.
+async fn mcp_lab_console() -> Lab {
+    let mut l = mcp_lab_with(false).await;
+    l.ctx = l
+        .ctx
+        .clone()
+        .with_console(assay_auth::console::SqliteConsoleStore::new(l.pool.clone()).into_dyn());
+    l.app = Router::new()
+        .nest("/auth", assay_auth::oidc_provider::spec_router::<State>())
+        .nest("/api", assay_auth::agent_identity::router::<State>())
+        .with_state(State {
+            auth: l.ctx.clone(),
+        });
+    l
+}
+
 /// Refresh store whose writes fail, so token issuance fails after the
 /// code was accepted.
 struct BrokenRefresh(Arc<dyn assay_auth::oidc_provider::OidcRefreshStore>);
@@ -264,7 +280,7 @@ fn code_of(redirect: &Page) -> String {
 /// Redeem the authorization code; returns the MCP token's subject DID.
 async fn redeem(l: &Lab, client: &str, redirect: &Page) -> String {
     assert_eq!(redirect.status, StatusCode::SEE_OTHER, "{}", redirect.body);
-    let code = code_of(&redirect);
+    let code = code_of(redirect);
     let r = token_for_code(l, client, &code).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let token: Value = serde_json::from_str(&r.body).unwrap();
@@ -660,4 +676,205 @@ async fn a_failed_issuance_after_the_transfer_says_what_happened() {
         r.body
     );
     assert_eq!(record(&l, &a.id).await["custody"], "engine");
+}
+
+async fn founder_becomes(l: &Lab, role: &str) {
+    for (user, r) in [(STRANGER, "owner"), (OWNER, role)] {
+        sqlx::query(
+            "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
+             VALUES (?, ?, ?, 0, 0)
+             ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = excluded.role",
+        )
+        .bind(OWNER)
+        .bind(user)
+        .bind(r)
+        .execute(&l.pool)
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_removed_founder_can_neither_see_nor_connect_its_old_agents() {
+    let l = mcp_lab_console().await;
+    let a = l.agent(OWNER, "Ada", 1).await;
+    let client = register(&l).await;
+    let r = approve(&l, OWNER, &client, &[("agent_name", "Engine")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    let engine_id: String =
+        sqlx::query_scalar("SELECT id FROM auth.agent_instances WHERE custody = 'engine'")
+            .fetch_one(&l.pool)
+            .await
+            .unwrap();
+    assert!(
+        consent_page(&l, OWNER, &client)
+            .await
+            .body
+            .contains(&engine_id)
+    );
+    founder_becomes(&l, "none").await;
+    let page = consent_page(&l, OWNER, &client).await;
+    assert!(!page.body.contains(&a.id), "no agent is offered");
+    assert!(
+        !page.body.contains(&engine_id),
+        "not even an engine-custodied one"
+    );
+    let r = approve(&l, OWNER, &client, &[("agent_name", "New")]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let r = approve(
+        &l,
+        OWNER,
+        &client,
+        &[("agent", &a.id), ("confirm_transfer", &a.id)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let custody: String =
+        sqlx::query_scalar("SELECT custody FROM auth.agent_instances WHERE id = ?")
+            .bind(&a.id)
+            .fetch_one(&l.pool)
+            .await
+            .unwrap();
+    assert_eq!(custody, "client");
+}
+
+#[tokio::test]
+async fn an_admin_connects_new_agents_but_only_an_owner_moves_a_key_held_one() {
+    let l = mcp_lab_console().await;
+    let a = l.agent(OWNER, "Ada", 1).await;
+    let client = register(&l).await;
+    founder_becomes(&l, "admin").await;
+    let page = consent_page(&l, OWNER, &client).await;
+    assert!(
+        !page.body.contains(&a.id),
+        "an admin is not offered key-held agents"
+    );
+    let r = approve(
+        &l,
+        OWNER,
+        &client,
+        &[("agent", &a.id), ("confirm_transfer", &a.id)],
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(record(&l, &a.id).await["custody"], "client");
+    let r = approve(&l, OWNER, &client, &[("agent_name", "Fresh")]).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_transfer_approved_by_an_owner_dies_if_the_owner_is_demoted_before_redemption() {
+    let l = mcp_lab_console().await;
+    let a = l.agent(OWNER, "Ada", 1).await;
+    let client = register(&l).await;
+    let redirect = approve(
+        &l,
+        OWNER,
+        &client,
+        &[("agent", &a.id), ("confirm_transfer", &a.id)],
+    )
+    .await;
+    assert_eq!(redirect.status, StatusCode::SEE_OTHER, "{}", redirect.body);
+    founder_becomes(&l, "admin").await;
+    let r = token_for_code(&l, &client, &code_of(&redirect)).await;
+    assert_ne!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        record(&l, &a.id).await["custody"],
+        "client",
+        "nothing moved"
+    );
+}
+
+#[tokio::test]
+async fn a_suspended_tenant_approves_nothing() {
+    let l = mcp_lab_console().await;
+    let client = register(&l).await;
+    sqlx::query(
+        "INSERT INTO auth.tenant_state (tenant_id, status, delete_after, requested_by, updated_at)
+         VALUES (?, 'pending_deletion', 9e12, ?, 0)",
+    )
+    .bind(OWNER)
+    .bind(OWNER)
+    .execute(&l.pool)
+    .await
+    .unwrap();
+    let r = approve(&l, OWNER, &client, &[("agent_name", "New")]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_removed_founder_cannot_approve_a_device() {
+    let l = mcp_lab_console().await;
+    let client = register(&l).await;
+    let start = send(
+        &l,
+        form_post(
+            "/auth/device_authorization",
+            "",
+            &[("client_id", &client), ("resource", RESOURCE)],
+        ),
+    )
+    .await;
+    let user_code = serde_json::from_str::<Value>(&start.body).unwrap()["user_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    founder_becomes(&l, "none").await;
+    let cookie = format!("assay_session=sess_{OWNER}");
+    let csrf = format!("csrf_{OWNER}");
+    let r = send(
+        &l,
+        form_post(
+            "/auth/device",
+            &cookie,
+            &[
+                ("csrf_token", &csrf),
+                ("user_code", &user_code),
+                ("decision", "allow"),
+                ("agent_name", "Headless"),
+            ],
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let stamped: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = ?")
+            .bind(OWNER)
+            .fetch_one(&l.pool)
+            .await
+            .unwrap();
+    assert_eq!(stamped, 0, "no agent was stamped");
+}
+
+#[tokio::test]
+async fn a_destructive_choice_is_never_preselected() {
+    let l = mcp_lab().await;
+    let a = l.agent(OWNER, "Storm", 1).await;
+    let client = register(&l).await;
+    let page = consent_page(&l, OWNER, &client).await;
+    assert!(
+        page.body
+            .contains(r#"<input type="radio" name="agent" value="new" checked>"#)
+    );
+    assert!(
+        page.body.contains(&format!(
+            r#"<input type="radio" name="agent" value="{}">"#,
+            a.id
+        )),
+        "the key-held agent is offered unchecked"
+    );
+    assert!(
+        page.body.contains(r#"autocomplete="off""#),
+        "browsers must not restore an old pick"
+    );
+    let unconfirmed = approve(&l, OWNER, &client, &[("agent", &a.id)]).await;
+    assert_eq!(unconfirmed.status, StatusCode::BAD_REQUEST);
+    assert!(
+        unconfirmed.body.contains(&format!(
+            r#"<input type="radio" name="agent" value="{}" checked>"#,
+            a.id
+        )),
+        "the re-render keeps exactly what the owner chose"
+    );
+    assert!(!unconfirmed.body.contains(r#"value="new" checked"#));
 }

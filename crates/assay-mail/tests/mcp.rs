@@ -141,6 +141,113 @@ async fn a_revoked_instance_is_refused_before_its_token_expires() {
 }
 
 #[tokio::test]
+async fn a_disconnected_client_loses_its_live_access_token_at_once() {
+    let l = lab().await;
+    let before = l
+        .world
+        .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert_eq!(before.status, StatusCode::OK);
+    let mcp = l
+        .world
+        .auth
+        .oidc_provider
+        .as_ref()
+        .unwrap()
+        .mcp
+        .as_ref()
+        .unwrap();
+    let client_id = common::mcp::client().client_id;
+    assert!(mcp.store.disconnect("usr_a", &client_id).await.unwrap());
+    let after = l
+        .world
+        .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert_challenge(&after, Some("invalid_token"));
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+
+    mcp.store
+        .reserve_connection(
+            "usr_a",
+            &client_id,
+            "static",
+            assay_mail::ids::now_secs() + 5.0,
+        )
+        .await
+        .unwrap();
+    let reconnected = l
+        .world
+        .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert_challenge(&reconnected, Some("invalid_token"));
+}
+
+#[tokio::test]
+async fn an_mcp_request_records_the_agents_last_seen_at_most_once_a_minute() {
+    let l = lab().await;
+    let seen = |l: &Lab| {
+        let pool = l.world.pool.clone();
+        let id = l.agent.instance_id.clone();
+        async move {
+            sqlx::query_scalar::<_, f64>(
+                "SELECT last_seen_at FROM auth.agent_last_seen WHERE instance_id = ?",
+            )
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert!(seen(&l).await.is_none());
+    l.world
+        .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    let first = seen(&l).await.expect("recorded");
+    sqlx::query("UPDATE auth.agent_last_seen SET last_seen_at = 1")
+        .execute(&l.world.pool)
+        .await
+        .unwrap();
+    l.world
+        .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert_eq!(
+        seen(&l).await,
+        Some(1.0),
+        "a second request inside the minute writes nothing"
+    );
+    assert!(first > 1.0);
+}
+
+#[tokio::test]
+async fn a_tenant_pending_deletion_gets_no_mcp_access_or_new_tokens() {
+    let l = lab().await;
+    sqlx::query(
+        "INSERT INTO auth.tenant_state (tenant_id, status, delete_after, requested_by, updated_at)
+         VALUES ('usr_a', 'pending_deletion', 9e12, 'usr_a', 0)",
+    )
+    .execute(&l.world.pool)
+    .await
+    .unwrap();
+    let r = l
+        .world
+        .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert_challenge(&r, Some("invalid_token"));
+    let issued = assay_auth::oidc_provider::mcp::grant::issue_tokens(
+        &l.world.auth,
+        &common::mcp::client(),
+        &l.agent.did,
+        &["mail".to_string()],
+    )
+    .await;
+    assert_eq!(
+        issued.status(),
+        StatusCode::BAD_REQUEST,
+        "no fresh token, by code or refresh"
+    );
+}
+
+#[tokio::test]
 async fn claims_must_name_the_instance_the_subject_resolves_to() {
     let l = lab().await;
     let other_tenant = l

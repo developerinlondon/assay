@@ -184,7 +184,7 @@ async fn caller_tenant(
             "service endpoints need an agent or user identity",
         ));
     }
-    Ok(caller.user_id)
+    crate::console::tenancy::managed_tenant(ctx.console.as_deref(), headers, &caller.user_id).await
 }
 
 /// Private endpoints of a service, for its own tenant and for tenants with

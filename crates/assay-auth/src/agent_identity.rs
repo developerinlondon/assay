@@ -76,7 +76,12 @@ async fn tenant_id(
                     "machine tokens cannot manage agent identities",
                 ));
             }
-            Ok(caller.user_id)
+            crate::console::tenancy::managed_tenant(
+                ctx.console.as_deref(),
+                headers,
+                &caller.user_id,
+            )
+            .await
         }
         CallerSource::AdminApiKey => Err(err(
             StatusCode::FORBIDDEN,
@@ -85,7 +90,7 @@ async fn tenant_id(
     }
 }
 
-pub(crate) fn identity_store(ctx: &AuthCtx) -> Result<Arc<dyn AgentIdentityStore>, Box<Response>> {
+pub fn identity_store(ctx: &AuthCtx) -> Result<Arc<dyn AgentIdentityStore>, Box<Response>> {
     ctx.agent_identity.clone().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -331,7 +336,7 @@ async fn list_instances(
     };
     match crate::agent_lifecycle::profile::records_for_tenant(store.as_ref(), &tenant, &rows).await
     {
-        Ok(records) => Json(records).into_response(),
+        Ok(records) => with_last_seen(&ctx, &tenant, &records).await,
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("list instances: {e}"),
@@ -360,12 +365,29 @@ async fn get_instance(
         }
     };
     match crate::agent_lifecycle::profile::record_for(store.as_ref(), &row).await {
-        Ok(record) => Json(record).into_response(),
+        Ok(record) => with_last_seen(&ctx, &tenant, &record).await,
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("get instance: {e}"),
         ),
     }
+}
+
+async fn with_last_seen<T: serde::Serialize>(ctx: &AuthCtx, tenant: &str, records: &T) -> Response {
+    let mut value = match serde_json::to_value(records) {
+        Ok(v) => v,
+        Err(e) => {
+            return *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("encode instances: {e}"),
+            );
+        }
+    };
+    #[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
+    crate::console::routes::last_seen::annotate(ctx, tenant, &mut value).await;
+    #[cfg(not(all(feature = "auth-oidc-provider", feature = "auth-zanzibar")))]
+    let _ = (ctx, tenant);
+    Json(value).into_response()
 }
 
 const MAX_SKILLS_MANIFEST_ENTRIES: usize = 64;
@@ -435,7 +457,7 @@ async fn build_recovery_bundle(
         None => (Value::Null, false, Some("unavailable")),
         Some(reader) => match reader.read_profile(&instance.did, &instance.id).await {
             Ok(Some(raw)) if raw.len() <= PROFILE_MAX_BYTES => {
-                let value = serde_json::from_str(&raw).unwrap_or_else(|_| Value::String(raw));
+                let value = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
                 (value, true, None)
             }
             Ok(Some(_)) => (Value::Null, false, Some("too_large")),
@@ -1031,6 +1053,9 @@ fn parse_statement(statement: &str, did: &str, now: i64) -> Result<(), Box<Respo
 struct ExchangeOutcome {
     token: String,
     grants: Vec<String>,
+    tenant_id: String,
+    instance_id: String,
+    key_id: String,
 }
 
 #[cfg(feature = "auth-jwt")]
@@ -1142,7 +1167,7 @@ async fn exchange_with_key(
         instance_id: instance.id.clone(),
         blueprint_id: instance.blueprint_id.clone(),
         grants: blueprint.grants.clone(),
-        agent_key: Some(key_id),
+        agent_key: Some(key_id.clone()),
         iat: now_u,
         exp: now_u + MACHINE_TOKEN_TTL_SECS as u64,
     };
@@ -1155,6 +1180,9 @@ async fn exchange_with_key(
     Ok(ExchangeOutcome {
         token,
         grants: blueprint.grants,
+        tenant_id: instance.tenant_id,
+        instance_id: instance.id,
+        key_id,
     })
 }
 
@@ -1183,15 +1211,43 @@ async fn exchange_token(
     )
     .await
     {
-        Ok(out) => Json(json!({
-            "access_token": out.token,
-            "token_type": "Bearer",
-            "expires_in": MACHINE_TOKEN_TTL_SECS,
-            "did": body.did,
-            "grants": out.grants,
-        }))
-        .into_response(),
-        Err(r) => *r,
+        Ok(out) => {
+            if let Some(console) = ctx.console.as_deref()
+                && !matches!(
+                    crate::console::tenancy::lifecycle_block(console, &out.tenant_id).await,
+                    Ok(None)
+                )
+            {
+                return *err(StatusCode::FORBIDDEN, "the agent's tenant is suspended");
+            }
+            crate::agent_lifecycle::exchange_audit::succeeded(
+                &ctx,
+                &body.did,
+                &out.tenant_id,
+                &out.instance_id,
+                &out.key_id,
+            )
+            .await;
+            Json(json!({
+                "access_token": out.token,
+                "token_type": "Bearer",
+                "expires_in": MACHINE_TOKEN_TTL_SECS,
+                "did": body.did,
+                "grants": out.grants,
+            }))
+            .into_response()
+        }
+        Err(r) => {
+            crate::agent_lifecycle::exchange_audit::refused(
+                &ctx,
+                store.as_ref(),
+                &body.did,
+                body.key_id.as_deref(),
+                r.status(),
+            )
+            .await;
+            *r
+        }
     }
 }
 
@@ -1334,11 +1390,14 @@ async fn install_subscription(
     subscriber_tenant: &str,
     service_tenant: &str,
     service_slug: &str,
-    plan: Option<String>,
-    limits: Option<Value>,
-    billing_ref: Option<String>,
+    terms: InstallBody,
     now: f64,
 ) -> Result<crate::store::Subscription, Box<Response>> {
+    let InstallBody {
+        plan,
+        limits,
+        billing_ref,
+    } = terms;
     let service = store
         .get_instance_by_slug(service_tenant, service_slug)
         .await
@@ -1365,7 +1424,7 @@ async fn install_subscription(
                 &format!("list subscriptions: {e}"),
             )
         })?;
-    if existing.iter().any(|s| s.status == "active") {
+    if existing.iter().any(|s| s.status != "revoked") {
         return Err(err(
             StatusCode::CONFLICT,
             "subscription already active for this service",
@@ -1470,9 +1529,7 @@ async fn install_service_subscription(
         &tenant,
         &service_tenant,
         &service_slug,
-        body.plan,
-        body.limits,
-        body.billing_ref,
+        body,
         now_secs(),
     )
     .await
@@ -1546,8 +1603,15 @@ async fn service_entitlements(
     };
     let caller_is_machine =
         matches!(caller.source, CallerSource::Jwt) && caller.user_id.starts_with("did:web:");
+    let caller_id = if caller_is_machine {
+        Some(caller.user_id.clone())
+    } else {
+        crate::console::tenancy::managed_tenant(ctx.console.as_deref(), &headers, &caller.user_id)
+            .await
+            .ok()
+    };
     let allowed = !matches!(caller.source, CallerSource::AdminApiKey)
-        && entitlement_authorized(&caller.user_id, caller_is_machine, &service);
+        && caller_id.is_some_and(|id| entitlement_authorized(&id, caller_is_machine, &service));
     if !allowed {
         return *err(
             StatusCode::FORBIDDEN,
@@ -2373,9 +2437,11 @@ mod tests {
             "usr_a",
             "usr_b",
             "peg000000001",
-            None,
-            Some(json!([1, 2])),
-            None,
+            InstallBody {
+                plan: None,
+                limits: Some(json!([1, 2])),
+                billing_ref: None,
+            },
             1000.0,
         )
         .await
@@ -2387,9 +2453,11 @@ mod tests {
             "usr_a",
             "usr_b",
             "zzzzzzzzzzzz",
-            None,
-            None,
-            None,
+            InstallBody {
+                plan: None,
+                limits: None,
+                billing_ref: None,
+            },
             1000.0,
         )
         .await
@@ -2401,9 +2469,11 @@ mod tests {
             "usr_a",
             "usr_b",
             "peg000000001",
-            Some("team".to_string()),
-            Some(json!({ "seats": 5 })),
-            Some("cus_1".to_string()),
+            InstallBody {
+                plan: Some("team".to_string()),
+                limits: Some(json!({ "seats": 5 })),
+                billing_ref: Some("cus_1".to_string()),
+            },
             1000.0,
         )
         .await
@@ -2419,9 +2489,11 @@ mod tests {
             "usr_a",
             "usr_b",
             "peg000000001",
-            None,
-            None,
-            None,
+            InstallBody {
+                plan: None,
+                limits: None,
+                billing_ref: None,
+            },
             1001.0,
         )
         .await
@@ -2447,9 +2519,11 @@ mod tests {
             "usr_a",
             "usr_b",
             "peg000000001",
-            None,
-            None,
-            None,
+            InstallBody {
+                plan: None,
+                limits: None,
+                billing_ref: None,
+            },
             1000.0,
         )
         .await
@@ -2494,9 +2568,11 @@ mod tests {
             "usr_a",
             "usr_b",
             "peg000000001",
-            None,
-            None,
-            None,
+            InstallBody {
+                plan: None,
+                limits: None,
+                billing_ref: None,
+            },
             1003.0,
         )
         .await

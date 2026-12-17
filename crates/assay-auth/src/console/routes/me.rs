@@ -1,0 +1,278 @@
+//! Self-service sessions and passkeys for the signed-in owner. A session is
+//! named by a hash of its id, never the id: the id is the cookie secret.
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Json, Response};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::audit::{Event, record};
+use super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use crate::agent_lifecycle::proof::sha256_hex;
+use crate::ctx::AuthCtx;
+use crate::state::AdminApiKeys;
+use crate::store::Session;
+
+const MAX_PASSKEY_NAME_CHARS: usize = 64;
+
+fn handle(session_id: &str) -> String {
+    sha256_hex(session_id)[..24].to_string()
+}
+
+async fn live_sessions(ctx: &AuthCtx, user_id: &str) -> Result<Vec<Session>, Box<Response>> {
+    let now = now_secs();
+    Ok(ctx
+        .sessions
+        .list_for_user(user_id)
+        .await
+        .map_err(|e| internal("list sessions", e))?
+        .into_iter()
+        .filter(|s| s.expires_at > now)
+        .collect())
+}
+
+async fn me(
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    headers: &HeaderMap,
+) -> Result<Owner, Box<Response>> {
+    owner(headers, ctx, keys, Access::Account).await
+}
+
+pub async fn sessions(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    flatten(
+        async {
+            let owner = me(&ctx, &keys, &headers).await?;
+            let current = owner.session_id().map(handle);
+            let rows: Vec<_> = live_sessions(&ctx, &owner.tenant_id)
+                .await?
+                .iter()
+                .map(|s| {
+                    let id = handle(&s.id);
+                    json!({
+                        "id": id,
+                        "created_at": s.created_at,
+                        "expires_at": s.expires_at,
+                        "current": current.as_deref() == Some(id.as_str()),
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "sessions": rows })).into_response())
+        }
+        .await,
+    )
+}
+
+async fn session_event(ctx: &AuthCtx, owner: &Owner, action: &str, count: usize) {
+    record(
+        ctx,
+        Event::new(&owner.tenant_id, "account", action, &owner.actor())
+            .detail(json!({ "revoked": count })),
+    )
+    .await;
+}
+
+pub async fn revoke_session(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    flatten(
+        async {
+            let owner = me(&ctx, &keys, &headers).await?;
+            let target = live_sessions(&ctx, &owner.tenant_id)
+                .await?
+                .into_iter()
+                .find(|s| handle(&s.id) == id)
+                .ok_or_else(|| fail(StatusCode::NOT_FOUND, "session not found"))?;
+            ctx.sessions
+                .delete(&target.id)
+                .await
+                .map_err(|e| internal("delete session", e))?;
+            session_event(&ctx, &owner, "session.revoke", 1).await;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        .await,
+    )
+}
+
+/// Sign out everywhere else: every session but the one making the call.
+pub async fn revoke_others(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    flatten(
+        async {
+            let owner = me(&ctx, &keys, &headers).await?;
+            let mut revoked = 0;
+            for s in live_sessions(&ctx, &owner.tenant_id).await? {
+                if Some(s.id.as_str()) == owner.session_id() {
+                    continue;
+                }
+                if ctx
+                    .sessions
+                    .delete(&s.id)
+                    .await
+                    .map_err(|e| internal("delete session", e))?
+                {
+                    revoked += 1;
+                }
+            }
+            session_event(&ctx, &owner, "session.revoke_others", revoked).await;
+            Ok(Json(json!({ "revoked": revoked })).into_response())
+        }
+        .await,
+    )
+}
+
+fn passkey_id(credential_id: &[u8]) -> String {
+    data_encoding::BASE64URL_NOPAD.encode(credential_id)
+}
+
+fn decode_passkey_id(raw: &str) -> Result<Vec<u8>, Box<Response>> {
+    data_encoding::BASE64URL_NOPAD
+        .decode(raw.as_bytes())
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "passkey not found"))
+}
+
+pub async fn passkeys(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    flatten(
+        async {
+            let owner = me(&ctx, &keys, &headers).await?;
+            let names = console_store(&ctx)?
+                .passkey_names(&owner.tenant_id)
+                .await
+                .map_err(|e| internal("passkey names", e))?;
+            let rows: Vec<_> = ctx
+                .users
+                .list_passkeys(&owner.tenant_id)
+                .await
+                .map_err(|e| internal("list passkeys", e))?
+                .iter()
+                .map(|p| {
+                    let name = names
+                        .iter()
+                        .find(|(id, _)| id == &p.credential_id)
+                        .map(|(_, n)| n.clone());
+                    json!({
+                        "id": passkey_id(&p.credential_id),
+                        "name": name,
+                        "created_at": p.created_at,
+                        "transports": p.transports,
+                    })
+                })
+                .collect();
+            Ok(Json(json!({ "passkeys": rows })).into_response())
+        }
+        .await,
+    )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenameBody {
+    pub name: String,
+}
+
+pub async fn rename_passkey(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<RenameBody>,
+) -> Response {
+    flatten(
+        async {
+            let owner = me(&ctx, &keys, &headers).await?;
+            let name = body.name.trim();
+            if name.is_empty()
+                || name.chars().count() > MAX_PASSKEY_NAME_CHARS
+                || name.chars().any(char::is_control)
+            {
+                return Err(fail(
+                    StatusCode::BAD_REQUEST,
+                    "name must be 1 to 64 printable characters",
+                ));
+            }
+            let credential = decode_passkey_id(&id)?;
+            let renamed = console_store(&ctx)?
+                .rename_passkey(&owner.tenant_id, &credential, name)
+                .await
+                .map_err(|e| internal("rename passkey", e))?;
+            if !renamed {
+                return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
+            }
+            passkey_event(&ctx, &owner, "passkey.rename", &id).await;
+            Ok(Json(json!({ "id": id, "name": name })).into_response())
+        }
+        .await,
+    )
+}
+
+async fn passkey_event(ctx: &AuthCtx, owner: &Owner, action: &str, id: &str) {
+    record(
+        ctx,
+        Event::new(&owner.tenant_id, "account", action, &owner.actor()).subject(id),
+    )
+    .await;
+}
+
+/// Removing the last passkey of an account with no password would lock the
+/// owner out, so it is refused.
+pub async fn remove_passkey(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    flatten(remove_passkey_inner(&ctx, &keys, &headers, &id).await)
+}
+
+async fn remove_passkey_inner(
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    headers: &HeaderMap,
+    id: &str,
+) -> Reply {
+    let owner = me(ctx, keys, headers).await?;
+    let credential = decode_passkey_id(id)?;
+    let all = ctx
+        .users
+        .list_passkeys(&owner.tenant_id)
+        .await
+        .map_err(|e| internal("list passkeys", e))?;
+    if !all.iter().any(|p| p.credential_id == credential) {
+        return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
+    }
+    let has_password = ctx
+        .users
+        .get_password_hash(&owner.tenant_id)
+        .await
+        .map_err(|e| internal("load password", e))?
+        .is_some();
+    if all.len() == 1 && !has_password {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "this is your only way to sign in; set a password or add another passkey first",
+        ));
+    }
+    let removed = console_store(ctx)?
+        .delete_passkey(&owner.tenant_id, &credential)
+        .await
+        .map_err(|e| internal("delete passkey", e))?;
+    if !removed {
+        return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
+    }
+    passkey_event(ctx, &owner, "passkey.remove", id).await;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}

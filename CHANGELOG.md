@@ -2,6 +2,62 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.5 — 2026-12-17
+
+### Added
+
+- **Tenant console backend.** Depends on assay-auth 0.7.3 and assay-mail 0.2.1 below. Schema V19 runs at boot and only adds tables and one column; it backfills MCP client connections from live refresh tokens. Boot defines the AgentID Zanzibar namespaces that are missing, and an hourly task purges tenants whose deletion grace period has passed. See `docs/agentid-console.md`.
+
+## assay-auth 0.7.3 — 2026-12-17
+
+### Added
+
+- **Groups and grants for a tenant** under `/api/v1/engine/auth`: groups of agents, the owner and other groups (one level of nesting, same tenant only); `message_send` grants on an agent and `consumer` grants on an owned or subscribed service, to an agent, a user or a group userset; agent grant requests (`POST /grant-requests`, machine token) that wait for an admin to approve or deny; and `GET /access`, which lists who can reach an object, or what a principal can do, with the path (direct, group, nested group) that grants each entry.
+- **Tenant audit feed** `GET /audit` (filters `kind`, `agent`, `outcome`, `since`; keyset `cursor`; `format=csv`) and `GET /audit/summary` (`denied_24h`). Token exchanges, with their key id, grant and group changes, identity events, mail sends and refusals, sessions, passkeys, tokens, clients, subscriptions, members and danger-zone actions land in it. Repeated refusals collapse into one row with a count.
+- **Self-service sessions and passkeys:** `GET/DELETE /me/sessions[/{id}]` (sessions are named by a hash, never the cookie value), `GET /me/passkeys`, `PATCH/DELETE /me/passkeys/{id}`. Removing the only sign-in method is refused.
+- **Personal access tokens** `aid_pat_…`: shown once, SHA-256 at rest, bound to one tenant, scopes `audit:read`, `grants:read`, `grants:write`, `mail:read`, expiry up to 365 days, revocable. Accepted only by console routes that name a scope.
+- **Connected OAuth and MCP clients:** `GET /me/clients` and `DELETE /me/clients/{client_id}`, which revokes the client's refresh tokens for the tenant's agents. Every MCP request also checks that the client is still connected and that its token was issued after the connection was made, so a disconnect stops live access tokens at once.
+- **Members, roles and invites:** `owner`, `admin`, `member`; invites with hashed, single-use, expiring codes, honoured only while their creator may still issue that role; only an owner changes roles; the last owner can be neither demoted nor removed (role changes and the owner count run in one serialised transaction). The mail human principal, the owner mail shortcut, service endpoints and entitlements check the current role rather than treating a user id as its tenant's owner. A member picks the tenant with the `x-agentid-tenant` header; the agent identity routes honour it and need `admin` or `owner`.
+- **Danger zone:** rotate every agent key, revoke every agent, transfer ownership, delete the tenant (founder only). Each needs a five-minute confirm token bound to the action, tenant and user, spent once. Deletion suspends the tenant, including OAuth token issuance and MCP requests, for a grace period the owner can cancel; the purge claims the tenant first so a cancel that came first wins.
+- **Grant vocabulary** `GET /grants/vocabulary`: grantable relations with their object and subject types, roles and token scopes, from the one table write validation uses.
+- **Notification preferences** `GET/PUT /me/notifications` (event by channel matrix, quiet hours). Stored only; no delivery yet.
+- **Subscription pause and resume** (`POST /subscriptions/{id}/pause`, `/resume`). A paused subscription drops out of the service's entitlements.
+- `last_seen_at` and `last_seen_key_id` on agent instance records: from each machine-token exchange, and for OAuth-connected agents from their authenticated MCP requests (at most one write per instance and minute on each node; no key id).
+- `assay_auth::principal`: the AgentID principal resolver and its Zanzibar subject mapping, moved from assay-mail.
+
+### Changed
+
+- OAuth and MCP approvals (browser consent and device) and the agents they offer need the admin or owner role in a tenant that is not suspended, and act in the tenant that rule returns. A custody transfer of a key-held agent needs the owner role, checked when it is approved and again when the authorization code is redeemed.
+- A purge whose process died part-way (a `purging` claim older than ten minutes) is taken over by the next purge; purging is safe to repeat.
+- Accepting an invite only inserts a member or revives a removed one, so it can never change a live member's role.
+- Machine tokens of a tenant that is scheduled for deletion or being purged are refused on every request, not only at exchange.
+- An identity event and its tenant-audit mirror are written in one transaction.
+- Re-approving a connected client marks the connection as reserved instead of clearing its bound agent, so a refused or unconfirmed re-approval leaves the connection as it was.
+- The consent form opts out of browser form-state restore (`autocomplete="off"`), so a key-held agent, whose choice opens the custody transfer, is never shown pre-selected; the server pre-selects only "New agent", or on a re-render the agent the owner chose.
+- The signed-in owner's email on sign-in and consent pages is wrapped in `<!--email_off-->` markers, so an edge email-obfuscation feature cannot replace it.
+
+- **Breaking:** humans are Zanzibar subjects `user:<user id>`. Existing tuples naming a human as `agentid_agent:<human DID>` are rewritten at boot (see the upgrade notes).
+- **Breaking:** `ConsoleStore` and `TenancyStore` are new traits; `AuthCtx` gains `console` (`with_console`). Without a console store the console routes answer 503.
+- Metadata-document MCP clients are capped at 20 live connections per tenant, counted from the tenant's own rows, written first and counted second so concurrent approvals cannot overshoot. A refused approval names the cap and points at disconnecting a client.
+- A subscription that is paused, not only one that is active, blocks a second install of the same service.
+- `McpStore` gains connection methods with default implementations that return an error.
+
+### Upgrade notes
+
+- An MCP access token is honoured only while its client has a connection row. Rows are backfilled from live refresh tokens; a client connected before this release without a refresh token must authorize again once its current access token is refused.
+
+- Engine boot rewrites every tuple whose subject is a human's DID (`agentid_agent:<human DID>`) to `user:<user id>` (`assay_auth::principal::migrate_human_subjects`) and logs the count. It is idempotent; agent DIDs and DIDs that match no user are left alone.
+
+## assay-mail 0.2.1 — 2026-12-17
+
+### Added
+
+- **Owner view of agents' mail:** `GET /owner/unread`, `GET /owner/agents/{id}/inbox`, `/threads/{thread_id}`, `/messages/{id}`, read-only (nothing is marked read or acked) and scoped to the caller's tenant. Needs `admin` or `owner`, or a token with `mail:read`.
+- Sends and refused sends are written to the sender's tenant audit feed.
+
+### Changed
+
+- The principal resolver now lives in `assay_auth::principal`; `assay_mail::principal` re-exports it. Human senders are checked as `user:<user id>`.
 ## assay-engine 0.7.4 — 2026-12-17
 
 ### Fixed
