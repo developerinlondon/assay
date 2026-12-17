@@ -12,7 +12,7 @@ cargo=${CARGO:-cargo}
 
 work=$(mktemp -d)
 pid=
-trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$work"' EXIT
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -rf "$work"' EXIT
 
 curl -fsSL -o "$work/silo.deb" "https://github.com/pgsty/silo/releases/download/$release/$deb"
 echo "$sha256  $work/silo.deb" | sha256sum -c -
