@@ -454,6 +454,11 @@ async fn an_upload_runs_its_whole_lifecycle_on_postgres_pg() {
     assert_eq!(s.prune_rates(1.0).await.unwrap(), 1);
     s.put_marker("p", "m1", now_secs()).await.unwrap();
     assert_eq!(s.marker("p").await.unwrap().as_deref(), Some("m1"));
+    s.put_marker("p", "pending:m2", now_secs()).await.unwrap();
+    assert!(!s.confirm_marker("p", "m1", now_secs()).await.unwrap());
+    assert!(s.confirm_marker("p", "m2", now_secs()).await.unwrap());
+    assert!(s.confirm_marker("p", "m2", now_secs()).await.unwrap());
+    assert_eq!(s.marker("p").await.unwrap().as_deref(), Some("m2"));
     assert_eq!(s.alert_level("t:t1").await.unwrap(), 0);
     s.set_alert_level("t:t1", 80, now_secs()).await.unwrap();
     assert_eq!(s.alert_level("t:t1").await.unwrap(), 80);
@@ -880,5 +885,28 @@ async fn purge_waiting_on_teardown_does_not_revive_the_tenant_pg() {
         rows, 0,
         "a closed tenant must not reappear for another teardown"
     );
+    scratch.drop_db().await;
+}
+
+#[tokio::test]
+async fn concurrent_marker_claims_agree_pg() {
+    let Some((scratch, s)) = store().await else {
+        return;
+    };
+    let claims: Vec<_> = (0..8)
+        .map(|i| {
+            let st = s.clone();
+            tokio::spawn(async move {
+                st.claim_marker("agid-pg", &format!("pending:{i}"), now_secs())
+                    .await
+                    .unwrap()
+            })
+        })
+        .collect();
+    let mut won = std::collections::BTreeSet::new();
+    for c in claims {
+        won.insert(c.await.unwrap());
+    }
+    assert_eq!(won.len(), 1, "every replica reads back one claim: {won:?}");
     scratch.drop_db().await;
 }

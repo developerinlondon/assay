@@ -39,6 +39,20 @@ pub struct MemoryStore {
     pub creates: AtomicU32,
     /// `complete` calls made, for idempotency tests.
     pub completes: AtomicU32,
+    /// Pause points for interleaving tests, taken in order by the first
+    /// matching call.
+    #[doc(hidden)]
+    pub gates: Mutex<Vec<Gate>>,
+}
+
+/// A call to `op` (`get_stream` after its lookup, `put_small:before` or
+/// `put_small` after its write) signals
+/// `reached`, then waits for `release`.
+#[doc(hidden)]
+pub struct Gate {
+    pub op: &'static str,
+    pub reached: std::sync::Arc<tokio::sync::Notify>,
+    pub release: std::sync::Arc<tokio::sync::Notify>,
 }
 
 fn arg<'a>(url: &'a str, name: &str) -> Option<&'a str> {
@@ -49,6 +63,20 @@ fn arg<'a>(url: &'a str, name: &str) -> Option<&'a str> {
 impl MemoryStore {
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    async fn gate(&self, op: &str) {
+        let gate = {
+            let mut gates = self.gates.lock().unwrap_or_else(|e| e.into_inner());
+            gates
+                .iter()
+                .position(|g| g.op == op)
+                .map(|i| gates.remove(i))
+        };
+        if let Some(g) = gate {
+            g.reached.notify_one();
+            g.release.notified().await;
+        }
     }
 
     fn maybe_fail(&self) -> StoreResult<()> {
@@ -198,9 +226,9 @@ impl ObjectStore for MemoryStore {
 
     async fn get_stream(&self, key: &str, from: u64) -> StoreResult<ByteStream> {
         self.maybe_fail()?;
-        let body = self
-            .object(key)
-            .ok_or_else(|| StoreError::classify(404, "NoSuchKey"))?;
+        let found = self.object(key);
+        self.gate("get_stream").await;
+        let body = found.ok_or_else(|| StoreError::classify(404, "NoSuchKey"))?;
         let from = if self.ignore_range.load(Ordering::SeqCst) {
             0
         } else {
@@ -248,9 +276,11 @@ impl ObjectStore for MemoryStore {
 
     async fn put_small(&self, key: &str, body: Vec<u8>) -> StoreResult<()> {
         self.maybe_fail()?;
+        self.gate("put_small:before").await;
         self.lock()
             .objects
             .insert(key.to_string(), (body, now_secs()));
+        self.gate("put_small").await;
         Ok(())
     }
 

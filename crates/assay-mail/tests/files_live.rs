@@ -365,10 +365,11 @@ async fn six_hundred_mib_over_a_lossy_link() {
         "downloaded bytes match"
     );
     eprintln!(
-        "LOSSY_E2E size={size} parts={count} dropped_mid_body={dropped_n} skipped={skipped_n} upload_s={:.0} verified_s={:.0} total_s={:.0}",
+        "LOSSY_E2E size={size} parts={count} dropped_mid_body={dropped_n} skipped={skipped_n} upload_s={:.0} verified_s={:.0} total_s={:.0} verify_only_s={:.1}",
         uploaded.as_secs_f64(),
         verified.as_secs_f64(),
-        started.elapsed().as_secs_f64()
+        started.elapsed().as_secs_f64(),
+        (verified - uploaded).as_secs_f64()
     );
     let del = world
         .call(Who::Token(&phone), "DELETE", &format!("/files/{id}"), None)

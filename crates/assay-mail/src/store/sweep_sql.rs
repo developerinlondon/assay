@@ -39,6 +39,14 @@ pub trait SweepStore: UploadStore {
     async fn prune_uploads(&self, before: f64) -> anyhow::Result<u64>;
     async fn marker(&self, prefix: &str) -> anyhow::Result<Option<String>>;
     async fn put_marker(&self, prefix: &str, marker_id: &str, now: f64) -> anyhow::Result<()>;
+    /// Insert `marker_id` only if the prefix has no marker yet; the stored
+    /// marker either way, so replicas racing at first boot agree on one.
+    async fn claim_marker(&self, prefix: &str, marker_id: &str, now: f64)
+    -> anyhow::Result<String>;
+    /// Confirm `pending:<marker_id>` as `marker_id`. False when the row now
+    /// holds a different marker, which is left as it is.
+    async fn confirm_marker(&self, prefix: &str, marker_id: &str, now: f64)
+    -> anyhow::Result<bool>;
     async fn fence_tenant(&self, tenant_id: &str, now: f64) -> anyhow::Result<()>;
     async fn is_fenced(&self, tenant_id: &str) -> anyhow::Result<bool>;
     /// After the fence: abort every live session and queue every object
@@ -242,6 +250,48 @@ macro_rules! sweep_store {
                 .await
                 .context("put marker")?;
                 Ok(())
+            }
+
+            async fn claim_marker(
+                &self,
+                prefix: &str,
+                marker_id: &str,
+                now: f64,
+            ) -> anyhow::Result<String> {
+                let sql = $sql;
+                sqlx::query(&sql(
+                    "INSERT INTO mail.files_deployment (prefix, marker_id, created_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (prefix) DO NOTHING",
+                ))
+                .bind(prefix)
+                .bind(marker_id)
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .context("claim marker")?;
+                self.marker(prefix)
+                    .await?
+                    .context("the claimed marker row is missing")
+            }
+
+            async fn confirm_marker(
+                &self,
+                prefix: &str,
+                marker_id: &str,
+                now: f64,
+            ) -> anyhow::Result<bool> {
+                let sql = $sql;
+                let done = sqlx::query(&sql(
+                    "UPDATE mail.files_deployment SET marker_id = ?2, created_at = ?3 \
+                     WHERE prefix = ?1 AND (marker_id = 'pending:' || ?2 OR marker_id = ?2)",
+                ))
+                .bind(prefix)
+                .bind(marker_id)
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .context("confirm marker")?;
+                Ok(done.rows_affected() == 1)
             }
 
             async fn fence_tenant(&self, tenant_id: &str, now: f64) -> anyhow::Result<()> {

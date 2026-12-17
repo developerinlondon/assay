@@ -351,3 +351,32 @@ async fn a_send_naming_a_blob_that_is_not_ready_or_not_the_senders_stores_nothin
     assert!(matches!(out, InsertOutcome::UnknownBlob));
     assert!(w.mail.store.get_message(&m.id).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn the_first_marker_claim_wins() {
+    let w = World::new().await;
+    let s = &w.mail.store;
+    assert_eq!(
+        s.claim_marker("p", "pending:a", 1.0).await.unwrap(),
+        "pending:a"
+    );
+    assert_eq!(
+        s.claim_marker("p", "pending:b", 2.0).await.unwrap(),
+        "pending:a"
+    );
+    s.put_marker("p", "a", 3.0).await.unwrap();
+    assert_eq!(s.claim_marker("p", "pending:c", 4.0).await.unwrap(), "a");
+}
+
+#[tokio::test]
+async fn confirming_a_marker_never_replaces_a_newer_one() {
+    let w = World::new().await;
+    let s = &w.mail.store;
+    assert!(!s.confirm_marker("p", "a", 1.0).await.unwrap(), "no row");
+    s.put_marker("p", "pending:a", 1.0).await.unwrap();
+    assert!(s.confirm_marker("p", "a", 2.0).await.unwrap());
+    assert!(s.confirm_marker("p", "a", 3.0).await.unwrap(), "idempotent");
+    s.put_marker("p", "pending:b", 4.0).await.unwrap();
+    assert!(!s.confirm_marker("p", "a", 5.0).await.unwrap());
+    assert_eq!(s.marker("p").await.unwrap().as_deref(), Some("pending:b"));
+}
