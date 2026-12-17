@@ -58,7 +58,9 @@ where
         .route("/blobs/{id}", get(blobs::download))
         .route(
             "/uploads",
-            post(uploads::create).layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
+            post(uploads::create)
+                .layer(DefaultBodyLimit::max(JSON_BODY_MAX))
+                .get(uploads::list),
         )
         .route("/uploads/{id}", get(uploads::status).delete(uploads::abort))
         .route(

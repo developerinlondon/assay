@@ -57,6 +57,13 @@ pub(super) async fn create(req: Req, body: axum::body::Body) -> Response {
     )
 }
 
+pub(super) async fn list(req: Req) -> Response {
+    match caller(&req).await {
+        Ok(me) => respond(uploads::list(&req.ctx, &me).await.map(|v| (200, v))),
+        Err(r) => r,
+    }
+}
+
 pub(super) async fn status(req: Req, Path(id): Path<String>) -> Response {
     match caller(&req).await {
         Ok(me) => respond(uploads::status(&req.ctx, &me, &id).await.map(|v| (200, v))),

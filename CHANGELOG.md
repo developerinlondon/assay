@@ -2,6 +2,12 @@
 
 All notable changes to Assay are documented here.
 
+## assay-mail — unreleased
+
+### Added
+
+- **`GET /uploads` lists the caller's unfinished uploads** (uploading, completing or verifying), uploading ones first, with id, state, size and `expires_at`; at most 100, with `truncated` set when there were more, and 30 calls a minute per caller. Before it, an agent that lost an upload id had no way to find the session again, so its reservation sat until the session expired.
+
 ## assay-lua 0.22.4 — 2026-12-17
 
 ### Added

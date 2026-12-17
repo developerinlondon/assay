@@ -6,7 +6,10 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
+use assay_mail::files::uploads::LIST_LIMIT;
 use assay_mail::files::{FilesConfig, FilesCtx, MIB, verify};
+use assay_mail::store::files_sql::{CreateLimits, Upload};
+use assay_mail::store::usage_sql::Charge;
 use axum::http::StatusCode;
 use common::files_lab::*;
 use common::{Who, World};
@@ -166,6 +169,155 @@ async fn another_agents_upload_is_not_found() {
             .await;
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{m} {p}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_lists_only_its_own_unfinished_uploads() {
+    let lab = lab_with(cfg()).await;
+    let ids = |r: &common::Reply| -> Vec<String> {
+        r.body["uploads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["upload_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let body = file(6 * MIB as usize);
+    let lost = lab.begin(&lab.phone_tok, &body, &sha(&body)).await.body;
+    let lost_id = lost["upload_id"].as_str().unwrap().to_string();
+    let aborted = lab.begin(&lab.phone_tok, &body, &sha(&body)).await.body;
+    let aborted_id = aborted["upload_id"].as_str().unwrap().to_string();
+    let theirs = lab.begin(&lab.batch_tok, &body, &sha(&body)).await.body;
+    let done = lab.upload(&lab.phone_tok, &file(5 * MIB as usize)).await;
+
+    let r = raw_get(&lab, &lab.phone_tok, "/uploads").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(ids(&r), vec![lost_id.clone(), aborted_id.clone()]);
+    assert!(!ids(&r).contains(&done), "a ready blob is not an upload");
+    assert!(!ids(&r).contains(&theirs["upload_id"].as_str().unwrap().to_string()));
+    let first = &r.body["uploads"][0];
+    assert_eq!(first["state"], "uploading");
+    assert_eq!(first["size"], 6 * MIB);
+    assert_eq!(first["expires_at"], lost["expires_at"]);
+
+    let del = lab
+        .world
+        .call(
+            Who::Token(&lab.phone_tok),
+            "DELETE",
+            &format!("/uploads/{aborted_id}"),
+            None,
+        )
+        .await;
+    assert!(del.status.is_success(), "{}", del.body);
+    assert_eq!(
+        ids(&raw_get(&lab, &lab.phone_tok, "/uploads").await),
+        vec![lost_id]
+    );
+
+    let anon = lab.world.call(Who::Nobody, "GET", "/uploads", None).await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+}
+
+async fn seed_upload(lab: &Lab, like: &Upload) -> String {
+    let u = Upload {
+        id: assay_mail::ids::new_ulid(),
+        object_key: format!("p/o/{}", assay_mail::ids::new_ulid()),
+        s3_upload_id: assay_mail::ids::new_ulid(),
+        ..like.clone()
+    };
+    let limits = CreateLimits {
+        charge: Charge {
+            tenant_id: &u.tenant_id,
+            did: &u.uploader_did,
+            bytes: 1,
+            tenant_quota: i64::MAX,
+            default_cap: None,
+            now: u.created_at,
+        },
+        max_open_agent: 1000,
+        max_open_tenant: 1000,
+        failed_verify_agent: 5,
+        failed_verify_tenant: 20,
+        upload_bytes_tenant_day: i64::MAX,
+        dry_run: false,
+    };
+    lab.world
+        .mail
+        .store
+        .create_upload(&u, &limits)
+        .await
+        .unwrap();
+    u.id
+}
+
+#[tokio::test]
+async fn the_upload_list_puts_uploading_first_and_flags_a_cut_page() {
+    let lab = lab_with(cfg()).await;
+    let list = |tok: String| {
+        let lab = &lab;
+        async move { raw_get(lab, &tok, "/uploads").await }
+    };
+    let ids = |r: &common::Reply| -> Vec<String> {
+        r.body["uploads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["upload_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let body = file(6 * MIB as usize);
+    let first = lab.begin(&lab.phone_tok, &body, &sha(&body)).await.body;
+    let first = first["upload_id"].as_str().unwrap().to_string();
+    let store = &lab.world.mail.store;
+    let like = store.get_upload_any(&first).await.unwrap().unwrap();
+    let verifying = seed_upload(&lab, &like).await;
+    let completing = seed_upload(&lab, &like).await;
+    let uploading = seed_upload(&lab, &like).await;
+    let now = assay_mail::ids::now_secs();
+    assert!(
+        store
+            .cas_upload(&verifying, "uploading", "verifying", now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .cas_upload(&completing, "uploading", "completing", now)
+            .await
+            .unwrap()
+    );
+
+    let r = list(lab.phone_tok.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        ids(&r),
+        vec![first.clone(), uploading, completing, verifying.clone()]
+    );
+    assert_eq!(r.body["truncated"], false);
+
+    for _ in 0..(LIST_LIMIT - 2) {
+        seed_upload(&lab, &like).await;
+    }
+    let r = list(lab.phone_tok.clone()).await;
+    assert_eq!(ids(&r).len(), LIST_LIMIT);
+    assert_eq!(r.body["truncated"], true);
+    assert!(
+        !ids(&r).contains(&verifying),
+        "the cut drops the verifying tail"
+    );
+
+    for _ in 2..30 {
+        assert_eq!(list(lab.phone_tok.clone()).await.status, StatusCode::OK);
+    }
+    let over = list(lab.phone_tok.clone()).await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(over.headers.contains_key("retry-after"));
+    assert_eq!(
+        list(lab.batch_tok.clone()).await.status,
+        StatusCode::OK,
+        "the budget is per caller"
+    );
 }
 
 #[tokio::test]

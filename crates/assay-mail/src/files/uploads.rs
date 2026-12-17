@@ -308,23 +308,18 @@ async fn owned(ctx: &MailCtx, me: &Principal, id: &str) -> FileResult<Upload> {
         .ok_or_else(FileError::not_found)
 }
 
-async fn rate_check(ctx: &MailCtx, id: &str) -> FileResult<()> {
+async fn rate_check(ctx: &MailCtx, key: &str) -> FileResult<()> {
     let now = now_secs();
     match ctx
         .store
-        .rate_take(
-            &format!("us:{id}"),
-            minute_window(now),
-            1,
-            STATUS_PER_MINUTE,
-        )
+        .rate_take(key, minute_window(now), 1, STATUS_PER_MINUTE)
         .await?
     {
         Some(_) => Ok(()),
         None => Err(FileError::new(
             429,
             "too_many_requests",
-            "at most 30 status or sign calls a minute",
+            "at most 30 status, sign or list calls a minute",
         )
         .retry(60)),
     }
@@ -366,9 +361,30 @@ fn view(u: &Upload) -> Value {
     })
 }
 
+/// Uploading sessions are capped per agent; verifying ones are not, so a
+/// stalled verifier can pile them up. They sort last and the page is cut.
+#[doc(hidden)]
+pub const LIST_LIMIT: usize = 100;
+
+/// The caller's own unfinished sessions, uploading ones first, so one it
+/// lost track of can be resumed or aborted.
+pub async fn list(ctx: &MailCtx, me: &Principal) -> FileResult<Value> {
+    rate_check(ctx, &format!("ul:{}", me.did)).await?;
+    let mut uploads = ctx
+        .store
+        .unfinished_uploads(&me.did, LIST_LIMIT as i64 + 1)
+        .await?;
+    let truncated = uploads.len() > LIST_LIMIT;
+    uploads.truncate(LIST_LIMIT);
+    Ok(json!({
+        "uploads": uploads.iter().map(view).collect::<Vec<_>>(),
+        "truncated": truncated,
+    }))
+}
+
 pub async fn status(ctx: &MailCtx, me: &Principal, id: &str) -> FileResult<Value> {
     let u = owned(ctx, me, id).await?;
-    rate_check(ctx, id).await?;
+    rate_check(ctx, &format!("us:{id}")).await?;
     let mut out = view(&u);
     if u.state == UPLOADING {
         let store = store(ctx)?;
@@ -392,7 +408,7 @@ pub async fn status(ctx: &MailCtx, me: &Principal, id: &str) -> FileResult<Value
 
 pub async fn sign(ctx: &MailCtx, me: &Principal, id: &str, b: SignBody) -> FileResult<Value> {
     let u = owned(ctx, me, id).await?;
-    rate_check(ctx, id).await?;
+    rate_check(ctx, &format!("us:{id}")).await?;
     if u.state != UPLOADING {
         return Err(
             FileError::new(409, "not_uploading", "the session is not accepting parts")
@@ -426,7 +442,7 @@ pub async fn sign(ctx: &MailCtx, me: &Principal, id: &str, b: SignBody) -> FileR
 /// Idempotent: a retry answers from the state the first call reached.
 pub async fn complete(ctx: &MailCtx, me: &Principal, id: &str) -> FileResult<(u16, Value)> {
     let u = owned(ctx, me, id).await?;
-    rate_check(ctx, id).await?;
+    rate_check(ctx, &format!("us:{id}")).await?;
     match u.state.as_str() {
         UPLOADING => {}
         COMPLETING | VERIFYING => return Ok((202, view(&u))),

@@ -126,6 +126,7 @@ blob URL, retention and accounting. The `db` backend (the default) answers the u
 | Route | Purpose |
 | ----- | ------- |
 | `POST /uploads {size, sha256, media_type?, filename?, part_size?}` | Reserves the bytes against the tenant quota and the agent cap and returns `{upload_id, blob_id, part_size, part_count, expires_at, parts: [{n, url, size, expires_at}]}` for the first 100 parts. `part_size` is clamped to 5–64 MiB (default 8 MiB); at most 10 000 parts. Refusals: `413 file_too_large`, `413 quota_exceeded {scope, headroom_bytes, requested_bytes}`, `429 too_many_open_uploads`, `429 verify_failures`, `429 upload_budget`, `409 tenant_closing`, `503 storage_unavailable` (the store failed its conformance check). |
+| `GET /uploads` | The caller's own unfinished uploads, uploading first, then completing, then verifying, oldest first within each: `{uploads: [{upload_id, blob_id, state, size, part_size, part_count, expires_at}], truncated}`. At most 100; `truncated` is true when there were more. Use it to find a session to resume or abort. 30 calls a minute per caller. |
 | `GET /uploads/{id}` | State; while uploading, `stored_parts` and `missing_parts`. 30 calls a minute per upload, shared with `/sign`. |
 | `POST /uploads/{id}/sign {parts: [n…]}` | Fresh URLs for up to 100 parts. |
 | `POST /uploads/{id}/complete` | Checks every part, completes, checks the size, queues verification: `202 {state: verifying}`. Safe to repeat. The engine hashes the object once; only then is the blob `ready`, usable in a message and downloadable. |

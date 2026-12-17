@@ -102,6 +102,13 @@ pub trait UploadStore: UsageStore {
     /// Loaded only for its uploader; anyone else sees nothing.
     async fn get_upload(&self, id: &str, uploader_did: &str) -> anyhow::Result<Option<Upload>>;
     async fn get_upload_any(&self, id: &str) -> anyhow::Result<Option<Upload>>;
+    /// The uploader's sessions that still hold a reservation: uploading,
+    /// then completing, then verifying, oldest first within each.
+    async fn unfinished_uploads(
+        &self,
+        uploader_did: &str,
+        limit: i64,
+    ) -> anyhow::Result<Vec<Upload>>;
     async fn cas_upload(&self, id: &str, from: &str, to: &str, now: f64) -> anyhow::Result<bool>;
     /// `completing → verifying` with the fence predicate; enqueues verify.
     async fn to_verifying(&self, id: &str, now: f64) -> anyhow::Result<Settle>;
@@ -450,6 +457,26 @@ macro_rules! upload_store {
                 .await
                 .context("get upload")?;
                 Ok(row.as_ref().map(Self::map_upload))
+            }
+
+            async fn unfinished_uploads(
+                &self,
+                uploader_did: &str,
+                limit: i64,
+            ) -> anyhow::Result<Vec<Upload>> {
+                let sql = $sql;
+                let rows = sqlx::query(&sql(&format!(
+                    "SELECT {UPLOAD_COLS} FROM mail.uploads WHERE uploader_did = ?1 \
+                     AND state IN ('uploading', 'completing', 'verifying') \
+                     ORDER BY CASE state WHEN 'uploading' THEN 0 WHEN 'completing' THEN 1 ELSE 2 END, id \
+                     LIMIT ?2"
+                )))
+                .bind(uploader_did)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await
+                .context("unfinished uploads")?;
+                Ok(rows.iter().map(Self::map_upload).collect())
             }
 
             async fn get_upload_any(&self, id: &str) -> anyhow::Result<Option<Upload>> {

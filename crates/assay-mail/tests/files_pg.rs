@@ -315,6 +315,8 @@ async fn an_upload_runs_its_whole_lifecycle_on_postgres_pg() {
     assert_eq!(create(&s, u.clone(), 1000, None).await, Create::Created);
     assert!(s.get_upload(&u.id, "did:a").await.unwrap().is_some());
     assert!(s.get_upload(&u.id, "did:b").await.unwrap().is_none());
+    assert_eq!(s.unfinished_uploads("did:a", 10).await.unwrap().len(), 1);
+    assert!(s.unfinished_uploads("did:b", 10).await.unwrap().is_empty());
     assert_eq!(
         s.uploads_due_listparts(now_secs() + 1.0, 10)
             .await
