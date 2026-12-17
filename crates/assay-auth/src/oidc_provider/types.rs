@@ -129,6 +129,9 @@ pub struct UpstreamProvider {
     pub scopes: Vec<String>,
     #[serde(default)]
     pub auth_params: BTreeMap<String, String>,
+    /// See [`crate::oidc::UpstreamProvider::trust_email`].
+    #[serde(default)]
+    pub trust_email: bool,
 }
 
 /// One issued (and not-yet-consumed) authorization code — row in

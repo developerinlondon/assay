@@ -89,7 +89,12 @@ pub const MODULE_NAME: &str = "auth";
 /// V18: `custody_transfer` on `auth.oidc_authorization_codes`: a custody
 ///      transfer the owner approved, applied only when the code is redeemed.
 /// V19: tenant console tables (see [`crate::console::schema`]).
-pub const MIGRATION_VERSION: i32 = 19;
+/// V20: emails are lowercased and unique case-insensitively, and
+///      `trust_email` on `auth.upstream_providers`. Boot stops here if two
+///      accounts hold emails that differ only by case: merge them first.
+/// V21: `auth_epoch` on `auth.users`, bumped when an account is claimed so a
+///      login verified against the old credentials cannot mint a session.
+pub const MIGRATION_VERSION: i32 = 21;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1196,8 +1201,40 @@ pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
     ),
 ];
 
+pub const PG_DDL_V20: &str = r#"
+UPDATE auth.users SET email = LOWER(email) WHERE email <> LOWER(email);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_email_lower ON auth.users (LOWER(email));
+ALTER TABLE auth.upstream_providers
+    ADD COLUMN IF NOT EXISTS trust_email BOOLEAN NOT NULL DEFAULT FALSE;
+"#;
+
+pub const SQLITE_DDL_V20: &[(&str, &str)] = &[
+    (
+        "users_email_lowercase",
+        "UPDATE auth.users SET email = LOWER(email) WHERE email <> LOWER(email)",
+    ),
+    (
+        "users_email_lower",
+        "CREATE UNIQUE INDEX IF NOT EXISTS auth.idx_auth_users_email_lower ON users (LOWER(email))",
+    ),
+];
+
+pub const SQLITE_DDL_V20_COLUMNS: &[(&str, &str)] = &[(
+    "upstream_providers_trust_email",
+    "ALTER TABLE auth.upstream_providers ADD COLUMN trust_email INTEGER NOT NULL DEFAULT 0",
+)];
+
+pub const PG_DDL_V21: &str = r#"
+ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS auth_epoch BIGINT NOT NULL DEFAULT 0;
+"#;
+
+pub const SQLITE_DDL_V21_COLUMNS: &[(&str, &str)] = &[(
+    "users_auth_epoch",
+    "ALTER TABLE auth.users ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 0",
+)];
+
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 19] = [
+pub(crate) const PG_DDL_PACKS: [&str; 21] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1217,6 +1254,8 @@ pub(crate) const PG_DDL_PACKS: [&str; 19] = [
     PG_DDL_V17,
     PG_DDL_V18,
     crate::console::schema::PG_DDL_V19,
+    PG_DDL_V20,
+    PG_DDL_V21,
 ];
 
 /// Postgres migration runner.
@@ -1334,7 +1373,11 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
-    for (label, stmt) in crate::console::schema::SQLITE_DDL_V19_COLUMNS {
+    for (label, stmt) in crate::console::schema::SQLITE_DDL_V19_COLUMNS
+        .iter()
+        .chain(SQLITE_DDL_V20_COLUMNS)
+        .chain(SQLITE_DDL_V21_COLUMNS)
+    {
         if let Err(e) = sqlx::query(stmt).execute(pool).await
             && !format!("{e}").contains("duplicate column name")
         {
@@ -1345,6 +1388,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     for (label, stmt) in SQLITE_DDL_V17
         .iter()
         .chain(crate::console::schema::SQLITE_DDL_V19)
+        .chain(SQLITE_DDL_V20)
     {
         sqlx::query(stmt)
             .execute(pool)

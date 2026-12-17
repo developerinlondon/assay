@@ -113,6 +113,10 @@ pub struct UpstreamProvider {
     /// [`crate::oidc_provider::auth_params`] whitelist before the row
     /// reaches this struct. Empty by default.
     pub auth_params: BTreeMap<String, String>,
+    /// Whether this upstream's verified email may link to, or take over, a
+    /// local account holding that email. Only for issuers that verify
+    /// addresses themselves; any other upstream could assert any email.
+    pub trust_email: bool,
 }
 
 /// Verified userinfo returned by [`OidcClient::complete_login`]. Carries
@@ -275,11 +279,16 @@ impl OidcClient {
         ) && let Ok(userinfo) = req.request_async(&http).await
         {
             let user_claims: CoreUserInfoClaims = userinfo;
+            let userinfo_email = user_claims.email().map(|e| e.to_string());
+            // A verified flag vouches only for the address it came with.
             if email.is_none() {
-                email = user_claims.email().map(|e| e.to_string());
-            }
-            if !email_verified {
-                email_verified = user_claims.email_verified().unwrap_or(email_verified);
+                email = userinfo_email.clone();
+                email_verified = user_claims.email_verified().unwrap_or(false);
+            } else if !email_verified
+                && let (Some(u), Some(e)) = (userinfo_email.as_deref(), email.as_deref())
+                && u.eq_ignore_ascii_case(e)
+            {
+                email_verified = user_claims.email_verified().unwrap_or(false);
             }
             if name.is_none() {
                 name = user_claims
@@ -685,6 +694,7 @@ mod tests {
             client_secret: "secret".to_string(),
             scopes: vec!["openid".to_string(), "email".to_string()],
             auth_params: BTreeMap::new(),
+            trust_email: false,
         };
         let dup = p.clone();
         assert_eq!(p, dup);
@@ -756,6 +766,7 @@ mod tests {
             client_secret: "secret".to_string(),
             scopes: vec!["openid".to_string()],
             auth_params: BTreeMap::new(),
+            trust_email: false,
         };
         let redirect = Url::parse("https://example.com/login/ghost/callback").unwrap();
         let result = reg.add(provider, redirect).await;

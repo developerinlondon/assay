@@ -48,6 +48,7 @@ pub mod revoke;
 pub mod store;
 pub mod token;
 pub mod types;
+pub mod upstream;
 pub mod upstreams_public;
 pub mod userinfo;
 
@@ -242,6 +243,7 @@ pub async fn sync_upstream_to_registry(
             client_secret: row.client_secret.clone(),
             scopes,
             auth_params: row.auth_params.clone(),
+            trust_email: row.trust_email,
         };
         if let Err(e) = registry.add(provider, uri).await {
             tracing::warn!("registry sync failed for upstream {}: {e}", row.slug);

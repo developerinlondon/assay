@@ -44,6 +44,7 @@ pub mod embedded;
 pub mod engine_api;
 pub mod files_config;
 pub mod init;
+pub mod login_config;
 #[cfg(all(feature = "backend-postgres", feature = "backend-sqlite"))]
 pub mod migrate;
 pub mod server;
@@ -391,7 +392,16 @@ async fn build_auth_ctx_pg(
     use assay_auth::store::{PostgresSessionStore, PostgresUserStore};
     let users = PostgresUserStore::new(pool.clone()).into_dyn();
     let sessions = PostgresSessionStore::new(pool.clone()).into_dyn();
-    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions);
+    cfg.auth.login.validate()?;
+    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions).with_login_guard(
+        cfg.auth.login.to_guard(
+            cfg.auth
+                .oidc_provider
+                .mcp
+                .as_ref()
+                .and_then(|m| m.client_ip_header.as_deref()),
+        ),
+    );
     ctx = ctx.with_agent_identity(std::sync::Arc::new(
         assay_auth::store::PostgresAgentIdentityStore::new(pool.clone()),
     ));
@@ -531,7 +541,16 @@ async fn build_auth_ctx_sqlite(
     use assay_auth::store::{SqliteSessionStore, SqliteUserStore};
     let users = SqliteUserStore::new(pool.clone()).into_dyn();
     let sessions = SqliteSessionStore::new(pool.clone()).into_dyn();
-    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions);
+    cfg.auth.login.validate()?;
+    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions).with_login_guard(
+        cfg.auth.login.to_guard(
+            cfg.auth
+                .oidc_provider
+                .mcp
+                .as_ref()
+                .and_then(|m| m.client_ip_header.as_deref()),
+        ),
+    );
     ctx = ctx.with_agent_identity(std::sync::Arc::new(
         assay_auth::store::SqliteAgentIdentityStore::new(pool.clone()),
     ));

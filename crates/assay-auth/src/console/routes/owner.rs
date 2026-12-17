@@ -197,6 +197,37 @@ pub async fn owner(
     })
 }
 
+/// [`owner`] plus the user's `auth_epoch`, for a write that grants access
+/// to the account. The caller is authenticated again after the read, so a
+/// takeover before it revoked the credential and one after moved the epoch.
+pub async fn owner_at_epoch(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+) -> Result<(Owner, i64), Box<Response>> {
+    let found = owner(headers, ctx, keys, access).await?;
+    let epoch = ctx
+        .users
+        .auth_epoch(&found.user_id)
+        .await
+        .map_err(|e| internal("read auth epoch", e))?
+        .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "user unknown"))?;
+    let (again, _) = authenticate(headers, ctx, keys, access).await?;
+    if again != found.user_id {
+        return Err(fail(StatusCode::UNAUTHORIZED, "sign in again"));
+    }
+    Ok((found, epoch))
+}
+
+/// The account changed hands between authenticating and writing.
+pub fn account_changed() -> Box<Response> {
+    fail(
+        StatusCode::CONFLICT,
+        "the account changed hands; sign in again",
+    )
+}
+
 async fn authenticate(
     headers: &HeaderMap,
     ctx: &AuthCtx,

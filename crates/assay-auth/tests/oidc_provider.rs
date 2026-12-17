@@ -262,6 +262,7 @@ mod sqlite_tests {
                 "profile".to_string(),
             ],
             auth_params: std::collections::BTreeMap::new(),
+            trust_email: false,
         };
         store.upsert(&p).await.expect("upsert");
         store.upsert(&p).await.expect("upsert again");
@@ -617,5 +618,369 @@ mod pg_tests {
             .expect("lookup")
             .expect("linked user");
         assert_eq!(found.id, "usr_pg_up");
+    }
+
+    #[tokio::test]
+    async fn pg_unverified_account_claim_refuses_owners_and_strips_bare_accounts() {
+        use assay_auth::store::{ClaimOutcome, PostgresUserStore, UserStore};
+        let Some(pool) = setup_pg().await else {
+            eprintln!("skipping (ASSAY_TEST_DATABASE_URL not set)");
+            return;
+        };
+        let users = PostgresUserStore::new(pool.clone());
+        users
+            .create_user(&User {
+                id: "usr_pg_claim".to_string(),
+                email: Some("Claim@Example.com".to_string()),
+                email_verified: false,
+                display_name: None,
+                created_at: 1.0,
+                did_slug: None,
+            })
+            .await
+            .expect("create user");
+        let stored = users
+            .get_user_by_email("CLAIM@example.COM")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.email.as_deref(), Some("claim@example.com"));
+        let duplicate = users
+            .create_user(&User {
+                id: "usr_pg_claim_2".to_string(),
+                email: Some("claim@EXAMPLE.com".to_string()),
+                email_verified: false,
+                display_name: None,
+                created_at: 1.0,
+                did_slug: None,
+            })
+            .await;
+        assert!(duplicate.is_err(), "emails are unique regardless of case");
+
+        users
+            .set_password_hash("usr_pg_claim", "$argon2id$v=19$m=1,t=1,p=1$c2FsdA$aGFzaA")
+            .await
+            .unwrap();
+        users
+            .link_upstream("usr_pg_claim", "legacy-idp", "squatter")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO auth.personal_tokens
+                 (id, user_id, tenant_id, name, token_hash, prefix, scopes, created_at, expires_at)
+             VALUES ('pat_pg', 'usr_pg_claim', 'usr_pg_claim', 'ci', 'h-pat', 'p', '[]', 1.0, 4000000000.0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let outcome = users
+            .claim_unverified_account("usr_pg_claim", 2.0)
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            ClaimOutcome::Refused(vec!["personal access tokens"])
+        );
+        assert!(
+            users
+                .get_password_hash("usr_pg_claim")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        sqlx::query("DELETE FROM auth.personal_tokens WHERE id = 'pat_pg'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ClaimOutcome::Claimed(revoked) = users
+            .claim_unverified_account("usr_pg_claim", 2.0)
+            .await
+            .unwrap()
+        else {
+            panic!("a bare account is claimed");
+        };
+        assert!(revoked.contains(&("password", 1)));
+        assert!(revoked.contains(&("upstream links", 1)));
+        assert_eq!(users.get_password_hash("usr_pg_claim").await.unwrap(), None);
+        assert!(
+            users
+                .get_user_by_upstream("legacy-idp", "squatter")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            users
+                .get_user_by_id("usr_pg_claim")
+                .await
+                .unwrap()
+                .unwrap()
+                .email_verified
+        );
+        assert_eq!(
+            users
+                .claim_unverified_account("usr_pg_claim", 3.0)
+                .await
+                .unwrap(),
+            ClaimOutcome::Changed,
+            "a verified account is not claimed again"
+        );
+    }
+
+    /// A login that read the epoch before a claim mints no session, even
+    /// when its insert runs while the claim is still open: it waits on the
+    /// row and sees the moved epoch.
+    #[tokio::test]
+    async fn pg_a_claim_moves_the_epoch_and_a_stale_login_mints_nothing() {
+        use assay_auth::store::{
+            ClaimOutcome, PostgresSessionStore, PostgresUserStore, Session, SessionStore, UserStore,
+        };
+        let Some(pool) = setup_pg().await else {
+            eprintln!("skipping (ASSAY_TEST_DATABASE_URL not set)");
+            return;
+        };
+        let users = PostgresUserStore::new(pool.clone());
+        let sessions = PostgresSessionStore::new(pool.clone());
+        let id = "usr_pg_epoch";
+        users
+            .create_user(&User {
+                id: id.to_string(),
+                email: Some("epoch@example.com".to_string()),
+                email_verified: false,
+                display_name: None,
+                created_at: 1.0,
+                did_slug: None,
+            })
+            .await
+            .unwrap();
+        let session = |sid: &str| Session {
+            id: sid.to_string(),
+            user_id: id.to_string(),
+            csrf_token: "csrf".to_string(),
+            created_at: 1.0,
+            expires_at: 4_000_000_000.0,
+            ip_hash: None,
+            user_agent_hash: None,
+        };
+        assert_eq!(users.auth_epoch(id).await.unwrap(), Some(0));
+        assert_eq!(users.auth_epoch("usr_pg_nobody").await.unwrap(), None);
+
+        sqlx::query(
+            "INSERT INTO auth.zanzibar_tuples
+                 (object_type, object_id, relation, subject_type, subject_id, subject_rel)
+             VALUES ('doc', 'd1', 'viewer', 'agent', 'did:web:agentid.rs:usr_pg_epoch:abc', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            users.claim_unverified_account(id, 2.0).await.unwrap(),
+            ClaimOutcome::Refused(vec!["authorization grants"])
+        );
+        assert_eq!(
+            users.auth_epoch(id).await.unwrap(),
+            Some(0),
+            "refusal rolls back"
+        );
+        sqlx::query("DELETE FROM auth.zanzibar_tuples WHERE object_id = 'd1'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let mut open_claim = pool.begin().await.unwrap();
+        sqlx::query("UPDATE auth.users SET auth_epoch = auth_epoch + 1 WHERE id = $1")
+            .bind(id)
+            .execute(&mut *open_claim)
+            .await
+            .unwrap();
+        let racing = {
+            let sessions = sessions.clone();
+            let s = session("sess_pg_racing");
+            tokio::spawn(async move { sessions.create_if_epoch(&s, 0).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !racing.is_finished(),
+            "the login waits on the claim's row lock"
+        );
+        open_claim.commit().await.unwrap();
+        assert!(
+            !racing.await.unwrap().unwrap(),
+            "a stale epoch inserts nothing"
+        );
+        assert!(sessions.get("sess_pg_racing").await.unwrap().is_none());
+
+        let ClaimOutcome::Claimed(_) = users.claim_unverified_account(id, 3.0).await.unwrap()
+        else {
+            panic!("a bare account is claimed");
+        };
+        assert_eq!(users.auth_epoch(id).await.unwrap(), Some(2));
+        assert!(
+            !sessions
+                .create_if_epoch(&session("sess_pg_old"), 1)
+                .await
+                .unwrap()
+        );
+        assert!(
+            sessions
+                .create_if_epoch(&session("sess_pg_new"), 2)
+                .await
+                .unwrap()
+        );
+    }
+
+    /// Two connections: a real claim, held after its epoch bump by a lock on
+    /// one of the sessions it revokes, races a login and a credential write
+    /// from before it. Neither lands.
+    #[tokio::test]
+    async fn pg_writes_racing_an_open_claim_wait_and_then_land_nothing() {
+        use assay_auth::store::{
+            PasskeyCred, PostgresSessionStore, PostgresUserStore, Session, SessionStore, UserStore,
+        };
+        let Some(pool) = setup_pg().await else {
+            eprintln!("skipping (ASSAY_TEST_DATABASE_URL not set)");
+            return;
+        };
+        let users = PostgresUserStore::new(pool.clone());
+        let sessions = PostgresSessionStore::new(pool.clone());
+        let id = "usr_pg_race";
+        users
+            .create_user(&User {
+                id: id.to_string(),
+                email: Some("race@example.com".to_string()),
+                email_verified: false,
+                display_name: None,
+                created_at: 1.0,
+                did_slug: None,
+            })
+            .await
+            .unwrap();
+        let session = |sid: &str| Session {
+            id: sid.to_string(),
+            user_id: id.to_string(),
+            csrf_token: "csrf".to_string(),
+            created_at: 1.0,
+            expires_at: 4_000_000_000.0,
+            ip_hash: None,
+            user_agent_hash: None,
+        };
+        assert!(
+            sessions
+                .create_if_epoch(&session("sess_race_held"), 0)
+                .await
+                .unwrap()
+        );
+
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM auth.sessions WHERE id = 'sess_race_held' FOR UPDATE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let claim = {
+            let users = users.clone();
+            tokio::spawn(async move { users.claim_unverified_account(id, 2.0).await })
+        };
+        let pause = std::time::Duration::from_millis(300);
+        tokio::time::sleep(pause).await;
+        assert!(!claim.is_finished(), "the claim waits on the held session");
+
+        let login = {
+            let sessions = sessions.clone();
+            let s = session("sess_race_login");
+            tokio::spawn(async move { sessions.create_if_epoch(&s, 0).await })
+        };
+        let password = {
+            let users = users.clone();
+            tokio::spawn(async move { users.set_password_hash_at_epoch(id, "squatter", 0).await })
+        };
+        let passkey = {
+            let users = users.clone();
+            let cred = PasskeyCred {
+                credential_id: vec![9; 16],
+                public_key: vec![1; 32],
+                sign_count: 0,
+                transports: vec![],
+                created_at: 1.0,
+                passkey_json: None,
+            };
+            tokio::spawn(async move { users.add_passkey_at_epoch(id, &cred, 0).await })
+        };
+        let console = assay_auth::console::PostgresConsoleStore::new(pool.clone()).into_dyn();
+        let token = {
+            let console = console.clone();
+            let t = assay_auth::console::PersonalToken {
+                id: "pat_race".into(),
+                user_id: id.into(),
+                tenant_id: id.into(),
+                name: "race".into(),
+                token_hash: "hash-race".into(),
+                prefix: "aid_pat_race".into(),
+                scopes: vec!["audit:read".into()],
+                created_at: 1.0,
+                expires_at: 9e12,
+                last_used_at: None,
+                revoked_at: None,
+            };
+            tokio::spawn(async move { console.create_token_at_epoch(&t, 0).await })
+        };
+        let invite = {
+            let console = console.clone();
+            let i = assay_auth::console::Invite {
+                id: "inv_race".into(),
+                tenant_id: id.into(),
+                code_hash: "code-race".into(),
+                role: "member".into(),
+                created_by: id.into(),
+                created_at: 1.0,
+                expires_at: 9e12,
+                used_by: None,
+                used_at: None,
+                revoked_at: None,
+            };
+            tokio::spawn(async move { console.create_invite_at_epoch(&i, 0).await })
+        };
+        tokio::time::sleep(pause).await;
+        for (name, done) in [
+            ("login", login.is_finished()),
+            ("password", password.is_finished()),
+            ("passkey", passkey.is_finished()),
+            ("token", token.is_finished()),
+            ("invite", invite.is_finished()),
+        ] {
+            assert!(!done, "the {name} waits on the claim's epoch bump");
+        }
+
+        holder.rollback().await.unwrap();
+        assert!(matches!(
+            claim.await.unwrap().unwrap(),
+            assay_auth::store::ClaimOutcome::Claimed(_)
+        ));
+        assert!(
+            !login.await.unwrap().unwrap(),
+            "no session at the old epoch"
+        );
+        assert!(
+            !password.await.unwrap().unwrap(),
+            "no password at the old epoch"
+        );
+        assert!(
+            !passkey.await.unwrap().unwrap(),
+            "no passkey at the old epoch"
+        );
+        assert!(
+            !token.await.unwrap().unwrap(),
+            "no access token at the old epoch"
+        );
+        assert!(
+            !invite.await.unwrap().unwrap(),
+            "no invite at the old epoch"
+        );
+        assert!(console.token_by_hash("hash-race").await.unwrap().is_none());
+        assert!(console.list_invites(id).await.unwrap().is_empty());
+        assert!(sessions.list_for_user(id).await.unwrap().is_empty());
+        assert_eq!(users.get_password_hash(id).await.unwrap(), None);
+        assert!(users.list_passkeys(id).await.unwrap().is_empty());
     }
 }

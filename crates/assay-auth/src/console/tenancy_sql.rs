@@ -240,6 +240,29 @@ macro_rules! tenancy_store_impl {
                 Ok(())
             }
 
+            async fn create_invite_at_epoch(&self, i: &Invite, epoch: i64) -> Result<bool> {
+                let res = sqlx::query(&crate::store::epoch::guarded(
+                    "INSERT INTO auth.tenant_invites
+                         (id, tenant_id, code_hash, role, created_by, created_at, expires_at,
+                          used_by, used_at, revoked_at)
+                     SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL",
+                    $conv,
+                ))
+                .bind(&i.id)
+                .bind(&i.tenant_id)
+                .bind(&i.code_hash)
+                .bind(&i.role)
+                .bind(&i.created_by)
+                .bind(i.created_at)
+                .bind(i.expires_at)
+                .bind(&i.created_by)
+                .bind(epoch)
+                .execute(&self.pool)
+                .await
+                .context("auth.tenant_invites insert at epoch")?;
+                Ok(res.rows_affected() == 1)
+            }
+
             async fn list_invites(&self, tenant_id: &str) -> Result<Vec<Invite>> {
                 let rows = sqlx::query(&$conv(
                     "SELECT * FROM auth.tenant_invites WHERE tenant_id = ?

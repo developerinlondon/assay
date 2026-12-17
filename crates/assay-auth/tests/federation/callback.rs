@@ -41,13 +41,13 @@ impl FromRef<TestState> for assay_auth::state::AdminApiKeys {
     }
 }
 
-struct Idp {
+pub(super) struct Idp {
     server: MockServer,
     key: SigningKey,
 }
 
 impl Idp {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let idp = Idp {
             server: MockServer::start().await,
             key: SigningKey::from_bytes(&[7u8; 32]),
@@ -92,7 +92,13 @@ impl Idp {
 
     /// Answer the code exchange with an id_token carrying `nonce` and
     /// `claims`, and serve the same claims from userinfo.
-    async fn issue(&self, nonce: &str, claims: serde_json::Value) {
+    /// The id_token carries `claims`; the userinfo endpoint answers `userinfo`.
+    async fn issue_split(
+        &self,
+        nonce: &str,
+        claims: serde_json::Value,
+        userinfo: serde_json::Value,
+    ) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -126,24 +132,24 @@ impl Idp {
             .await;
         Mock::given(method("GET"))
             .and(path("/userinfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(claims))
+            .respond_with(ResponseTemplate::new(200).set_body_json(userinfo))
             .mount(&self.server)
             .await;
     }
 }
 
-struct Reply {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: String,
+pub(super) struct Reply {
+    pub(super) status: StatusCode,
+    pub(super) headers: HeaderMap,
+    pub(super) body: String,
 }
 
 impl Reply {
-    fn location(&self) -> String {
+    pub(super) fn location(&self) -> String {
         self.headers[header::LOCATION].to_str().unwrap().to_string()
     }
 
-    fn cookie(&self, name: &str) -> Option<String> {
+    pub(super) fn cookie(&self, name: &str) -> Option<String> {
         self.headers
             .get_all(header::SET_COOKIE)
             .iter()
@@ -154,7 +160,40 @@ impl Reply {
     }
 }
 
+/// The federation and session routes over one SQLite store, plus the
+/// context and pool so a test can seed and inspect accounts.
+pub(super) struct Harness {
+    pub(super) app: Router,
+    pub(super) ctx: AuthCtx,
+    pub(super) pool: sqlx::SqlitePool,
+}
+
+struct NoMail;
+
+#[async_trait::async_trait]
+impl assay_auth::recovery::RecoveryMailer for NoMail {
+    async fn send(&self, _: &str, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
 async fn app(idp: &Idp) -> Router {
+    harness(idp).await.app
+}
+
+pub(super) async fn harness(idp: &Idp) -> Harness {
+    harness_with(idp, true).await
+}
+
+/// `trust_email` is the upstream's flag: whether its verified email may link
+/// to an existing account.
+pub(super) async fn harness_with(idp: &Idp, trust_email: bool) -> Harness {
+    harness_opts(idp, trust_email, true).await
+}
+
+/// `auto_provision = false` is the invite-only regime: upstream sign-in only
+/// reaches accounts that already exist.
+pub(super) async fn harness_opts(idp: &Idp, trust_email: bool, auto_provision: bool) -> Harness {
     let pool = super::setup_sqlite().await;
     let provider = OidcProviderConfig::new(
         PUBLIC_URL,
@@ -166,7 +205,8 @@ async fn app(idp: &Idp) -> Router {
         SqliteOidcSessionStore::new(pool.clone()).into_dyn(),
         SqliteOidcConsentStore::new(pool.clone()).into_dyn(),
         SqliteOidcUpstreamStateStore::new(pool.clone()).into_dyn(),
-    );
+    )
+    .with_auto_provision(auto_provision);
     let registry = OidcRegistry::new();
     registry
         .add(
@@ -177,6 +217,7 @@ async fn app(idp: &Idp) -> Router {
                 client_secret: "secret".into(),
                 scopes: vec!["openid".into(), "email".into(), "profile".into()],
                 auth_params: BTreeMap::new(),
+                trust_email,
             },
             Url::parse(&format!("{PUBLIC_URL}/oidc/upstream/google/callback")).unwrap(),
         )
@@ -187,13 +228,22 @@ async fn app(idp: &Idp) -> Router {
         Arc::new(SqliteSessionStore::new(pool.clone())),
     )
     .with_oidc(registry)
-    .with_oidc_provider(provider);
-    Router::new()
+    .with_oidc_provider(provider)
+    .with_recovery(assay_auth::recovery::PasswordRecovery::new(
+        Arc::new(assay_auth::recovery::SqliteRecoveryStore::new(pool.clone())),
+        Arc::new(NoMail),
+        Url::parse("https://auth.example.com/recover").unwrap(),
+        std::time::Duration::from_secs(900),
+        std::time::Duration::from_secs(60),
+    ));
+    let app = Router::new()
         .nest(
             "/auth",
             assay_auth::oidc_provider::spec_router::<TestState>(),
         )
-        .with_state(TestState { auth: ctx })
+        .nest("/api", assay_auth::session::router::<TestState>())
+        .with_state(TestState { auth: ctx.clone() });
+    Harness { app, ctx, pool }
 }
 
 async fn get(app: &Router, uri: &str, cookie: Option<&str>) -> Reply {
@@ -218,7 +268,23 @@ async fn get(app: &Router, uri: &str, cookie: Option<&str>) -> Reply {
 
 /// Run `/start` then `/callback` the way a browser does, with the
 /// upstream returning `claims`. Returns the callback reply.
-async fn sign_in(app: &Router, idp: &Idp, return_to: &str, claims: serde_json::Value) -> Reply {
+pub(super) async fn sign_in(
+    app: &Router,
+    idp: &Idp,
+    return_to: &str,
+    claims: serde_json::Value,
+) -> Reply {
+    sign_in_split(app, idp, return_to, claims.clone(), claims).await
+}
+
+/// Like [`sign_in`], with userinfo answering `userinfo` instead of `claims`.
+pub(super) async fn sign_in_split(
+    app: &Router,
+    idp: &Idp,
+    return_to: &str,
+    claims: serde_json::Value,
+    userinfo: serde_json::Value,
+) -> Reply {
     let start = get(
         app,
         &format!(
@@ -234,7 +300,7 @@ async fn sign_in(app: &Router, idp: &Idp, return_to: &str, claims: serde_json::V
     let binding = start.cookie("assay_oidc_binding").expect("binding cookie");
     idp.server.reset().await;
     idp.mount_metadata().await;
-    idp.issue(&q["nonce"], claims).await;
+    idp.issue_split(&q["nonce"], claims, userinfo).await;
 
     let callback = format!(
         "/auth/oidc/upstream/google/callback?state={}&iss={}&code=4%2F0Ab_code\
@@ -251,7 +317,7 @@ async fn sign_in(app: &Router, idp: &Idp, return_to: &str, claims: serde_json::V
     .await
 }
 
-const RETURN_TO: &str = "/auth/oidc/authorize?client_id=app-1&response_type=code\
+pub(super) const RETURN_TO: &str = "/auth/oidc/authorize?client_id=app-1&response_type=code\
                          &redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&state=xyz";
 
 fn google_claims() -> serde_json::Value {
@@ -259,7 +325,7 @@ fn google_claims() -> serde_json::Value {
                        "email_verified": true, "name": "Owner"})
 }
 
-fn assert_signed_in(reply: &Reply) {
+pub(super) fn assert_signed_in(reply: &Reply) {
     assert_eq!(
         reply.status,
         StatusCode::SEE_OTHER,

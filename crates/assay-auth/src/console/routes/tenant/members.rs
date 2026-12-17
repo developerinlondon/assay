@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
+use super::super::owner::{account_changed, owner_at_epoch};
 use super::super::{
     Access, Owner, Reply, console_store, fail, flatten, internal, new_id, now_secs, owner,
 };
@@ -142,7 +143,7 @@ async fn create_invite_inner(
     headers: &HeaderMap,
     body: InviteBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Admin).await?;
+    let (owner, epoch) = owner_at_epoch(headers, ctx, keys, Access::Admin).await?;
     let role = Role::parse(&body.role).ok_or_else(|| {
         fail(
             StatusCode::BAD_REQUEST,
@@ -193,10 +194,13 @@ async fn create_invite_inner(
         used_at: None,
         revoked_at: None,
     };
-    store
-        .create_invite(&invite)
+    if !store
+        .create_invite_at_epoch(&invite, epoch)
         .await
-        .map_err(|e| internal("create invite", e))?;
+        .map_err(|e| internal("create invite", e))?
+    {
+        return Err(account_changed());
+    }
     member_event(
         ctx,
         &owner,

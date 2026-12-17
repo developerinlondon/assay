@@ -291,6 +291,7 @@ async fn upstream_round_trip_persists_scopes_and_auth_params() {
         enabled: true,
         scopes: vec!["openid".into(), "email".into(), "profile".into()],
         auth_params: params.clone(),
+        trust_email: false,
     };
     store.upsert(&row).await.unwrap();
     let loaded = store.get("google").await.unwrap().unwrap();
@@ -379,6 +380,7 @@ async fn boot_hydration_loads_only_enabled_rows() {
                 .map(|s| s.to_string())
                 .collect(),
             auth_params: BTreeMap::new(),
+            trust_email: false,
         })
         .await
         .unwrap();
@@ -393,6 +395,7 @@ async fn boot_hydration_loads_only_enabled_rows() {
             enabled: true,
             scopes: vec!["openid".into()],
             auth_params: BTreeMap::new(),
+            trust_email: false,
         })
         .await
         .unwrap();
@@ -407,6 +410,7 @@ async fn boot_hydration_loads_only_enabled_rows() {
             enabled: false,
             scopes: vec![],
             auth_params: BTreeMap::new(),
+            trust_email: false,
         })
         .await
         .unwrap();
@@ -448,6 +452,7 @@ async fn boot_hydration_is_fail_soft_when_discovery_fails() {
             enabled: true,
             scopes: vec![],
             auth_params: BTreeMap::new(),
+            trust_email: false,
         })
         .await
         .unwrap();
@@ -462,6 +467,7 @@ async fn boot_hydration_is_fail_soft_when_discovery_fails() {
             enabled: true,
             scopes: vec![],
             auth_params: BTreeMap::new(),
+            trust_email: false,
         })
         .await
         .unwrap();
@@ -493,6 +499,7 @@ async fn complete_rejects_iss_mismatch() {
         client_secret: "cs".into(),
         scopes: vec!["openid".into()],
         auth_params: BTreeMap::new(),
+        trust_email: false,
     };
     let redirect =
         url::Url::parse("https://app.example.com/oidc/upstream/google/callback").unwrap();
@@ -548,6 +555,7 @@ async fn auth_params_round_trip_through_authorize_url() {
         client_secret: "cs".into(),
         scopes: vec!["openid".into(), "email".into()],
         auth_params: params,
+        trust_email: false,
     };
     let redirect =
         url::Url::parse("https://app.example.com/oidc/upstream/google/callback").unwrap();
@@ -581,6 +589,7 @@ async fn registry_add_twice_replaces_inner_client() {
         client_secret: "cs".into(),
         scopes: vec!["openid".into()],
         auth_params: BTreeMap::new(),
+        trust_email: false,
     };
     registry.add(p1, redirect.clone()).await.unwrap();
     assert_eq!(
@@ -599,6 +608,7 @@ async fn registry_add_twice_replaces_inner_client() {
         client_secret: "cs".into(),
         scopes: vec!["openid".into()],
         auth_params: BTreeMap::new(),
+        trust_email: false,
     };
     registry.add(p2, redirect).await.unwrap();
     assert_eq!(
@@ -614,3 +624,10 @@ async fn registry_add_twice_replaces_inner_client() {
 
 #[path = "federation/callback.rs"]
 mod callback;
+
+#[path = "federation/email_claim.rs"]
+mod email_claim;
+#[path = "federation/hardening.rs"]
+mod hardening;
+#[path = "federation/logs.rs"]
+mod logs;

@@ -100,6 +100,8 @@ pub struct CompletedUpstreamLogin {
     pub email_verified: bool,
     pub display_name: Option<String>,
     pub return_to: Option<String>,
+    /// Whether this upstream may link to an existing account by email.
+    pub trust_email: bool,
 }
 
 /// Look up the in-flight state row, run the binding + RFC 9207 `iss`
@@ -171,6 +173,7 @@ pub async fn complete_upstream_login(
         }
     }
 
+    let trust_email = client.provider().trust_email;
     use openidconnect::{Nonce, PkceCodeVerifier};
     let info = client
         .complete_login(
@@ -187,6 +190,7 @@ pub async fn complete_upstream_login(
         email_verified: info.email_verified,
         display_name: info.name,
         return_to: row.return_to,
+        trust_email,
     })
 }
 

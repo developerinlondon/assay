@@ -886,10 +886,12 @@ where
     S: Clone + Send + Sync + 'static,
     AuthCtx: FromRef<S>,
 {
-    Router::new()
-        .route("/{tenant}/did.json", get(tenant_did_document_handler))
-        .route("/{tenant}/{slug}/did.json", get(did_document_handler))
-        .route("/{tenant}/{slug}/agent-card.json", get(agent_card_handler))
+    crate::router::with_fault_references(
+        Router::new()
+            .route("/{tenant}/did.json", get(tenant_did_document_handler))
+            .route("/{tenant}/{slug}/did.json", get(did_document_handler))
+            .route("/{tenant}/{slug}/agent-card.json", get(agent_card_handler)),
+    )
 }
 
 #[derive(Debug, Deserialize)]

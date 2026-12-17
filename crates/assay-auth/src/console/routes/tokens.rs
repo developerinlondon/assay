@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::audit::{Event, record};
-use super::owner::PAT_PREFIX;
+use super::owner::{PAT_PREFIX, account_changed, owner_at_epoch};
 use super::{
     Access, Reply, Scope, console_store, fail, flatten, internal, new_id, now_secs, owner,
 };
@@ -75,7 +75,7 @@ async fn create_inner(
     headers: &HeaderMap,
     body: CreateBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let (owner, epoch) = owner_at_epoch(headers, ctx, keys, Access::Account).await?;
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(fail(
@@ -133,10 +133,13 @@ async fn create_inner(
         last_used_at: None,
         revoked_at: None,
     };
-    store
-        .create_token(&token)
+    if !store
+        .create_token_at_epoch(&token, epoch)
         .await
-        .map_err(|e| internal("create token", e))?;
+        .map_err(|e| internal("create token", e))?
+    {
+        return Err(account_changed());
+    }
     record(
         ctx,
         Event::new(&owner.tenant_id, "account", "token.create", &owner.actor())

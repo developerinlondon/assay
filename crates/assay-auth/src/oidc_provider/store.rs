@@ -276,6 +276,7 @@ mod pg {
             enabled: row.get("enabled"),
             scopes: parse_json_array(&scopes_str),
             auth_params: parse_auth_params(&auth_params_str),
+            trust_email: row.try_get("trust_email").unwrap_or(false),
         }
     }
 
@@ -310,8 +311,8 @@ mod pg {
             sqlx::query(
                 "INSERT INTO auth.upstream_providers
                     (slug, issuer, client_id, client_secret, display_name, icon_url,
-                     enabled, scopes, auth_params)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                     enabled, scopes, auth_params, trust_email)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                  ON CONFLICT (slug) DO UPDATE SET
                     issuer = EXCLUDED.issuer,
                     client_id = EXCLUDED.client_id,
@@ -320,7 +321,8 @@ mod pg {
                     icon_url = EXCLUDED.icon_url,
                     enabled = EXCLUDED.enabled,
                     scopes = EXCLUDED.scopes,
-                    auth_params = EXCLUDED.auth_params",
+                    auth_params = EXCLUDED.auth_params,
+                    trust_email = EXCLUDED.trust_email",
             )
             .bind(&p.slug)
             .bind(&p.issuer)
@@ -331,6 +333,7 @@ mod pg {
             .bind(p.enabled)
             .bind(encode_json_array(&p.scopes))
             .bind(encode_auth_params(&p.auth_params))
+            .bind(p.trust_email)
             .execute(&self.pool)
             .await
             .context("auth.upstream_providers upsert")?;
@@ -908,6 +911,7 @@ mod sqlite_impl {
             enabled: ub(row.get("enabled")),
             scopes: parse_json_array(&scopes_str),
             auth_params: parse_auth_params(&auth_params_str),
+            trust_email: ub(row.try_get("trust_email").unwrap_or(0)),
         }
     }
 
@@ -941,8 +945,8 @@ mod sqlite_impl {
             sqlx::query(
                 "INSERT INTO auth.upstream_providers
                     (slug, issuer, client_id, client_secret, display_name, icon_url,
-                     enabled, scopes, auth_params)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     enabled, scopes, auth_params, trust_email)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT (slug) DO UPDATE SET
                     issuer = excluded.issuer,
                     client_id = excluded.client_id,
@@ -951,7 +955,8 @@ mod sqlite_impl {
                     icon_url = excluded.icon_url,
                     enabled = excluded.enabled,
                     scopes = excluded.scopes,
-                    auth_params = excluded.auth_params",
+                    auth_params = excluded.auth_params,
+                    trust_email = excluded.trust_email",
             )
             .bind(&p.slug)
             .bind(&p.issuer)
@@ -962,6 +967,7 @@ mod sqlite_impl {
             .bind(b(p.enabled))
             .bind(encode_json_array(&p.scopes))
             .bind(encode_auth_params(&p.auth_params))
+            .bind(b(p.trust_email))
             .execute(&self.pool)
             .await
             .context("auth.upstream_providers upsert")?;

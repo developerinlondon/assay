@@ -322,6 +322,33 @@ macro_rules! console_store_impl {
                 Ok(())
             }
 
+            async fn create_token_at_epoch(&self, t: &PersonalToken, epoch: i64) -> Result<bool> {
+                let res = sqlx::query(&crate::store::epoch::guarded(
+                    "INSERT INTO auth.personal_tokens
+                         (id, user_id, tenant_id, name, token_hash, prefix, scopes, created_at,
+                          expires_at, last_used_at, revoked_at)
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?",
+                    $conv,
+                ))
+                .bind(&t.id)
+                .bind(&t.user_id)
+                .bind(&t.tenant_id)
+                .bind(&t.name)
+                .bind(&t.token_hash)
+                .bind(&t.prefix)
+                .bind(encode_scopes(&t.scopes))
+                .bind(t.created_at)
+                .bind(t.expires_at)
+                .bind(t.last_used_at)
+                .bind(t.revoked_at)
+                .bind(&t.user_id)
+                .bind(epoch)
+                .execute(&self.pool)
+                .await
+                .context("auth.personal_tokens insert at epoch")?;
+                Ok(res.rows_affected() == 1)
+            }
+
             async fn list_tokens(&self, user_id: &str) -> Result<Vec<PersonalToken>> {
                 let rows = sqlx::query(&$conv(
                     "SELECT * FROM auth.personal_tokens WHERE user_id = ?

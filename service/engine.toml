@@ -19,6 +19,12 @@ admin_api_keys = ["${ADMIN_API_KEY}"]
 [auth.session]
 ttl_seconds = 2592000
 
+# Fly's proxy sets Fly-Client-IP and reaches the machine over Fly's private
+# network; without this every caller would share the proxy's address.
+[auth.login]
+client_ip_header = "fly-client-ip"
+trusted_proxies = ["172.16.0.0/12"]
+
 [auth.passkey]
 rp_id = "auth.assay.rs"
 rp_name = "Assay"

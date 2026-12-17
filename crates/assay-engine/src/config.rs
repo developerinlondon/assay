@@ -179,6 +179,8 @@ pub struct AuthConfig {
     pub recovery: AuthRecoveryConfig,
     #[serde(default)]
     pub oidc_provider: AuthOidcProviderConfig,
+    #[serde(default)]
+    pub login: crate::login_config::AuthLoginConfig,
     /// Admin API keys — comma-separated bearer tokens that grant access
     /// to `/admin/*` routes. Operators rotate these via the engine
     /// config. Per-token, no expiry; for fancier admin auth (Zanzibar
@@ -411,20 +413,11 @@ impl AuthOidcMcpConfig {
     /// Refuse to boot on settings that would silently weaken the limits.
     pub fn validate(&self, engine_audience: &[String]) -> anyhow::Result<()> {
         self.check_audience(engine_audience)?;
-        if let Some(bad) = self
-            .trusted_proxies
-            .iter()
-            .find(|c| assay_auth::oidc_provider::mcp::parse_cidr(c).is_none())
-        {
-            anyhow::bail!("auth.oidc_provider.mcp.trusted_proxies: {bad:?} is not a CIDR");
-        }
-        if self.client_ip_header.is_some() && self.trusted_proxies.is_empty() {
-            anyhow::bail!(
-                "auth.oidc_provider.mcp.client_ip_header needs trusted_proxies: \
-                 without them the header is never believed"
-            );
-        }
-        Ok(())
+        crate::login_config::validate_client_ip(
+            "auth.oidc_provider.mcp",
+            self.client_ip_header.as_deref(),
+            &self.trusted_proxies,
+        )
     }
 
     /// MCP tokens are bound to the resource; if the resource were also an

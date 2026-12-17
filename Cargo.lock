@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "assay-auth"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "anyhow",
  "argon2",
@@ -272,6 +272,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "utoipa",
  "uuid",
@@ -323,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "assay-engine"
-version = "0.7.8"
+version = "0.7.9"
 dependencies = [
  "anyhow",
  "assay-auth",
@@ -414,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "assay-mail"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "aes-gcm-siv",
  "anyhow",

@@ -394,6 +394,8 @@ pub struct UpstreamBody {
     pub scopes: Option<Vec<String>>,
     #[serde(default)]
     pub auth_params: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub trust_email: bool,
 }
 
 pub async fn upsert_upstream(
@@ -454,6 +456,7 @@ pub async fn upsert_upstream(
         enabled: body.enabled,
         scopes: scopes_vec,
         auth_params: auth_params_map,
+        trust_email: body.trust_email,
     };
     if let Err(e) = provider.upstream.upsert(&row).await {
         return server_error(&format!("upsert upstream: {e}"));

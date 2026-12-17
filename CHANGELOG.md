@@ -2,11 +2,95 @@
 
 All notable changes to Assay are documented here.
 
-## assay-mail — unreleased
+## assay-engine 0.7.9, assay-mail 0.2.4 and assay-auth 0.7.7 — 2026-12-17
 
 ### Added
 
 - **`GET /uploads` lists the caller's unfinished uploads** (uploading, completing or verifying), uploading ones first, with id, state, size and `expires_at`; at most 100, with `truncated` set when there were more, and 30 calls a minute per caller. Before it, an agent that lost an upload id had no way to find the session again, so its reservation sat until the session expired.
+
+### Fixed
+
+- Replicas racing at first boot agree on one deployment marker (pending claim, compare-and-set
+  confirm, bucket repair).
+- **Upstream sign-in no longer answers 500 when a local account already holds the email.** The
+  sign-up path inserted a second row with the same email and hit the UNIQUE constraint. What
+  happens now depends on the upstream, its claim and the account:
+  - The upstream did not verify the email: a matching account is left alone and the user sees a
+    403 page saying why. With no match, the new account does not hold the email at all, so an
+    unverified address can no longer squat or later claim it.
+  - The upstream is not trusted to vouch for emails (`trust_email`, below): it never links to an
+    existing account by email; the user is told to sign in the way they created the account.
+  - Trusted upstream, verified email, verified account: the identity is linked to it.
+  - Trusted upstream, verified email, unverified account that owns nothing beyond its sign-in
+    credentials: the identity takes it over. In one transaction the account's password, passkeys,
+    other upstream links, personal access tokens, recovery tokens, authorization codes, refresh
+    tokens, OIDC sessions, consents, pending passkey ceremonies and sessions are removed, in that
+    order, and the email is marked verified. Access tokens already issued stay valid until they
+    expire, at most one hour.
+  - The same, but the account owns agents, agent keys or re-enrolment codes, tokens, MCP
+    connections, groups, subscriptions, authorization grants (naming its id, its tenant DID or an
+    agent DID under it, as subject or as object), tenant memberships or pending invites: nothing
+    changes and the page asks the user to contact the operator.
+  A takeover also clears the account's stored DID slug, so its DID is derived from the claimed
+  email. Each match is logged at `WARN` on target `assay_auth::audit` with its outcome.
+- **A login in flight cannot outlive a takeover.** `auth.users` gains `auth_epoch` (auth
+  migration V21, default 0), which a takeover increments first in its transaction. Password,
+  passkey and upstream sign-in read it before checking the credential and insert the session only
+  if it has not moved. Setting a password, registering a passkey, creating a personal access token
+  and creating a tenant invite read it when the caller is authenticated and write only at that
+  epoch, answering `409` otherwise. On Postgres these writes wait
+  on the account row, so they either land before the takeover's revokes or see the new epoch.
+- **Invite-only upstream sign-in links by email only from a `trust_email` upstream.** Before, any
+  upstream that marked the email verified could reach an invited account.
+- A new account created from an upstream sign-in holds the email only when the upstream is trusted
+  and verified it, and never an empty one; `email_verified` is set only when an email is held.
+- **Every 5xx from the auth routes is logged with a reference.** HTML error pages show generic
+  text and `Reference: <id>`. A JSON error body becomes its error code (or `server_error`), a
+  generic `error_description` and `reference`; the original text goes only to the log. A body
+  larger than 64 KiB is passed through unread. All carry an `x-error-reference` header. The log
+  line at `ERROR` has the same reference, the route and the full error chain.
+- A store failure during password login answers `500` with a reference and does not count as a
+  failed attempt.
+- userinfo's `email_verified` is used only when userinfo's email is the id_token's email.
+
+### Changed
+
+- **`trust_email` on upstream providers** (admin API and `auth.upstream_providers`, default
+  `false`). Set it to `true` only for an issuer that verifies the addresses it asserts, such as
+  Google; an existing provider row keeps `false` until an operator sets it.
+- **Emails are lowercased** on write and matched case-insensitively, with a unique index on
+  `LOWER(email)` (auth migration V20). Boot stops at V20 if two accounts hold emails that differ
+  only by case; merge them first.
+- **Password login is rate-limited**, within a 15-minute window:
+  - 10 failures for one email from one client address, or 50 from one address across emails: that
+    address gets `429` with `Retry-After` until the oldest failure ages out. A correct password
+    clears the email-and-address count.
+  - 100 failures for one email from anywhere: every attempt on it waits 2 seconds before the
+    password is checked, so a stranger cannot lock the owner out. At most 64 attempts wait at
+    once; past that, the pause is skipped, never turned into a refusal.
+  - The address is the socket peer, or the header named by the new `auth.login.client_ip_header`
+    when the peer is in `auth.login.trusted_proxies` (checked like the MCP settings of the same
+    names). Loopback, private, link-local, unique-local and unknown addresses never count towards
+    an address limit, since they are a proxy rather than a client. The engine logs a warning at
+    boot when no header is configured.
+  - Counts are in memory and per process: N engine processes allow N times the limits. Expired
+    counts are swept at most once a minute, and at most 100,000 keys are tracked; past that,
+    failures on keys not yet tracked go uncounted until the sweep frees room, so a full map lets
+    new callers past the address limits. Memory stays bounded in exchange.
+
+### Rollout
+
+- Set `trust_email = true` on each upstream that verifies the addresses it asserts **before**
+  deploying, including on invite-only deployments (`auto_provision = false`): without it, invited
+  users who sign in through that upstream are refused with the "sign in the way you created that
+  account" page.
+- Behind a reverse proxy or tunnel, set `auth.login.client_ip_header` and
+  `auth.login.trusted_proxies` **before** deploying. The MCP settings of the same names are no
+  longer used for login. Without them, a proxy on a private address turns the address limits off,
+  and a proxy on a public address puts every caller in one count, so 10 failures on an email
+  refuse that email to everyone. The shipped Fly config trusts only `172.16.0.0/12`; that proxy
+  range is unmeasured, so verify live after deploy that a failed login is keyed on the client.
+- Migrations V20 and V21 run at boot; V21 only adds a column.
 
 ## assay-lua 0.22.4 — 2026-12-17
 

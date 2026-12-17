@@ -26,6 +26,9 @@ mod sqlite_lifecycle;
 pub use lifecycle::{
     AgentEvent, AgentKey, AgentLifecycleStore, AgentProfile, ModelBackend, ServiceEndpoint,
 };
+pub mod claim;
+pub(crate) mod epoch;
+pub use claim::ClaimOutcome;
 pub use types::*;
 
 /// Rewrite `?` placeholders to Postgres `$n`, so one SQL body serves both
@@ -87,6 +90,48 @@ pub trait UserStore: Send + Sync + 'static {
     // Password credentials — stored as Argon2id PHC strings on `auth.users`.
     async fn set_password_hash(&self, user_id: &str, hash: &str) -> anyhow::Result<()>;
     async fn get_password_hash(&self, user_id: &str) -> anyhow::Result<Option<String>>;
+    /// Take over an account whose email is unverified: in one transaction,
+    /// refuse if it owns anything beyond its sign-in credentials, otherwise
+    /// revoke every way into it and mark its email verified.
+    async fn claim_unverified_account(
+        &self,
+        user_id: &str,
+        now: f64,
+    ) -> anyhow::Result<claim::ClaimOutcome> {
+        let _ = (user_id, now);
+        anyhow::bail!("this user store cannot claim accounts")
+    }
+
+    /// The account's `auth_epoch`, `None` when there is no such account. A
+    /// login reads it before checking credentials and hands it to
+    /// [`SessionStore::create_if_epoch`].
+    async fn auth_epoch(&self, user_id: &str) -> anyhow::Result<Option<i64>> {
+        let _ = user_id;
+        anyhow::bail!("this user store has no auth epoch")
+    }
+
+    /// [`Self::set_password_hash`] while the account's `auth_epoch` is still
+    /// `epoch`; `Ok(false)` when it moved (the account was taken over).
+    async fn set_password_hash_at_epoch(
+        &self,
+        user_id: &str,
+        hash: &str,
+        epoch: i64,
+    ) -> anyhow::Result<bool> {
+        let _ = (user_id, hash, epoch);
+        anyhow::bail!("this user store has no auth epoch")
+    }
+
+    /// [`Self::add_passkey`] while the account's `auth_epoch` is still `epoch`.
+    async fn add_passkey_at_epoch(
+        &self,
+        user_id: &str,
+        cred: &PasskeyCred,
+        epoch: i64,
+    ) -> anyhow::Result<bool> {
+        let _ = (user_id, cred, epoch);
+        anyhow::bail!("this user store has no auth epoch")
+    }
 
     // Passkey credentials — `auth.passkeys`.
     async fn list_passkeys(&self, user_id: &str) -> anyhow::Result<Vec<PasskeyCred>>;
@@ -152,6 +197,12 @@ pub trait UserStore: Send + Sync + 'static {
 #[async_trait::async_trait]
 pub trait SessionStore: Send + Sync + 'static {
     async fn create(&self, session: &Session) -> anyhow::Result<()>;
+    /// Insert `session` only while its user's `auth_epoch` is still `epoch`.
+    /// `Ok(false)` means the account was claimed or removed meanwhile.
+    async fn create_if_epoch(&self, session: &Session, epoch: i64) -> anyhow::Result<bool> {
+        let _ = (session, epoch);
+        anyhow::bail!("this session store cannot check the auth epoch")
+    }
     async fn get(&self, id: &str) -> anyhow::Result<Option<Session>>;
     async fn delete(&self, id: &str) -> anyhow::Result<bool>;
     async fn list_for_user(&self, user_id: &str) -> anyhow::Result<Vec<Session>>;

@@ -407,11 +407,69 @@ async fn connections(m: &dyn McpStore) {
     assert!(!m.disconnect(T, c).await.unwrap());
 }
 
+/// A token or invite lands only at the creator's current `auth_epoch` (0
+/// for the seeded user); one written for a session from before a takeover
+/// would carry an older one.
+async fn epoch_bound_writes(s: &dyn ConsoleStore) {
+    let token = |id: &str| PersonalToken {
+        id: id.into(),
+        user_id: T.into(),
+        tenant_id: T.into(),
+        name: "epoch".into(),
+        token_hash: format!("hash-{id}"),
+        prefix: "aid_pat_epch".into(),
+        scopes: vec!["audit:read".into()],
+        created_at: 1.0,
+        expires_at: 9e12,
+        last_used_at: None,
+        revoked_at: None,
+    };
+    let invite = |id: &str| Invite {
+        id: id.into(),
+        tenant_id: T.into(),
+        code_hash: format!("code-{id}"),
+        role: "member".into(),
+        created_by: T.into(),
+        created_at: 1.0,
+        expires_at: 9e12,
+        used_by: None,
+        used_at: None,
+        revoked_at: None,
+    };
+    assert!(
+        !s.create_token_at_epoch(&token("pat_stale"), 1)
+            .await
+            .unwrap()
+    );
+    assert!(s.token_by_hash("hash-pat_stale").await.unwrap().is_none());
+    assert!(s.create_token_at_epoch(&token("pat_now"), 0).await.unwrap());
+    assert!(s.token_by_hash("hash-pat_now").await.unwrap().is_some());
+    assert!(
+        !s.create_invite_at_epoch(&invite("inv_stale"), 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        s.create_invite_at_epoch(&invite("inv_now"), 0)
+            .await
+            .unwrap()
+    );
+    let ids: Vec<String> = s
+        .list_invites(T)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert!(ids.contains(&"inv_now".to_string()) && !ids.contains(&"inv_stale".to_string()));
+}
+
 async fn exercise(s: Arc<dyn ConsoleStore>, m: Arc<dyn McpStore>) {
     groups_and_requests(s.as_ref()).await;
     tokens_audit_and_seen(s.as_ref()).await;
     tenancy(s.as_ref()).await;
     connections(m.as_ref()).await;
+    epoch_bound_writes(s.as_ref()).await;
 }
 
 #[cfg(feature = "backend-sqlite")]

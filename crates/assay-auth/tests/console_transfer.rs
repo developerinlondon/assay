@@ -101,6 +101,13 @@ impl ConsoleStore for FailingStore {
     async fn create_token(&self, token: &PersonalToken) -> anyhow::Result<()> {
         self.inner.create_token(token).await
     }
+    async fn create_token_at_epoch(
+        &self,
+        token: &PersonalToken,
+        epoch: i64,
+    ) -> anyhow::Result<bool> {
+        self.inner.create_token_at_epoch(token, epoch).await
+    }
     async fn list_tokens(&self, user_id: &str) -> anyhow::Result<Vec<PersonalToken>> {
         self.inner.list_tokens(user_id).await
     }
@@ -220,6 +227,9 @@ impl TenancyStore for FailingStore {
     }
     async fn create_invite(&self, invite: &Invite) -> anyhow::Result<()> {
         self.inner.create_invite(invite).await
+    }
+    async fn create_invite_at_epoch(&self, invite: &Invite, epoch: i64) -> anyhow::Result<bool> {
+        self.inner.create_invite_at_epoch(invite, epoch).await
     }
     async fn list_invites(&self, tenant_id: &str) -> anyhow::Result<Vec<Invite>> {
         self.inner.list_invites(tenant_id).await

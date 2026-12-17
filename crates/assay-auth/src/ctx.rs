@@ -35,6 +35,9 @@ pub struct AuthCtx {
     pub users: Arc<dyn UserStore>,
     /// Session record store — opaque session id + CSRF token + expiry.
     pub sessions: Arc<dyn SessionStore>,
+    /// Failed password logins, per account and per client address.
+    #[cfg(feature = "auth-session")]
+    pub login_guard: Arc<crate::session::login_guard::LoginGuard>,
     /// Agent identity store (blueprints/instances). Optional.
     pub agent_identity: Option<Arc<dyn AgentIdentityStore>>,
     /// Tenant console state: groups, grant requests, personal access
@@ -116,6 +119,8 @@ impl AuthCtx {
         Self {
             users,
             sessions,
+            #[cfg(feature = "auth-session")]
+            login_guard: Arc::default(),
             agent_identity: None,
             console: None,
             recovery_profile: None,
@@ -135,6 +140,13 @@ impl AuthCtx {
             #[cfg(feature = "auth-oidc-provider")]
             oidc_provider: None,
         }
+    }
+
+    /// Failed-login limits and how the caller's address is found.
+    #[cfg(feature = "auth-session")]
+    pub fn with_login_guard(mut self, guard: crate::session::login_guard::LoginGuard) -> Self {
+        self.login_guard = Arc::new(guard);
+        self
     }
 
     #[cfg(feature = "auth-recovery")]

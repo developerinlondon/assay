@@ -714,7 +714,7 @@ async fn grant_authorization_code(
                 super::mcp::grant::issue_tokens(ctx, client, &consumed.user_id, &consumed.scopes)
                     .await;
             if !issued.status().is_success() {
-                return token_err(
+                let mut response = token_err(
                     issued.status(),
                     errors::SERVER_ERROR,
                     Some(
@@ -723,6 +723,8 @@ async fn grant_authorization_code(
                             .into(),
                     ),
                 );
+                response.extensions_mut().insert(crate::error::PublicDetail);
+                return response;
             }
             return issued;
         }
@@ -1280,8 +1282,11 @@ pub async fn upstream_callback(
     {
         Ok(i) => i,
         Err(e) => {
-            let mut response =
-                error_html(StatusCode::BAD_REQUEST, &format!("upstream complete: {e}"));
+            tracing::warn!(error = %e, "upstream sign-in could not be completed");
+            let mut response = error_html(
+                StatusCode::BAD_REQUEST,
+                "This sign-in could not be finished. Start again from the sign-in page.",
+            );
             append_clear_binding_cookie(&mut response, &provider.public_url);
             return response;
         }
@@ -1303,7 +1308,28 @@ pub async fn upstream_callback(
         Ok(Some(u)) => u,
         Ok(None) => {
             let existing = if provider.auto_provision {
-                None
+                use super::upstream::email_claim::{EmailOwner, resolve_email_owner};
+                let upstream = super::upstream::email_claim::Upstream {
+                    provider: &info.provider_slug,
+                    subject: &info.subject,
+                    email: info.email.as_deref(),
+                    email_verified: info.email_verified,
+                    trust_email: info.trust_email,
+                };
+                match resolve_email_owner(&ctx, &upstream, now_secs()).await {
+                    Ok(EmailOwner::Nobody) => None,
+                    Ok(EmailOwner::Link(u)) => Some(u),
+                    Ok(EmailOwner::Refuse(reason)) => {
+                        let mut response = error_html(StatusCode::FORBIDDEN, reason.page());
+                        append_clear_binding_cookie(&mut response, &provider.public_url);
+                        return response;
+                    }
+                    Err(e) => {
+                        let mut response = sign_in_failed("upstream account match", &e);
+                        append_clear_binding_cookie(&mut response, &provider.public_url);
+                        return response;
+                    }
+                }
             } else {
                 // Invite-only lookup keyed on email. The upstream MUST
                 // return one AND mark it verified — an attacker who
@@ -1333,6 +1359,13 @@ pub async fn upstream_callback(
                     append_clear_binding_cookie(&mut response, &provider.public_url);
                     return response;
                 }
+                if !info.trust_email {
+                    use super::upstream::email_claim::Refusal;
+                    let mut response =
+                        error_html(StatusCode::FORBIDDEN, Refusal::UntrustedProvider.page());
+                    append_clear_binding_cookie(&mut response, &provider.public_url);
+                    return response;
+                }
                 match ctx.users.get_user_by_email(email).await {
                     Ok(Some(u)) => Some(u),
                     Ok(None) => {
@@ -1349,30 +1382,33 @@ pub async fn upstream_callback(
                         return response;
                     }
                     Err(e) => {
-                        let mut response = server_error_html(&format!("user lookup by email: {e}"));
+                        let mut response = sign_in_failed("user lookup by email", &e);
                         append_clear_binding_cookie(&mut response, &provider.public_url);
                         return response;
                     }
                 }
             };
             let user = if let Some(u) = existing {
-                // Invite-only: existing row, just link the upstream.
                 u
             } else {
                 let id = format!(
                     "usr_{}",
                     data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<16>())
                 );
+                // Only an email this upstream is trusted to vouch for is held:
+                // any other would block, or later claim, the real owner's.
+                let vouched = info.email_verified && info.trust_email;
+                let email = info.email.clone().filter(|e| vouched && !e.is_empty());
                 let user = crate::store::User {
                     id: id.clone(),
-                    email: info.email.clone(),
-                    email_verified: info.email_verified,
+                    email_verified: email.is_some(),
+                    email,
                     display_name: info.display_name.clone(),
                     created_at: now_secs(),
                     did_slug: None,
                 };
                 if let Err(e) = ctx.users.create_user(&user).await {
-                    let mut response = server_error_html(&format!("create user: {e}"));
+                    let mut response = sign_in_failed("create user", &e);
                     append_clear_binding_cookie(&mut response, &provider.public_url);
                     return response;
                 }
@@ -1408,25 +1444,38 @@ pub async fn upstream_callback(
                 .link_upstream(&user.id, &info.provider_slug, &info.subject)
                 .await
             {
-                let mut response = server_error_html(&format!("link upstream: {e}"));
+                let mut response = sign_in_failed("link upstream", &e);
                 append_clear_binding_cookie(&mut response, &provider.public_url);
                 return response;
             }
             user
         }
         Err(e) => {
-            let mut response = server_error_html(&format!("upstream user lookup: {e}"));
+            let mut response = sign_in_failed("upstream user lookup", &e);
             append_clear_binding_cookie(&mut response, &provider.public_url);
             return response;
         }
     };
 
-    // Mint an assay session.
-    let mgr = crate::session::SessionManager::with_default_duration(ctx.sessions.clone());
-    let session = match mgr.create(&user.id).await {
-        Ok(s) => s,
+    let session = match super::upstream::session::mint_for_upstream(
+        &ctx,
+        &user.id,
+        &info.provider_slug,
+        &info.subject,
+    )
+    .await
+    {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            let mut response = error_html(
+                StatusCode::CONFLICT,
+                "This account changed while you were signing in. Start again from the sign-in page.",
+            );
+            append_clear_binding_cookie(&mut response, &provider.public_url);
+            return response;
+        }
         Err(e) => {
-            let mut response = server_error_html(&format!("create session: {e}"));
+            let mut response = sign_in_failed("create session", &e);
             append_clear_binding_cookie(&mut response, &provider.public_url);
             return response;
         }
@@ -1643,12 +1692,48 @@ pub(crate) fn html_escape_simple(s: &str) -> String {
     out
 }
 
+/// A sign-in step failed on our side. The page stays generic: the error can
+/// name tables, constraints or upstream responses.
+fn sign_in_failed(step: &str, error: &dyn std::fmt::Display) -> Response {
+    fault_page(
+        step,
+        error,
+        "Sign-in could not be completed. Try again in a minute; if it keeps \
+         failing, contact the operator of this service.",
+    )
+}
+
 fn server_error_html(message: &str) -> Response {
-    error_html(StatusCode::INTERNAL_SERVER_ERROR, message)
+    fault_page(
+        "authorization",
+        &message,
+        "This request could not be completed. Try again in a minute; if it \
+         keeps failing, contact the operator of this service.",
+    )
 }
 
 fn server_misconfigured(reason: &str) -> Response {
-    error_html(StatusCode::INTERNAL_SERVER_ERROR, reason)
+    fault_page(
+        "configuration",
+        &reason,
+        "This service is not set up for sign-in. Contact its operator.",
+    )
+}
+
+/// Logs the failure under a reference and shows only `text` and that
+/// reference, so the operator can find the log line from a screenshot.
+fn fault_page(context: &str, error: &dyn std::fmt::Display, text: &str) -> Response {
+    let reference = crate::error::log_fault(context, error);
+    let mut response = error_html(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &format!("{text} Reference: {reference}"),
+    );
+    if let Ok(value) = reference.parse() {
+        response
+            .headers_mut()
+            .insert(crate::error::FAULT_REFERENCE_HEADER, value);
+    }
+    response
 }
 
 fn now_secs() -> f64 {

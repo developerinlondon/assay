@@ -37,7 +37,7 @@ impl UserStore for PostgresUserStore {
         sqlx::query(
             "INSERT INTO auth.users
                  (id, email, email_verified, display_name, password_hash, created_at, did_slug)
-             VALUES ($1, $2, $3, $4, NULL, $5, $6)",
+             VALUES ($1, LOWER($2), $3, $4, NULL, $5, $6)",
         )
         .bind(&user.id)
         .bind(&user.email)
@@ -66,7 +66,7 @@ impl UserStore for PostgresUserStore {
     async fn get_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let row = sqlx::query(
             "SELECT id, email, email_verified, display_name, created_at, did_slug
-             FROM auth.users WHERE email = $1",
+             FROM auth.users WHERE LOWER(email) = LOWER($1)",
         )
         .bind(email)
         .fetch_optional(&self.pool)
@@ -78,7 +78,7 @@ impl UserStore for PostgresUserStore {
     async fn update_user(&self, user: &User) -> Result<()> {
         sqlx::query(
             "UPDATE auth.users
-             SET email = $2,
+             SET email = LOWER($2),
                  email_verified = $3,
                  display_name = $4
              WHERE id = $1",
@@ -101,6 +101,36 @@ impl UserStore for PostgresUserStore {
             .await
             .context("auth.users set password_hash")?;
         Ok(())
+    }
+
+    async fn claim_unverified_account(
+        &self,
+        user_id: &str,
+        now: f64,
+    ) -> Result<super::claim::ClaimOutcome> {
+        super::claim::claim_pg(&self.pool, user_id, now).await
+    }
+
+    async fn auth_epoch(&self, user_id: &str) -> Result<Option<i64>> {
+        super::epoch::pg::auth_epoch(&self.pool, user_id).await
+    }
+
+    async fn set_password_hash_at_epoch(
+        &self,
+        user_id: &str,
+        hash: &str,
+        epoch: i64,
+    ) -> Result<bool> {
+        super::epoch::pg::password(&self.pool, user_id, hash, epoch).await
+    }
+
+    async fn add_passkey_at_epoch(
+        &self,
+        user_id: &str,
+        cred: &PasskeyCred,
+        epoch: i64,
+    ) -> Result<bool> {
+        super::epoch::pg::passkey(&self.pool, user_id, cred, epoch).await
     }
 
     async fn get_password_hash(&self, user_id: &str) -> Result<Option<String>> {
@@ -396,6 +426,10 @@ impl SessionStore for PostgresSessionStore {
         .await
         .context("auth.sessions insert")?;
         Ok(())
+    }
+
+    async fn create_if_epoch(&self, session: &Session, epoch: i64) -> Result<bool> {
+        super::epoch::pg::session(&self.pool, session, epoch).await
     }
 
     async fn get(&self, id: &str) -> Result<Option<Session>> {

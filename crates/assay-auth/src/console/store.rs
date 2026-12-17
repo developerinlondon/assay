@@ -157,6 +157,16 @@ pub trait ConsoleStore: super::tenancy_store::TenancyStore + Send + Sync + 'stat
     ) -> anyhow::Result<bool>;
 
     async fn create_token(&self, token: &PersonalToken) -> anyhow::Result<()>;
+    /// [`Self::create_token`] while the token owner's `auth_epoch` is still
+    /// `epoch`; `Ok(false)` when a takeover moved it.
+    async fn create_token_at_epoch(
+        &self,
+        token: &PersonalToken,
+        epoch: i64,
+    ) -> anyhow::Result<bool> {
+        let _ = (token, epoch);
+        anyhow::bail!("this console store has no auth epoch")
+    }
     async fn list_tokens(&self, user_id: &str) -> anyhow::Result<Vec<PersonalToken>>;
     async fn token_by_hash(&self, token_hash: &str) -> anyhow::Result<Option<PersonalToken>>;
     async fn revoke_token(&self, user_id: &str, id: &str, now: f64) -> anyhow::Result<bool>;

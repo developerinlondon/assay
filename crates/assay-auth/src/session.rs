@@ -16,6 +16,9 @@
 //! session-facing endpoints (`/login`, `/logout`, `/whoami`, passkey
 //! ceremony). The auth top-level router merges this in.
 
+pub mod client_ip;
+pub mod login_guard;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -71,11 +74,26 @@ impl SessionManager {
     /// (`id`) and the parallel CSRF token. Call sites set both cookies
     /// on the response (see [`cookie_for`] / [`csrf_cookie_for`]).
     pub async fn create(&self, user_id: &str) -> Result<Session> {
+        let session = self.fresh(user_id);
+        self.store.create(&session).await?;
+        Ok(session)
+    }
+
+    /// Like [`Self::create`], but only while the user's `auth_epoch` is
+    /// still `epoch`, as read before the credentials were checked. `None`
+    /// means the account was claimed meanwhile and no session exists.
+    pub async fn create_at_epoch(&self, user_id: &str, epoch: i64) -> Result<Option<Session>> {
+        let session = self.fresh(user_id);
+        let created = self.store.create_if_epoch(&session, epoch).await?;
+        Ok(created.then_some(session))
+    }
+
+    fn fresh(&self, user_id: &str) -> Session {
         let id = format!("sess_{}", random_token());
         let csrf_token = format!("csrf_{}", random_token());
         let created_at = now_secs();
         let expires_at = created_at + self.default_duration.as_secs_f64();
-        let session = Session {
+        Session {
             id,
             user_id: user_id.to_string(),
             csrf_token,
@@ -83,9 +101,7 @@ impl SessionManager {
             expires_at,
             ip_hash: None,
             user_agent_hash: None,
-        };
-        self.store.create(&session).await?;
-        Ok(session)
+        }
     }
 
     /// Resolve a presented session id. Returns `Ok(None)` for a
@@ -255,24 +271,62 @@ struct LoginBody {
     password: String,
 }
 
-async fn login_post(State(ctx): State<AuthCtx>, Json(body): Json<LoginBody>) -> Response {
-    let user = match ctx.users.get_user_by_email(&body.email).await {
-        Ok(Some(u)) => u,
-        _ => return unauthorized("invalid credentials"),
-    };
-    let stored = match ctx.users.get_password_hash(&user.id).await {
-        Ok(Some(h)) => h,
-        _ => return unauthorized("invalid credentials"),
-    };
-    let hasher = crate::password::PasswordHasher::default();
-    let ok = match hasher.verify(&body.password, &stored) {
-        Ok(b) => b,
-        Err(_) => return unauthorized("invalid credentials"),
-    };
-    if !ok {
-        return unauthorized("invalid credentials");
+async fn login_post(
+    State(ctx): State<AuthCtx>,
+    peer: client_ip::PeerIp,
+    headers: HeaderMap,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    let address = ctx.login_guard.client_ip().resolve(&headers, &peer);
+    let keys = login_guard::LoginKeys::new(&body.email, address);
+    match ctx.login_guard.verdict(&keys) {
+        login_guard::Verdict::Proceed => {}
+        login_guard::Verdict::Slow(pause) => {
+            ctx.login_guard.pause(pause).await;
+        }
+        login_guard::Verdict::Refuse(wait) => return too_many_attempts(wait),
     }
-    mint_session_response(&ctx, &user.id, user.email.clone()).await
+    let (user, epoch) = match verify_password(&ctx, &body).await {
+        Ok(Some(verified)) => verified,
+        Ok(None) => {
+            ctx.login_guard.record_failure(&keys);
+            return unauthorized("invalid credentials");
+        }
+        Err(e) => return server_error(&format!("password login: {e:#}")),
+    };
+    ctx.login_guard.record_success(&keys);
+    mint_session_response(&ctx, &user.id, user.email.clone(), Some(epoch)).await
+}
+
+/// The account and its `auth_epoch` as read before the password was
+/// checked, when the password is right. `Err` is our failure, not theirs.
+async fn verify_password(ctx: &AuthCtx, body: &LoginBody) -> anyhow::Result<Option<(User, i64)>> {
+    let Some(user) = ctx.users.get_user_by_email(&body.email).await? else {
+        return Ok(None);
+    };
+    let Some(epoch) = ctx.users.auth_epoch(&user.id).await? else {
+        return Ok(None);
+    };
+    let Some(stored) = ctx.users.get_password_hash(&user.id).await? else {
+        return Ok(None);
+    };
+    let ok = crate::password::PasswordHasher::default()
+        .verify(&body.password, &stored)
+        .map_err(|e| anyhow::anyhow!("stored password hash for {}: {e}", user.id))?;
+    Ok(ok.then_some((user, epoch)))
+}
+
+fn too_many_attempts(wait: Duration) -> Response {
+    let secs = wait.as_secs().max(1);
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({"error": "too many failed sign-in attempts", "retry_after": secs})),
+    )
+        .into_response();
+    if let Ok(value) = secs.to_string().parse() {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
 }
 
 /// Hash a plaintext sign-up invite code the way the store persists it
@@ -368,23 +422,45 @@ async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBo
             return server_error(&format!("redeem invite: {e}"));
         }
     }
-    if let Some(hash) = password_hash
-        && let Err(e) = ctx.users.set_password_hash(&user.id, &hash).await
-    {
-        let _ = ctx.users.delete_user(&user.id).await;
-        return server_error(&format!("set password: {e}"));
+    // A new account starts at epoch 0; a takeover racing the sign-up moves
+    // it, and then neither the password nor the session lands.
+    if let Some(hash) = password_hash {
+        match ctx
+            .users
+            .set_password_hash_at_epoch(&user.id, &hash, 0)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return account_changed(),
+            Err(e) => {
+                let _ = ctx.users.delete_user(&user.id).await;
+                return server_error(&format!("set password: {e}"));
+            }
+        }
     }
-    mint_session_response(&ctx, &user.id, user.email.clone()).await
+    mint_session_response(&ctx, &user.id, user.email.clone(), Some(0)).await
 }
 
 /// Mint an authenticated session for `user_id`, set the session + CSRF
 /// cookies, and return the `200 OK` body. Shared by every successful
 /// authentication path (password + passkey) so they log the user in
 /// identically — same store, same cookies, same attributes.
-async fn mint_session_response(ctx: &AuthCtx, user_id: &str, email: Option<String>) -> Response {
+/// `epoch` is the account's `auth_epoch` read before its credentials were
+/// checked; the session is minted only if no claim moved it since.
+async fn mint_session_response(
+    ctx: &AuthCtx,
+    user_id: &str,
+    email: Option<String>,
+    epoch: Option<i64>,
+) -> Response {
     let mgr = SessionManager::with_default_duration(ctx.sessions.clone());
-    let session = match mgr.create(user_id).await {
-        Ok(s) => s,
+    let created = match epoch {
+        Some(epoch) => mgr.create_at_epoch(user_id, epoch).await,
+        None => mgr.create(user_id).await.map(Some),
+    };
+    let session = match created {
+        Ok(Some(s)) => s,
+        Ok(None) => return unauthorized("invalid credentials"),
         Err(e) => return server_error(&format!("create session: {e}")),
     };
     let public_url = ctx
@@ -445,6 +521,34 @@ async fn session_user(
         Ok(Some(u)) => Ok(u),
         _ => Err(unauthorized("user unknown")),
     }
+}
+
+/// [`session_user`] plus the account's `auth_epoch` for a credential write.
+/// The session is resolved again after the epoch is read: a takeover in
+/// between removed it, and one after moves the epoch, so either way the
+/// write cannot land on a taken-over account.
+async fn session_user_at_epoch(
+    ctx: &AuthCtx,
+    headers: &HeaderMap,
+) -> std::result::Result<(crate::store::User, i64), Response> {
+    let user = session_user(ctx, headers).await?;
+    let epoch = match ctx.users.auth_epoch(&user.id).await {
+        Ok(Some(epoch)) => epoch,
+        Ok(None) => return Err(unauthorized("user unknown")),
+        Err(e) => return Err(server_error(&format!("read auth epoch: {e:#}"))),
+    };
+    match session_user(ctx, headers).await? {
+        again if again.id == user.id => Ok((user, epoch)),
+        _ => Err(unauthorized("session unknown")),
+    }
+}
+
+fn account_changed() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"error": "the account changed hands; sign in again"})),
+    )
+        .into_response()
 }
 
 /// A `user_id` in a passkey registration body is accepted only when it
@@ -551,8 +655,8 @@ async fn password_set(
     }
     #[cfg(feature = "auth-password")]
     {
-        let user = match session_user(&ctx, &headers).await {
-            Ok(u) => u,
+        let (user, epoch) = match session_user_at_epoch(&ctx, &headers).await {
+            Ok(found) => found,
             Err(resp) => return resp,
         };
         if body.password.len() < 10 {
@@ -576,8 +680,14 @@ async fn password_set(
             Ok(hash) => hash,
             Err(e) => return server_error(&format!("hash password: {e}")),
         };
-        if let Err(e) = ctx.users.set_password_hash(&user.id, &new_hash).await {
-            return server_error(&format!("store password: {e}"));
+        match ctx
+            .users
+            .set_password_hash_at_epoch(&user.id, &new_hash, epoch)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return account_changed(),
+            Err(e) => return server_error(&format!("store password: {e}")),
         }
         whoami_response(&ctx, &user).await
     }
@@ -666,8 +776,8 @@ async fn passkey_register_finish(
     headers: HeaderMap,
     Json(body): Json<PasskeyRegisterFinishBody>,
 ) -> Response {
-    let user = match session_user(&ctx, &headers).await {
-        Ok(u) => u,
+    let (user, epoch) = match session_user_at_epoch(&ctx, &headers).await {
+        Ok(found) => found,
         Err(resp) => return resp,
     };
     if let Some(resp) = reject_foreign_user_id(body.user_id.as_deref(), &user) {
@@ -697,8 +807,10 @@ async fn passkey_register_finish(
         Ok(c) => c,
         Err(e) => return server_error(&format!("serialise passkey: {e}")),
     };
-    if let Err(e) = ctx.users.add_passkey(&user.id, &cred).await {
-        return server_error(&format!("persist passkey: {e}"));
+    match ctx.users.add_passkey_at_epoch(&user.id, &cred, epoch).await {
+        Ok(true) => {}
+        Ok(false) => return account_changed(),
+        Err(e) => return server_error(&format!("persist passkey: {e}")),
     }
     (
         StatusCode::OK,
@@ -775,6 +887,11 @@ async fn passkey_auth_finish(
         Ok(_) => return invalid_ceremony(),
         Err(e) => return ceremony_store_error(&e),
     };
+    let epoch = match ctx.users.auth_epoch(&bound_user).await {
+        Ok(Some(epoch)) => epoch,
+        Ok(None) => return unauthorized("unknown credential"),
+        Err(e) => return server_error(&format!("read auth epoch: {e}")),
+    };
     let response: webauthn_rs::prelude::PublicKeyCredential =
         match serde_json::from_value(body.response) {
             Ok(r) => r,
@@ -837,7 +954,7 @@ async fn passkey_auth_finish(
         Ok(Some(u)) => u.email,
         _ => None,
     };
-    mint_session_response(&ctx, &user_id, email).await
+    mint_session_response(&ctx, &user_id, email, Some(epoch)).await
 }
 
 fn parse_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -898,6 +1015,10 @@ mod tests {
                 .unwrap()
                 .insert(session.id.clone(), session.clone());
             Ok(())
+        }
+
+        async fn create_if_epoch(&self, session: &Session, _epoch: i64) -> anyhow::Result<bool> {
+            self.create(session).await.map(|()| true)
         }
 
         async fn get(&self, id: &str) -> anyhow::Result<Option<Session>> {
@@ -1132,6 +1253,30 @@ mod tests {
         }
         async fn get_user_by_id(&self, id: &str) -> anyhow::Result<Option<User>> {
             Ok(self.users.lock().unwrap().get(id).cloned())
+        }
+        async fn auth_epoch(&self, user_id: &str) -> anyhow::Result<Option<i64>> {
+            Ok(self
+                .users
+                .lock()
+                .unwrap()
+                .contains_key(user_id)
+                .then_some(0))
+        }
+        async fn set_password_hash_at_epoch(
+            &self,
+            user_id: &str,
+            hash: &str,
+            _epoch: i64,
+        ) -> anyhow::Result<bool> {
+            self.set_password_hash(user_id, hash).await.map(|()| true)
+        }
+        async fn add_passkey_at_epoch(
+            &self,
+            user_id: &str,
+            cred: &PasskeyCred,
+            _epoch: i64,
+        ) -> anyhow::Result<bool> {
+            self.add_passkey(user_id, cred).await.map(|()| true)
         }
         async fn get_user_by_email(&self, email: &str) -> anyhow::Result<Option<User>> {
             Ok(self
@@ -1405,6 +1550,52 @@ mod tests {
             .unwrap();
     }
 
+    /// Strangers can push an email past the slowdown ceiling and hold every
+    /// pause permit; the owner's correct password must still sign in.
+    #[cfg(feature = "auth-password")]
+    #[tokio::test]
+    async fn a_slowed_email_with_no_pause_permit_still_signs_in() {
+        let users = Arc::new(MemUserStore::default());
+        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
+        let guard = login_guard::LoginGuard::bounded(
+            login_guard::FAILURE_WINDOW,
+            client_ip::ClientIpConfig::default(),
+            login_guard::MAX_TRACKED_KEYS,
+            0,
+        );
+        let ctx =
+            AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions).with_login_guard(guard);
+        let code = "pw-invite-code-9998";
+        seed_signup_invite(&users, code).await;
+        let resp = signup_start(
+            State(ctx.clone()),
+            Json(SignupStartBody {
+                invite_code: code.to_string(),
+                display_name: "Owner".to_string(),
+                email: Some("owner@example.com".to_string()),
+                password: Some("correct horse battery".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let keys = login_guard::LoginKeys::new("owner@example.com", None);
+        for _ in 0..login_guard::EMAIL_FAILURE_CEILING {
+            ctx.login_guard.record_failure(&keys);
+        }
+
+        let login = login_post(
+            State(ctx),
+            client_ip::PeerIp(None),
+            HeaderMap::new(),
+            Json(LoginBody {
+                email: "owner@example.com".to_string(),
+                password: "correct horse battery".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(login.status(), StatusCode::OK);
+    }
+
     #[cfg(feature = "auth-password")]
     #[tokio::test]
     async fn signup_with_password_allows_password_login() {
@@ -1429,6 +1620,8 @@ mod tests {
 
         let login = login_post(
             State(ctx.clone()),
+            client_ip::PeerIp(None),
+            HeaderMap::new(),
             Json(LoginBody {
                 email: "owner@example.com".to_string(),
                 password: "correct horse battery".to_string(),
@@ -1439,6 +1632,8 @@ mod tests {
 
         let bad = login_post(
             State(ctx),
+            client_ip::PeerIp(None),
+            HeaderMap::new(),
             Json(LoginBody {
                 email: "owner@example.com".to_string(),
                 password: "wrong password wrong".to_string(),
@@ -1576,8 +1771,13 @@ mod tests {
             .unwrap();
         let ctx = AuthCtx::new(users, sessions.clone());
 
-        let resp =
-            mint_session_response(&ctx, "user_real", Some("real@example.com".to_string())).await;
+        let resp = mint_session_response(
+            &ctx,
+            "user_real",
+            Some("real@example.com".to_string()),
+            None,
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::OK);
 
         // Both cookies (session + CSRF) must be set.

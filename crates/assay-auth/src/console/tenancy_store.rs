@@ -99,6 +99,11 @@ pub trait TenancyStore: Send + Sync + 'static {
     ) -> anyhow::Result<bool>;
 
     async fn create_invite(&self, invite: &Invite) -> anyhow::Result<()>;
+    /// [`Self::create_invite`] while the creator's `auth_epoch` is still `epoch`.
+    async fn create_invite_at_epoch(&self, invite: &Invite, epoch: i64) -> anyhow::Result<bool> {
+        let _ = (invite, epoch);
+        anyhow::bail!("this console store has no auth epoch")
+    }
     async fn list_invites(&self, tenant_id: &str) -> anyhow::Result<Vec<Invite>>;
     async fn revoke_invite(&self, tenant_id: &str, id: &str, now: f64) -> anyhow::Result<bool>;
     /// Claim an unused, unrevoked, unexpired invite for `user_id`. `None`

@@ -44,8 +44,7 @@ where
     let r = Router::new();
     #[cfg(feature = "auth-oidc-provider")]
     let r = r.merge(crate::oidc_provider::spec_router::<S>());
-    let _ = ();
-    r
+    with_fault_references(r)
 }
 
 /// Engine-internal auth router — login, logout, whoami, passkey
@@ -76,7 +75,16 @@ where
     let r = r.merge(crate::oidc_provider::admin_router::<S>());
     #[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
     let r = r.merge(crate::console::routes::router::<S>());
-    r
+    with_fault_references(r)
+}
+
+pub(crate) fn with_fault_references<S>(r: Router<S>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    r.layer(axum::middleware::from_fn(
+        crate::error::reference_server_errors,
+    ))
 }
 
 /// Backward-compat alias for [`engine_auth_router`]. Older callers

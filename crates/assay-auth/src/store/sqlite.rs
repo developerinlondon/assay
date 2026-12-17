@@ -39,7 +39,7 @@ impl UserStore for SqliteUserStore {
         sqlx::query(
             "INSERT INTO auth.users
                  (id, email, email_verified, display_name, password_hash, created_at, did_slug)
-             VALUES (?, ?, ?, ?, NULL, ?, ?)",
+             VALUES (?, LOWER(?), ?, ?, NULL, ?, ?)",
         )
         .bind(&user.id)
         .bind(&user.email)
@@ -68,7 +68,7 @@ impl UserStore for SqliteUserStore {
     async fn get_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let row = sqlx::query(
             "SELECT id, email, email_verified, display_name, created_at, did_slug
-             FROM auth.users WHERE email = ?",
+             FROM auth.users WHERE LOWER(email) = LOWER(?)",
         )
         .bind(email)
         .fetch_optional(&self.pool)
@@ -80,7 +80,7 @@ impl UserStore for SqliteUserStore {
     async fn update_user(&self, user: &User) -> Result<()> {
         sqlx::query(
             "UPDATE auth.users
-             SET email = ?,
+             SET email = LOWER(?),
                  email_verified = ?,
                  display_name = ?
              WHERE id = ?",
@@ -103,6 +103,36 @@ impl UserStore for SqliteUserStore {
             .await
             .context("auth.users set password_hash")?;
         Ok(())
+    }
+
+    async fn claim_unverified_account(
+        &self,
+        user_id: &str,
+        now: f64,
+    ) -> Result<super::claim::ClaimOutcome> {
+        super::claim::claim_sqlite(&self.pool, user_id, now).await
+    }
+
+    async fn auth_epoch(&self, user_id: &str) -> Result<Option<i64>> {
+        super::epoch::sqlite::auth_epoch(&self.pool, user_id).await
+    }
+
+    async fn set_password_hash_at_epoch(
+        &self,
+        user_id: &str,
+        hash: &str,
+        epoch: i64,
+    ) -> Result<bool> {
+        super::epoch::sqlite::password(&self.pool, user_id, hash, epoch).await
+    }
+
+    async fn add_passkey_at_epoch(
+        &self,
+        user_id: &str,
+        cred: &PasskeyCred,
+        epoch: i64,
+    ) -> Result<bool> {
+        super::epoch::sqlite::passkey(&self.pool, user_id, cred, epoch).await
     }
 
     async fn get_password_hash(&self, user_id: &str) -> Result<Option<String>> {
@@ -398,6 +428,10 @@ impl SessionStore for SqliteSessionStore {
         .await
         .context("auth.sessions insert")?;
         Ok(())
+    }
+
+    async fn create_if_epoch(&self, session: &Session, epoch: i64) -> Result<bool> {
+        super::epoch::sqlite::session(&self.pool, session, epoch).await
     }
 
     async fn get(&self, id: &str) -> Result<Option<Session>> {

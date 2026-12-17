@@ -105,6 +105,7 @@ mod tests {
             enabled,
             scopes: vec![],
             auth_params: Default::default(),
+            trust_email: false,
         }
     }
 

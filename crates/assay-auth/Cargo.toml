@@ -1,6 +1,6 @@
 [package]
 name = "assay-auth"
-version = "0.7.6"
+version = "0.7.7"
 categories = ["authentication", "cryptography", "asynchronous"]
 edition = "2024"
 keywords = ["oidc", "zanzibar", "passkey", "biscuit", "auth"]
@@ -111,3 +111,4 @@ tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
 wiremock = "0.6"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
