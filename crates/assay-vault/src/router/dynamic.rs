@@ -51,7 +51,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let svc = match vault.dynamic.as_ref() {
         Some(s) => s.clone(),
@@ -91,7 +91,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller) {
-        return r;
+        return *r;
     }
     let svc = match vault.dynamic.as_ref() {
         Some(s) => s.clone(),
@@ -113,7 +113,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let svc = match vault.dynamic.as_ref() {
         Some(s) => s.clone(),

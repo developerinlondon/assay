@@ -263,14 +263,12 @@ Prefer `--squash` over `--merge` so `main` history stays one-commit-per-PR and g
 
 ### 4. Verify the post-merge CI run
 
-The `push` trigger on `ci.yml` fires a fresh CI run on the merge commit itself. Occasionally a merge
-commit behaves differently than the PR HEAD (e.g. silent conflict with concurrent merges, unrelated
-upstream drift). Confirm it lands green before triggering anything downstream (tag push, release
-workflow, deploy):
-
-```sh
-gh run list --workflow=ci.yml --branch main --limit 3
-```
+CI is the OneDev `ci` job on agentgit.org (`.onedev-buildspec.yml`); the GitHub repository is a
+read-only mirror with no CI workflow. The job runs on every pull-request update against a merge
+preview of the PR and `main`, and again on `main` after the merge. Occasionally the merge commit
+behaves differently than the preview (a concurrent merge, upstream drift): confirm the `ci` build
+of the merge commit on `main` is green on agentgit.org before anything downstream (tag push,
+release workflow, deploy).
 
 If the first entry isn't `success`, treat `main` as broken and fix before anything else. Don't tag a
 release off a main that isn't green.

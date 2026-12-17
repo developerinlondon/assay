@@ -65,8 +65,20 @@ jobs:
             cargo test --locked -p assay-mail --test store_pg --test files_pg
         useTTY: false
         condition: SUCCESSFUL
+      - !CommandStep
+        name: cargo clippy
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            rustup component add clippy
+            cargo clippy --workspace --all-targets --locked -- -D warnings
+        useTTY: false
+        condition: ALWAYS
     triggers:
       - !PullRequestUpdateTrigger {}
+      - !BranchUpdateTrigger
+        branches: main
     retryCondition: never
     maxRetries: 0
     retryDelay: 30

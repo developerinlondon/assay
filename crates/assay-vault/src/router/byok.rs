@@ -27,20 +27,22 @@ where
         .route("/byok", delete(unregister::<S>))
 }
 
-fn user_realm(caller: &Option<Extension<VaultCaller>>) -> Result<String, Response> {
+fn user_realm(caller: &Option<Extension<VaultCaller>>) -> Result<String, Box<Response>> {
     match caller {
         Some(Extension(VaultCaller::User(u))) => Ok(u.clone()),
-        _ => Err(vault_err_to_response(VaultError::Invalid(
+        _ => Err(Box::new(vault_err_to_response(VaultError::Invalid(
             "BYOK requires a user session caller".into(),
-        ))),
+        )))),
     }
 }
 
-fn decode_b64(name: &str, value: &str) -> Result<Vec<u8>, Response> {
+fn decode_b64(name: &str, value: &str) -> Result<Vec<u8>, Box<Response>> {
     data_encoding::BASE64
         .decode(value.trim().as_bytes())
         .map_err(|_| {
-            vault_err_to_response(VaultError::Invalid(format!("{name} is not valid base64")))
+            Box::new(vault_err_to_response(VaultError::Invalid(format!(
+                "{name} is not valid base64"
+            ))))
         })
 }
 
@@ -83,11 +85,13 @@ struct UnregisterResponse {
     registered: bool,
 }
 
-fn kv_or_503(vault: &VaultCtx) -> Result<&crate::kv::KvService<crate::ctx::DynKvStore>, Response> {
+fn kv_or_503(
+    vault: &VaultCtx,
+) -> Result<&crate::kv::KvService<crate::ctx::DynKvStore>, Box<Response>> {
     vault
         .kv
         .as_ref()
-        .ok_or_else(|| vault_err_to_response(VaultError::Sealed))
+        .ok_or_else(|| Box::new(vault_err_to_response(VaultError::Sealed)))
 }
 
 async fn register<S>(
@@ -101,19 +105,19 @@ where
 {
     let tenant = match user_realm(&caller) {
         Ok(t) => t,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let kv = match kv_or_503(&vault) {
         Ok(k) => k,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let wrapped = match decode_b64("wrapped_kek_b64", &body.wrapped_kek_b64) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let probe = match decode_b64("probe_b64", &body.probe_b64) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match kv.register_byok(&tenant, &wrapped, &probe).await {
         Ok(kek_kid) => {
@@ -147,11 +151,11 @@ where
 {
     let tenant = match user_realm(&caller) {
         Ok(t) => t,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let kv = match kv_or_503(&vault) {
         Ok(k) => k,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match kv.byok_status(&tenant).await {
         Ok((registered, unlocked)) => (
@@ -177,15 +181,15 @@ where
 {
     let tenant = match user_realm(&caller) {
         Ok(t) => t,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let kv = match kv_or_503(&vault) {
         Ok(k) => k,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let raw = match decode_b64("kek_b64", &body.kek_b64) {
         Ok(b) => b,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let kek: [u8; 32] = match raw.as_slice().try_into() {
         Ok(k) => k,
@@ -224,11 +228,11 @@ where
 {
     let tenant = match user_realm(&caller) {
         Ok(t) => t,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let kv = match kv_or_503(&vault) {
         Ok(k) => k,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match kv.lock_byok(&tenant) {
         Ok(()) => (StatusCode::OK, axum::Json(LockResponse { unlocked: false })).into_response(),
@@ -246,11 +250,11 @@ where
 {
     let tenant = match user_realm(&caller) {
         Ok(t) => t,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let kv = match kv_or_503(&vault) {
         Ok(k) => k,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     match kv.unregister_byok(&tenant).await {
         Ok(true) => {

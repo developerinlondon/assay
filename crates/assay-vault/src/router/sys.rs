@@ -56,7 +56,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let store = match vault.seal_store.as_ref() {
         Some(s) => s.clone(),
@@ -120,7 +120,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller) {
-        return r;
+        return *r;
     }
     let st = vault.seal_state.status();
     axum::Json(SealStatusResponse {
@@ -143,7 +143,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     if let Err(e) = vault.seal_state.seal() {
         return vault_err_to_response(e);
@@ -173,7 +173,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     #[cfg(feature = "vault-sealing-shamir")]
     {

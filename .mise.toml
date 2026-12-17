@@ -16,7 +16,7 @@ node = "25.9.0"
 "aqua:moonrepo/moon" = "2.2.1"
 
 [tasks.ci]
-description = 'Run every affected task across all projects (mirrors GitHub Actions ci.yml)'
+description = 'Run every affected task across all projects'
 run = 'moon ci'
 
 [tasks.e2e]

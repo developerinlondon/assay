@@ -210,10 +210,8 @@ impl VaultCtx {
     pub fn with_kv<S: KvStore + 'static>(mut self, store: S) -> Self {
         let store: DynKvStore = Arc::new(store);
         self.kv = Some(KvService::new(store, self.seal_state.clone()));
-        if let Some(resolver) = &self.byok {
-            if let Some(kv) = &mut self.kv {
-                kv.set_byok(resolver.clone());
-            }
+        if let (Some(resolver), Some(kv)) = (&self.byok, &mut self.kv) {
+            kv.set_byok(resolver.clone());
         }
         self
     }

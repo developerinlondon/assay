@@ -62,6 +62,7 @@ pub trait KvStore: Send + Sync + 'static {
     /// Atomically allocate the next version for `path`, INSERT the row,
     /// and merge `custom_md` into the path's metadata. Returns the
     /// allocated version.
+    #[allow(clippy::too_many_arguments)]
     async fn put_row(
         &self,
         tenant_id: &str,

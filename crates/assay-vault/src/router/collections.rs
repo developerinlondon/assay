@@ -162,7 +162,7 @@ async fn guard_collection(
         None => Ok(()),
         Some(u) => authorize_collection(vault, u, collection_id, creator_only)
             .await
-            .map_err(|e| vault_err_to_response(e)),
+            .map_err(vault_err_to_response),
     }
 }
 
@@ -173,7 +173,7 @@ async fn guard_item(
 ) -> Result<(), Response> {
     authorize_item(vault, caller, item)
         .await
-        .map_err(|e| vault_err_to_response(e))
+        .map_err(vault_err_to_response)
 }
 
 async fn guard_parent(
@@ -184,7 +184,7 @@ async fn guard_parent(
 ) -> Result<(), Response> {
     authorize_parent(vault, caller, vault_id, collection_id)
         .await
-        .map_err(|e| vault_err_to_response(e))
+        .map_err(vault_err_to_response)
 }
 
 // ─────────────────────────────────────────────────────────────

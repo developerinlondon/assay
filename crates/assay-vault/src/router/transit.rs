@@ -77,7 +77,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let svc = match vault.transit.as_ref() {
         Some(t) => t,
@@ -108,7 +108,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller) {
-        return r;
+        return *r;
     }
     let svc = match vault.transit.as_ref() {
         Some(t) => t,
@@ -130,7 +130,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let svc = match vault.transit.as_ref() {
         Some(t) => t,
@@ -165,7 +165,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let svc = match vault.transit.as_ref() {
         Some(t) => t,
@@ -205,7 +205,7 @@ where
     VaultCtx: FromRef<S>,
 {
     if let Err(r) = require_admin(caller.clone()) {
-        return r;
+        return *r;
     }
     let svc = match vault.transit.as_ref() {
         Some(t) => t,

@@ -119,11 +119,11 @@ pub(crate) async fn audit(
 
 pub(crate) fn require_admin(
     caller: Option<axum::extract::Extension<crate::ctx::VaultCaller>>,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     match caller {
-        Some(axum::extract::Extension(crate::ctx::VaultCaller::User(_))) => {
-            Err(vault_err_to_response(crate::error::VaultError::Forbidden))
-        }
+        Some(axum::extract::Extension(crate::ctx::VaultCaller::User(_))) => Err(Box::new(
+            vault_err_to_response(crate::error::VaultError::Forbidden),
+        )),
         _ => Ok(()),
     }
 }
