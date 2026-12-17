@@ -251,6 +251,7 @@ impl World {
                 status: "active".to_string(),
                 card_signature: None,
                 card_statement: None,
+                custody: "client".to_string(),
                 created_at: 2.0,
             })
             .await

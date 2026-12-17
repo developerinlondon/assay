@@ -43,6 +43,7 @@ pub mod handlers;
 pub mod introspect;
 pub mod issuer_validation;
 pub mod jwks;
+pub mod mcp;
 pub mod revoke;
 pub mod store;
 pub mod token;
@@ -117,6 +118,7 @@ pub struct OidcProviderConfig {
     /// pages and calls this engine as a pure API backend). Same-origin
     /// and path-only targets are always accepted. Default empty.
     pub allowed_return_origins: Vec<String>,
+    pub mcp: Option<mcp::McpProvider>,
 }
 
 impl OidcProviderConfig {
@@ -159,6 +161,7 @@ impl OidcProviderConfig {
             auto_provision: true,
             upstream_signup_invite_required: false,
             allowed_return_origins: Vec::new(),
+            mcp: None,
         }
     }
 
@@ -182,6 +185,11 @@ impl OidcProviderConfig {
 
     /// Replace the JWKS source. Engine boot calls this with the
     /// active backend pool so `/jwks.json` reads the live row set.
+    pub fn with_mcp(mut self, mcp: mcp::McpProvider) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
+
     pub fn with_jwks_source(mut self, src: JwksSource) -> Self {
         self.jwks_source = src;
         self
@@ -280,6 +288,7 @@ where
         // without an admin key. Returns only slug + display_name +
         // icon_url; secrets and disabled rows are filtered server-side.
         .route("/upstreams", get(upstreams_public::list_public))
+        .merge(mcp::issuer_routes::<S>())
 }
 
 /// OIDC admin router — operator-only CRUD for OIDC clients and

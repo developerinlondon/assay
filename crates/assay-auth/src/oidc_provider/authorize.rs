@@ -37,6 +37,7 @@ pub struct AuthorizeRequest {
     pub response_type: String,
     pub client_id: String,
     pub redirect_uri: String,
+    #[serde(default)]
     pub scope: String,
     pub state: Option<String>,
     pub nonce: Option<String>,
@@ -44,6 +45,9 @@ pub struct AuthorizeRequest {
     pub code_challenge_method: Option<String>,
     pub prompt: Option<String>,
     pub max_age: Option<u32>,
+    /// RFC 8707 resource indicator.
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 /// Validation outcome for an authorize request before any DB write.
@@ -69,17 +73,27 @@ pub enum AuthorizeValidation {
 /// Validate the request against the registered client. Pure function —
 /// no DB writes, no side effects. The caller dispatches on the outcome.
 pub fn validate(req: &AuthorizeRequest, client: &super::types::OidcClient) -> AuthorizeValidation {
-    if req.response_type != "code" {
-        return AuthorizeValidation::Redirect {
-            error: "unsupported_response_type",
-            description: format!("response_type {:?} is not supported", req.response_type),
-        };
-    }
+    validate_for(req, client, false)
+}
+
+/// `agent_flow`: the request targets the MCP resource, whose subject is an
+/// agent, so `openid` is not required (scopes are narrowed later).
+pub fn validate_for(
+    req: &AuthorizeRequest,
+    client: &super::types::OidcClient,
+    agent_flow: bool,
+) -> AuthorizeValidation {
     if !client.redirect_matches(&req.redirect_uri) {
         // Per OAuth 2 §3.1.2.4, when redirect_uri itself is the problem
         // we MUST NOT redirect; render an error page.
         return AuthorizeValidation::Fatal {
             reason: "redirect_uri does not match a registered URI".to_string(),
+        };
+    }
+    if req.response_type != "code" {
+        return AuthorizeValidation::Redirect {
+            error: "unsupported_response_type",
+            description: format!("response_type {:?} is not supported", req.response_type),
         };
     }
     if !client.allows_grant("authorization_code") {
@@ -93,13 +107,15 @@ pub fn validate(req: &AuthorizeRequest, client: &super::types::OidcClient) -> Au
         .split_whitespace()
         .map(|s| s.to_string())
         .collect();
-    if !scopes.iter().any(|s| s == "openid") {
+    if !agent_flow && !scopes.iter().any(|s| s == "openid") {
         return AuthorizeValidation::Redirect {
             error: "invalid_scope",
             description: "openid scope required".to_string(),
         };
     }
-    if client.pkce_required {
+    if client.pkce_required
+        || client.token_endpoint_auth_method == super::types::TokenAuthMethod::None
+    {
         let Some(method) = req.code_challenge_method.as_deref() else {
             return AuthorizeValidation::Redirect {
                 error: "invalid_request",
@@ -186,6 +202,11 @@ pub fn redirect_with_error(
 /// "login first, then come back" flow. Encoding mirrors a thin
 /// `urlencoded::form` since we don't want a full extra dep just for
 /// this one helper.
+/// RFC 9207: name the issuer on every authorization response.
+pub fn append_iss(redirect: &str, issuer: &str) -> String {
+    format!("{redirect}&iss={}", url_encode(issuer))
+}
+
 pub fn return_to_for(authorize_url: &str) -> String {
     format!("/auth/login?return_to={}", url_encode(authorize_url))
 }
@@ -247,7 +268,51 @@ mod tests {
             code_challenge_method: Some("S256".to_string()),
             prompt: None,
             max_age: None,
+            resource: None,
         }
+    }
+
+    #[test]
+    fn unregistered_redirect_is_fatal_before_any_other_error() {
+        let mut r = req();
+        r.response_type = "token".to_string();
+        r.redirect_uri = "https://evil.example/phish".to_string();
+        assert!(matches!(
+            validate(&r, &confidential_client()),
+            AuthorizeValidation::Fatal { .. }
+        ));
+    }
+
+    #[test]
+    fn public_client_needs_pkce_even_when_its_flag_is_off() {
+        let mut c = confidential_client();
+        c.token_endpoint_auth_method = super::super::types::TokenAuthMethod::None;
+        c.pkce_required = false;
+        let mut r = req();
+        r.code_challenge = None;
+        r.code_challenge_method = None;
+        assert!(matches!(
+            validate(&r, &c),
+            AuthorizeValidation::Redirect {
+                error: "invalid_request",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn agent_flow_does_not_require_openid() {
+        let mut r = req();
+        r.scope = "mail".to_string();
+        let c = confidential_client();
+        assert!(matches!(
+            validate(&r, &c),
+            AuthorizeValidation::Redirect { .. }
+        ));
+        assert!(matches!(
+            validate_for(&r, &c, true),
+            AuthorizeValidation::Ok { .. }
+        ));
     }
 
     #[test]

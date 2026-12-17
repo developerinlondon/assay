@@ -27,16 +27,24 @@ use crate::ctx::AuthCtx;
 
 use super::authorize::{self as authz, AuthorizeRequest, AuthorizeValidation};
 use super::consent::{ConsentPage, ConsentSubmission, scopes_already_granted};
+use subtle::ConstantTimeEq;
+
 use super::introspect::{IntrospectRequest, IntrospectResponse};
 use super::revoke::RevokeRequest;
 use super::token::{self as tok, TokenErrorBody, TokenRequest, TokenResponse, errors};
 use super::types::{ConsentGrant, OidcSession};
 use super::userinfo::{self, ProviderAccessTokenClaims};
 
-/// Cookie name carrying a transient "in-flight authorize request"
-/// payload. We base64-url-encode the original querystring so the
-/// consent POST can resume without persisting state.
-const RESUME_COOKIE: &str = "assay_oidc_resume";
+/// Resume cookie carrying the in-flight authorize request: host-locked and
+/// `Secure` on an https issuer, plain on an http one (development), where
+/// a `Secure` cookie would never come back.
+pub(crate) fn resume_cookie(provider: &super::OidcProviderConfig) -> (&'static str, &'static str) {
+    if is_plain_http(&provider.public_url) {
+        ("assay_oidc_resume", "")
+    } else {
+        ("__Host-assay_oidc_resume", " Secure;")
+    }
+}
 
 /// Cookie name carrying the raw upstream-OIDC binding token. Set on
 /// `/oidc/upstream/{slug}/start`'s 302; checked by `/callback` against
@@ -57,6 +65,7 @@ const UPSTREAM_SIGNUP_INVITE_COOKIE: &str = "assay_signup_invite";
 pub async fn authorize_get(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
+    peer: super::mcp::PeerIp,
     Query(req): Query<AuthorizeRequest>,
 ) -> Response {
     let provider = match ctx.oidc_provider.as_ref() {
@@ -64,8 +73,8 @@ pub async fn authorize_get(
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
 
-    // Look up the registered client.
-    let client = match provider.clients.get(&req.client_id).await {
+    let caller = super::mcp::caller_key(&ctx, &headers, &peer).await;
+    let client = match super::mcp::lookup_client_for(provider, &req.client_id, &caller).await {
         Ok(Some(c)) => c,
         Ok(None) => {
             return error_html(
@@ -76,22 +85,135 @@ pub async fn authorize_get(
         Err(e) => return server_error_html(&format!("client lookup failed: {e}")),
     };
 
-    // Pure validation against the registered client.
-    match authz::validate(&req, &client) {
+    // Anyone can register a dynamic client with any https redirect, so its
+    // error redirects would make this an open redirector for anonymous
+    // visitors; they get an error page instead.
+    let may_redirect = client.redirect_matches(&req.redirect_uri)
+        && (has_live_session(&ctx, &headers).await
+            || !super::mcp::is_dynamic_client(provider, &client.client_id)
+                .await
+                .unwrap_or(true));
+    let agent_flow = match agent_flow_target(provider, &req, &client).await {
+        Ok(v) => v,
+        Err(description) if may_redirect => {
+            return redirect_error(provider, &req, "invalid_target", &description);
+        }
+        Err(description) => return error_html(StatusCode::BAD_REQUEST, &description),
+    };
+    match authz::validate_for(&req, &client, agent_flow) {
+        AuthorizeValidation::Ok { scopes } if agent_flow => {
+            agent_authorize(ctx.clone(), &headers, req, client, scopes, may_redirect).await
+        }
         AuthorizeValidation::Ok { scopes } => {
             authorize_post_validate(ctx.clone(), &headers, req, client, scopes).await
         }
         AuthorizeValidation::Fatal { reason } => error_html(StatusCode::BAD_REQUEST, &reason),
-        AuthorizeValidation::Redirect { error, description } => {
-            Redirect::to(&authz::redirect_with_error(
-                &req.redirect_uri,
-                error,
-                &description,
-                req.state.as_deref(),
-            ))
-            .into_response()
+        AuthorizeValidation::Redirect { error, description } if may_redirect => {
+            redirect_error(provider, &req, error, &description)
+        }
+        AuthorizeValidation::Redirect { description, .. } => {
+            error_html(StatusCode::BAD_REQUEST, &description)
         }
     }
+}
+
+async fn has_live_session(ctx: &AuthCtx, headers: &HeaderMap) -> bool {
+    match parse_cookie(headers, crate::session::SESSION_COOKIE) {
+        Some(sid) => matches!(
+            ctx.sessions.get(&sid).await,
+            Ok(Some(s)) if s.expires_at > now_secs()
+        ),
+        None => false,
+    }
+}
+
+fn redirect_error(
+    provider: &super::OidcProviderConfig,
+    req: &AuthorizeRequest,
+    error: &str,
+    description: &str,
+) -> Response {
+    let url =
+        authz::redirect_with_error(&req.redirect_uri, error, description, req.state.as_deref());
+    Redirect::to(&authz::append_iss(&url, &provider.issuer)).into_response()
+}
+
+/// Whether this request is for the MCP resource. A `resource` naming
+/// anything else is refused; a dynamically registered client is always
+/// bound to the MCP resource, even when it omits the parameter.
+pub(crate) async fn agent_flow_target(
+    provider: &super::OidcProviderConfig,
+    req: &AuthorizeRequest,
+    client: &super::types::OidcClient,
+) -> Result<bool, String> {
+    let Some(mcp) = provider.mcp.as_ref() else {
+        return match req.resource {
+            Some(_) => Err("resource indicators are not supported here".to_string()),
+            None => Ok(false),
+        };
+    };
+    match req.resource.as_deref() {
+        Some(r) if mcp.is_resource(r) => Ok(true),
+        Some(_) => Err("unknown resource".to_string()),
+        None => super::mcp::is_dynamic_client(provider, &client.client_id)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "registration lookup");
+                "client lookup failed".to_string()
+            }),
+    }
+}
+
+/// Agent flow: always ask the owner (each approval names or picks an
+/// agent), with the request parked in the resume cookie.
+async fn agent_authorize(
+    ctx: AuthCtx,
+    headers: &HeaderMap,
+    req: AuthorizeRequest,
+    client: super::types::OidcClient,
+    scopes: Vec<String>,
+    may_redirect: bool,
+) -> Response {
+    let Some(provider) = ctx.oidc_provider.as_ref() else {
+        return server_misconfigured("oidc_provider is not enabled");
+    };
+    let Some(mcp) = provider.mcp.as_ref() else {
+        return server_misconfigured("mcp is not enabled");
+    };
+    let scopes = match super::mcp::grant::resolve_scopes(&scopes.join(" "), mcp) {
+        Ok(s) => s,
+        Err(e) if may_redirect => return redirect_error(provider, &req, "invalid_scope", &e),
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
+    };
+    let session = match parse_cookie(headers, crate::session::SESSION_COOKIE) {
+        Some(sid) => ctx
+            .sessions
+            .get(&sid)
+            .await
+            .ok()
+            .flatten()
+            .filter(|s| s.expires_at > now_secs()),
+        None => None,
+    };
+    let Some(session) = session else {
+        let original = rebuild_authorize_url(&ctx, &req);
+        return Redirect::to(&authz::return_to_for(&original)).into_response();
+    };
+    let resume = encode_resume(&req);
+    let mut response =
+        super::mcp::consent::render_for_authorize(&ctx, &client, &req, &session, &scopes, &resume)
+            .await;
+    if let Ok(value) = format!(
+        "{}={}; Path=/;{} HttpOnly; SameSite=Lax",
+        resume_cookie(provider).0,
+        resume,
+        resume_cookie(provider).1
+    )
+    .parse()
+    {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
 }
 
 /// Branch of [`authorize_get`] for the validated path. Resolves the
@@ -154,8 +276,10 @@ async fn authorize_post_validate(
         // Set the resume cookie so the consent POST can rebuild the
         // authorize request without trusting form payload alone.
         if let Ok(value) = format!(
-            "{}={}; Path=/; HttpOnly; SameSite=Lax",
-            RESUME_COOKIE, resume
+            "{}={}; Path=/;{} HttpOnly; SameSite=Lax",
+            resume_cookie(provider).0,
+            resume,
+            resume_cookie(provider).1
         )
         .parse()
         {
@@ -185,7 +309,7 @@ async fn issue_authorization_code(
         return server_error_html(&format!("persist authorization code: {e}"));
     }
     let redirect = authz::redirect_with_code(&req.redirect_uri, &code.code, req.state.as_deref());
-    Redirect::to(&redirect).into_response()
+    Redirect::to(&authz::append_iss(&redirect, &provider.issuer)).into_response()
 }
 
 /// Reconstruct the original `/authorize` URL so the post-login flow
@@ -215,6 +339,9 @@ fn rebuild_authorize_url(ctx: &AuthCtx, req: &AuthorizeRequest) -> String {
     if let Some(m) = &req.code_challenge_method {
         url.push_str(&format!("&code_challenge_method={}", url_encode(m)));
     }
+    if let Some(r) = &req.resource {
+        url.push_str(&format!("&resource={}", url_encode(r)));
+    }
     url
 }
 
@@ -238,7 +365,7 @@ pub async fn consent_post(
 
     // Pull the resume payload from the cookie (defended against form
     // tampering by anchoring on the cookie, not the form field).
-    let resume = match parse_cookie(&headers, RESUME_COOKIE) {
+    let resume = match parse_cookie(&headers, resume_cookie(provider).0) {
         Some(c) => c,
         None => {
             return error_html(
@@ -265,16 +392,34 @@ pub async fn consent_post(
     let Some(session) = session else {
         return error_html(StatusCode::UNAUTHORIZED, "no active session");
     };
-    if session.csrf_token != submission.csrf_token {
+    if !bool::from(
+        session
+            .csrf_token
+            .as_bytes()
+            .ct_eq(submission.csrf_token.as_bytes()),
+    ) {
         return error_html(StatusCode::FORBIDDEN, "csrf mismatch");
     }
+    // The form carries the resume token it was rendered with; a cookie
+    // overwritten by a later authorize navigation must not be approved.
+    if !bool::from(resume.as_bytes().ct_eq(submission.resume_token.as_bytes())) {
+        return error_html(
+            StatusCode::BAD_REQUEST,
+            "this approval no longer matches the request it showed",
+        );
+    }
 
-    // Look up the client + revalidate (it might have been deleted in
-    // the millisecond between authorize_get and now).
     let client = match provider.clients.get(&req.client_id).await {
-        Ok(Some(c)) => c,
-        _ => return error_html(StatusCode::BAD_REQUEST, "unknown client_id"),
+        Ok(Some(c)) if c.redirect_matches(&req.redirect_uri) => c,
+        _ => return error_html(StatusCode::BAD_REQUEST, "unknown client or redirect_uri"),
     };
+    // Dynamic clients only ever receive agent-subject codes.
+    if !matches!(agent_flow_target(provider, &req, &client).await, Ok(false)) {
+        return error_html(
+            StatusCode::BAD_REQUEST,
+            "this client must use agent consent",
+        );
+    }
     let scopes: Vec<String> = req
         .scope
         .split_whitespace()
@@ -283,13 +428,7 @@ pub async fn consent_post(
 
     if !submission.allowed() {
         // Deny → redirect with error=access_denied.
-        let redirect = authz::redirect_with_error(
-            &req.redirect_uri,
-            "access_denied",
-            "user denied consent",
-            req.state.as_deref(),
-        );
-        return Redirect::to(&redirect).into_response();
+        return redirect_error(provider, &req, "access_denied", "user denied consent");
     }
 
     // Persist the consent grant.
@@ -331,6 +470,9 @@ pub async fn token_post(
     match req.grant_type.as_str() {
         "authorization_code" => grant_authorization_code(&ctx, &client, &req).await,
         "refresh_token" => grant_refresh(&ctx, &client, &req).await,
+        super::mcp::DEVICE_CODE_GRANT if client.allows_grant(super::mcp::DEVICE_CODE_GRANT) => {
+            super::mcp::device::device_token(&ctx, &client, &req).await
+        }
         other => token_err(
             StatusCode::BAD_REQUEST,
             errors::UNSUPPORTED_GRANT_TYPE,
@@ -383,7 +525,7 @@ async fn authenticate_client(
         }
     };
 
-    let client = match provider.clients.get(&client_id).await {
+    let client = match super::mcp::lookup_client(provider, &client_id).await {
         Ok(Some(c)) => c,
         _ => {
             return Err((
@@ -513,6 +655,15 @@ async fn grant_authorization_code(
             Some("redirect_uri mismatch".into()),
         );
     }
+    if consumed.code_challenge.is_empty()
+        && client.token_endpoint_auth_method == super::types::TokenAuthMethod::None
+    {
+        return token_err(
+            StatusCode::BAD_REQUEST,
+            errors::INVALID_GRANT,
+            Some("public clients must use PKCE".into()),
+        );
+    }
     // PKCE verify (S256 only — challenge_method always normalised).
     if !consumed.code_challenge.is_empty() {
         let verifier = req.code_verifier.as_deref().unwrap_or("");
@@ -523,6 +674,27 @@ async fn grant_authorization_code(
                 Some("PKCE verifier mismatch".into()),
             );
         }
+    }
+
+    if super::mcp::grant::is_agent_subject(&consumed.user_id) {
+        if let Some(r) = &req.resource
+            && !provider.mcp.as_ref().is_some_and(|m| m.is_resource(r))
+        {
+            return token_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                Some("code was issued for a different resource".into()),
+            );
+        }
+        return super::mcp::grant::issue_tokens(ctx, client, &consumed.user_id, &consumed.scopes)
+            .await;
+    }
+    if req.resource.is_some() {
+        return token_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            Some("code was not issued for a resource".into()),
+        );
     }
 
     issue_token_pair(
@@ -601,12 +773,35 @@ async fn grant_refresh(
             Some("refresh_token client mismatch".into()),
         );
     }
-    if let Err(e) = provider.refresh.revoke(&hash).await {
-        return token_err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            errors::SERVER_ERROR,
-            Some(format!("revoke old refresh: {e}")),
-        );
+    match provider.refresh.revoke(&hash).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = provider.refresh.revoke_for_user(&row.user_id).await;
+            return token_err(
+                StatusCode::BAD_REQUEST,
+                errors::INVALID_GRANT,
+                Some("refresh_token revoked (replay detected)".into()),
+            );
+        }
+        Err(e) => {
+            return token_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                errors::SERVER_ERROR,
+                Some(format!("revoke old refresh: {e}")),
+            );
+        }
+    }
+    if super::mcp::grant::is_agent_subject(&row.user_id) {
+        if let Some(r) = &req.resource
+            && !provider.mcp.as_ref().is_some_and(|m| m.is_resource(r))
+        {
+            return token_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                Some("refresh token was issued for a different resource".into()),
+            );
+        }
+        return super::mcp::grant::issue_tokens(ctx, client, &row.user_id, &row.scopes).await;
     }
     issue_token_pair(ctx, client, &row.user_id, &row.scopes, None).await
 }
@@ -820,13 +1015,22 @@ pub async fn introspect_post(
         grant_type: String::new(),
         ..Default::default()
     };
-    if authenticate_client(&ctx, &headers, &synth).await.is_err() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(IntrospectResponse::inactive()),
-        )
-            .into_response();
-    }
+    let caller = match authenticate_client(&ctx, &headers, &synth).await {
+        Ok(c) => c,
+        Err(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(IntrospectResponse::inactive()),
+            )
+                .into_response();
+        }
+    };
+    // A public client proves nothing about itself, so it may only see
+    // tokens issued to it.
+    let may_see = |token_client: &str| {
+        caller.token_endpoint_auth_method != super::types::TokenAuthMethod::None
+            || token_client == caller.client_id
+    };
 
     let jwt = match ctx.jwt.as_ref() {
         Some(j) => j,
@@ -836,6 +1040,7 @@ pub async fn introspect_post(
     // Try as an access_token JWT first.
     if let Ok(data) = jwt.verify_provider_token::<ProviderAccessTokenClaims>(&body.token)
         && data.claims.is_provider_access_token()
+        && may_see(&data.claims.claims.client_id)
     {
         let claims = data.claims.claims;
         let resp = IntrospectResponse {
@@ -858,6 +1063,7 @@ pub async fn introspect_post(
         if let Ok(Some(row)) = provider.refresh.get(&hash).await
             && !row.revoked
             && row.expires_at > now_secs()
+            && may_see(&row.client_id)
         {
             let resp = IntrospectResponse {
                 active: true,
@@ -1326,7 +1532,7 @@ fn encode_resume(req: &AuthorizeRequest) -> String {
     data_encoding::BASE64URL_NOPAD.encode(&json)
 }
 
-fn decode_resume(s: &str) -> Option<AuthorizeRequest> {
+pub(crate) fn decode_resume(s: &str) -> Option<AuthorizeRequest> {
     let bytes = data_encoding::BASE64URL_NOPAD.decode(s.as_bytes()).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -1359,7 +1565,7 @@ fn err_body(code: &str, desc: Option<String>) -> TokenErrorBody {
 
 /// Render a plain-text error page with the given status. Used for the
 /// non-redirect-safe authorize errors (bad client_id, bad redirect_uri).
-fn error_html(status: StatusCode, message: &str) -> Response {
+pub(crate) fn error_html(status: StatusCode, message: &str) -> Response {
     let title = match status {
         StatusCode::FORBIDDEN => "Access denied",
         StatusCode::UNAUTHORIZED => "Sign-in required",
@@ -1438,7 +1644,7 @@ p {{ margin: 0 0 1.5rem; color: var(--muted); line-height: 1.5; white-space: pre
 /// Minimal HTML-escape for the strings interpolated into `error_html`.
 /// Sufficient because we only interpolate into element text bodies, not
 /// into attribute contexts, and the messages are operator-controlled.
-fn html_escape_simple(s: &str) -> String {
+pub(crate) fn html_escape_simple(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -1528,6 +1734,7 @@ mod tests {
             code_challenge_method: Some("S256".into()),
             prompt: None,
             max_age: None,
+            resource: None,
         };
         let encoded = encode_resume(&req);
         let decoded = decode_resume(&encoded).unwrap();

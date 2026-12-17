@@ -63,6 +63,8 @@ pub trait OidcCodeStore: Send + Sync + 'static {
 pub trait OidcRefreshStore: Send + Sync + 'static {
     async fn create(&self, token: &RefreshToken) -> Result<()>;
     async fn get(&self, token_hash: &str) -> Result<Option<RefreshToken>>;
+    /// False when the token was unknown or already revoked, so of two
+    /// concurrent rotations exactly one wins.
     async fn revoke(&self, token_hash: &str) -> Result<bool>;
     /// Revoke every refresh token belonging to `user_id` — the replay-
     /// detection nuke per OAuth 2.1.
@@ -484,7 +486,7 @@ mod pg {
 
         async fn revoke(&self, token_hash: &str) -> Result<bool> {
             let r = sqlx::query(
-                "UPDATE auth.oidc_refresh_tokens SET revoked = TRUE WHERE token_hash = $1",
+                "UPDATE auth.oidc_refresh_tokens SET revoked = TRUE WHERE token_hash = $1 AND revoked = FALSE",
             )
             .bind(token_hash)
             .execute(&self.pool)
@@ -1129,7 +1131,9 @@ mod sqlite_impl {
 
         async fn revoke(&self, token_hash: &str) -> Result<bool> {
             let r =
-                sqlx::query("UPDATE auth.oidc_refresh_tokens SET revoked = 1 WHERE token_hash = ?")
+                sqlx::query(
+                    "UPDATE auth.oidc_refresh_tokens SET revoked = 1 WHERE token_hash = ? AND revoked = 0",
+                )
                     .bind(token_hash)
                     .execute(&self.pool)
                     .await

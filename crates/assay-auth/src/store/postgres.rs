@@ -618,8 +618,8 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
     async fn create_instance(&self, inst: &super::AgentInstance) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.agent_instances
-                 (id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                 (id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at, custody)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(&inst.id)
         .bind(&inst.blueprint_id)
@@ -630,6 +630,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         .bind(&inst.public_key)
         .bind(&inst.status)
         .bind(inst.created_at)
+        .bind(&inst.custody)
         .execute(&self.pool)
         .await
         .context("auth.agent_instances insert")?;
@@ -642,7 +643,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         id: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
              FROM auth.agent_instances WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)
@@ -655,7 +656,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
 
     async fn get_instance_by_did(&self, did: &str) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
              FROM auth.agent_instances WHERE did = $1",
         )
         .bind(did)
@@ -695,7 +696,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         slug: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
              FROM auth.agent_instances WHERE tenant_id = $1 AND slug = $2",
         )
         .bind(tenant_id)
@@ -713,7 +714,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
     ) -> Result<Vec<super::AgentInstance>> {
         let rows = if let Some(bid) = blueprint_id {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
                  FROM auth.agent_instances
                  WHERE tenant_id = $1 AND blueprint_id = $2 ORDER BY created_at",
             )
@@ -723,7 +724,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
             .await
         } else {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
                  FROM auth.agent_instances
                  WHERE tenant_id = $1 ORDER BY created_at",
             )
@@ -887,6 +888,7 @@ fn map_instance_row_pg(row: sqlx::postgres::PgRow) -> super::AgentInstance {
         status: row.get("status"),
         card_signature: row.get("card_signature"),
         card_statement: row.get("card_statement"),
+        custody: row.get("custody"),
         created_at: row.get("created_at"),
     }
 }

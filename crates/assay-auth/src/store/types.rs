@@ -206,7 +206,19 @@ pub struct AgentInstance {
     pub card_signature: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_statement: Option<String>,
+    /// Who holds the instance key: `client` (the agent proved key
+    /// possession at stamping) or `engine` (stamped through OAuth consent;
+    /// no client key exists and token exchange is refused).
+    #[serde(default = "default_custody")]
+    pub custody: String,
     pub created_at: f64,
+}
+
+pub const CUSTODY_CLIENT: &str = "client";
+pub const CUSTODY_ENGINE: &str = "engine";
+
+fn default_custody() -> String {
+    CUSTODY_CLIENT.to_string()
 }
 
 #[cfg(test)]

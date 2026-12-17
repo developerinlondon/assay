@@ -79,7 +79,9 @@ pub const MODULE_NAME: &str = "auth";
 /// V13: `auth.subscriptions` (marketplace entitlement state).
 /// V14: `auth.signup_invites` (hashed, single-use sign-up invite codes).
 /// V15: `did_slug` column on `auth.users` (human DID slug, minted at creation).
-pub const MIGRATION_VERSION: i32 = 15;
+/// V16: MCP client registrations, device-authorization codes, and the
+///      `custody` column on `auth.agent_instances`.
+pub const MIGRATION_VERSION: i32 = 16;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -911,6 +913,76 @@ pub const SQLITE_DDL_V15: &[(&str, &str)] = &[(
     "ALTER TABLE auth.users ADD COLUMN did_slug TEXT",
 )];
 
+pub const PG_DDL_V16: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.oidc_client_registrations (
+    client_id    TEXT PRIMARY KEY,
+    kind         TEXT NOT NULL,
+    created_at   DOUBLE PRECISION NOT NULL,
+    last_used_at DOUBLE PRECISION NOT NULL,
+    expires_at   DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_oidc_client_registrations_expires
+    ON auth.oidc_client_registrations (expires_at);
+CREATE INDEX IF NOT EXISTS idx_auth_oidc_client_registrations_last_used
+    ON auth.oidc_client_registrations (kind, last_used_at);
+CREATE TABLE IF NOT EXISTS auth.oidc_device_codes (
+    device_code_hash TEXT PRIMARY KEY,
+    user_code        TEXT NOT NULL UNIQUE,
+    client_id        TEXT NOT NULL,
+    scopes           TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    subject          TEXT,
+    interval_secs    BIGINT NOT NULL,
+    last_poll_at     DOUBLE PRECISION NOT NULL,
+    created_at       DOUBLE PRECISION NOT NULL,
+    expires_at       DOUBLE PRECISION NOT NULL
+);
+ALTER TABLE auth.agent_instances ADD COLUMN IF NOT EXISTS custody TEXT NOT NULL DEFAULT 'client';
+"#;
+
+pub const SQLITE_DDL_V16: &[(&str, &str)] = &[
+    (
+        "oidc_client_registrations",
+        "CREATE TABLE IF NOT EXISTS auth.oidc_client_registrations (
+        client_id    TEXT PRIMARY KEY,
+        kind         TEXT NOT NULL,
+        created_at   REAL NOT NULL,
+        last_used_at REAL NOT NULL,
+        expires_at   REAL NOT NULL
+    )",
+    ),
+    (
+        "idx_oidc_client_registrations_expires",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_oidc_client_registrations_expires \
+         ON oidc_client_registrations (expires_at)",
+    ),
+    (
+        "idx_oidc_client_registrations_last_used",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_oidc_client_registrations_last_used \
+         ON oidc_client_registrations (kind, last_used_at)",
+    ),
+    (
+        "oidc_device_codes",
+        "CREATE TABLE IF NOT EXISTS auth.oidc_device_codes (
+        device_code_hash TEXT PRIMARY KEY,
+        user_code        TEXT NOT NULL UNIQUE,
+        client_id        TEXT NOT NULL,
+        scopes           TEXT NOT NULL,
+        status           TEXT NOT NULL,
+        subject          TEXT,
+        interval_secs    INTEGER NOT NULL,
+        last_poll_at     REAL NOT NULL,
+        created_at       REAL NOT NULL,
+        expires_at       REAL NOT NULL
+    )",
+    ),
+];
+
+pub const SQLITE_DDL_V16_COLUMNS: &[(&str, &str)] = &[(
+    "agent_instances_custody",
+    "ALTER TABLE auth.agent_instances ADD COLUMN custody TEXT NOT NULL DEFAULT 'client'",
+)];
+
 pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
     (
         "subscriptions",
@@ -941,9 +1013,9 @@ pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 15] = [
+pub(crate) const PG_DDL_PACKS: [&str; 16] = [
     PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
-    PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15,
+    PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15, PG_DDL_V16,
 ];
 
 /// Postgres migration runner.
@@ -1039,11 +1111,20 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(SQLITE_DDL_V10)
         .chain(SQLITE_DDL_V13)
         .chain(SQLITE_DDL_V14)
+        .chain(SQLITE_DDL_V16)
     {
         sqlx::query(stmt)
             .execute(pool)
             .await
             .with_context(|| format!("auth sqlite migrate: {label}"))?;
+    }
+    // Columns on tables the loop above creates.
+    for (label, stmt) in SQLITE_DDL_V16_COLUMNS {
+        if let Err(e) = sqlx::query(stmt).execute(pool).await
+            && !format!("{e}").contains("duplicate column name")
+        {
+            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
+        }
     }
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)

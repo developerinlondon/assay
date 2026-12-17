@@ -36,6 +36,10 @@ pub struct TokenRequest {
     pub code_verifier: Option<String>,
     pub refresh_token: Option<String>,
     pub scope: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
+    #[serde(default)]
+    pub device_code: Option<String>,
 }
 
 /// Successful response body. `expires_in` is seconds-from-now matching

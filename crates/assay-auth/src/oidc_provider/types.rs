@@ -96,7 +96,9 @@ impl OidcClient {
     /// Core §3.1.2.1 mandates exact match — no prefix matching, no host
     /// promotion, no trailing-slash normalisation.
     pub fn redirect_matches(&self, redirect_uri: &str) -> bool {
-        self.redirect_uris.iter().any(|u| u == redirect_uri)
+        self.redirect_uris
+            .iter()
+            .any(|u| super::mcp::redirect::matches(u, redirect_uri))
     }
 
     /// Whether `grant` is in the client's registered grant_types list.

@@ -241,6 +241,34 @@ async fn stamp_instance(
             );
         }
     }
+    match create_instance_with_fresh_slug(
+        store.as_ref(),
+        &tenant,
+        &id,
+        &body.display_name,
+        &body.public_key,
+        crate::store::CUSTODY_CLIENT,
+    )
+    .await
+    {
+        Ok(instance) => (StatusCode::CREATED, Json(instance)).into_response(),
+        Err(e) => *err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("stamp instance: {e}"),
+        ),
+    }
+}
+
+/// Insert a new active instance under a freshly minted slug, retrying on
+/// the (rare) slug collision.
+pub(crate) async fn create_instance_with_fresh_slug(
+    store: &dyn AgentIdentityStore,
+    tenant: &str,
+    blueprint_id: &str,
+    display_name: &str,
+    public_key: &str,
+    custody: &str,
+) -> anyhow::Result<AgentInstance> {
     let mut last_err = String::new();
     for _ in 0..5 {
         let slug = mint_slug();
@@ -249,19 +277,20 @@ async fn stamp_instance(
                 "inst_{}",
                 data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
             ),
-            blueprint_id: id.clone(),
-            tenant_id: tenant.clone(),
-            did: agent_did(&tenant, &slug),
+            blueprint_id: blueprint_id.to_string(),
+            tenant_id: tenant.to_string(),
+            did: agent_did(tenant, &slug),
             slug,
-            display_name: body.display_name.clone(),
-            public_key: body.public_key.clone(),
+            display_name: display_name.to_string(),
+            public_key: public_key.to_string(),
             status: "active".to_string(),
             card_signature: None,
             card_statement: None,
+            custody: custody.to_string(),
             created_at: now_secs(),
         };
         match store.create_instance(&instance).await {
-            Ok(()) => return (StatusCode::CREATED, Json(instance)).into_response(),
+            Ok(()) => return Ok(instance),
             Err(e) => {
                 last_err = format!("{e}");
                 if !(last_err.contains("UNIQUE") || last_err.contains("duplicate key")) {
@@ -270,10 +299,7 @@ async fn stamp_instance(
             }
         }
     }
-    *err(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        &format!("stamp instance: {last_err}"),
-    )
+    Err(anyhow::anyhow!(last_err))
 }
 
 #[derive(Debug, Deserialize)]
@@ -777,7 +803,22 @@ async fn set_instance_status(
         .await
     {
         Ok(true) => match store.get_instance(&tenant, &id).await {
-            Ok(Some(row)) => Json(row).into_response(),
+            Ok(Some(row)) => {
+                // A revoked agent loses its sessions: refresh tokens are
+                // recorded against the instance DID.
+                #[cfg(feature = "auth-oidc-provider")]
+                if row.status == "revoked"
+                    && let Some(provider) = ctx.oidc_provider.as_ref()
+                    && let Err(e) = provider.refresh.revoke_for_user(&row.did).await
+                {
+                    tracing::error!(?e, did = %row.did, "revoke refresh tokens for revoked instance");
+                    return *err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "agent revoked but its sessions could not be ended; retry",
+                    );
+                }
+                Json(row).into_response()
+            }
             Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
             Err(e) => *err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -899,6 +940,12 @@ async fn exchange_machine_token(
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "agent not found"))?;
     if instance.status != "active" {
         return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
+    }
+    if instance.custody == crate::store::CUSTODY_ENGINE {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "engine-custodied agent: obtain tokens through OAuth",
+        ));
     }
     verify_instance_proof(&instance.public_key, statement, signature_b64)?;
 
@@ -1442,6 +1489,7 @@ mod tests {
             status: "active".to_string(),
             card_signature: None,
             card_statement: None,
+            custody: "client".to_string(),
             created_at: 2.0,
         }
     }

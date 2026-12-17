@@ -33,6 +33,7 @@ pub fn build_discovery(issuer: &str) -> Value {
             "none"
         ],
         "code_challenge_methods_supported": ["S256"],
+        "authorization_response_iss_parameter_supported": true,
         "claims_supported": [
             "sub", "email", "email_verified", "name", "preferred_username", "sid"
         ],
@@ -41,12 +42,14 @@ pub fn build_discovery(issuer: &str) -> Value {
 
 /// `GET /.well-known/openid-configuration`.
 pub async fn discovery_handler(State(ctx): State<AuthCtx>) -> Json<Value> {
-    let issuer = ctx
-        .oidc_provider
-        .as_ref()
-        .map(|p| p.issuer.as_str())
-        .unwrap_or("");
-    Json(build_discovery(issuer))
+    let Some(provider) = ctx.oidc_provider.as_ref() else {
+        return Json(build_discovery(""));
+    };
+    let mut doc = build_discovery(&provider.issuer);
+    if let Some(mcp) = provider.mcp.as_ref() {
+        super::mcp::metadata::extend_metadata(&mut doc, &provider.issuer, mcp);
+    }
+    Json(doc)
 }
 
 #[cfg(test)]

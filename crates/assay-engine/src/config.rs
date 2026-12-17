@@ -341,6 +341,106 @@ pub struct AuthOidcProviderConfig {
     /// Extra absolute origins accepted for federation `return_to` redirects.
     #[serde(default)]
     pub allowed_return_origins: Vec<String>,
+    /// OAuth for MCP clients. Absent = the provider serves no MCP
+    /// metadata, registration, or device endpoints.
+    #[serde(default)]
+    pub mcp: Option<AuthOidcMcpConfig>,
+}
+
+/// `[auth.oidc_provider.mcp]`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[non_exhaustive]
+pub struct AuthOidcMcpConfig {
+    /// Canonical URI of the MCP resource, e.g. `https://agentid.rs/mcp`.
+    pub resource: String,
+    #[serde(default)]
+    pub resource_name: Option<String>,
+    #[serde(default = "default_mcp_scopes")]
+    pub scopes: Vec<String>,
+    #[serde(default = "default_mcp_token_ttl")]
+    pub access_token_ttl_secs: i64,
+    #[serde(default = "default_true")]
+    pub dynamic_registration: bool,
+    #[serde(default = "default_true")]
+    pub client_id_metadata_documents: bool,
+    #[serde(default = "default_true")]
+    pub device_authorization: bool,
+    #[serde(default = "default_mcp_registration_idle_days")]
+    pub registration_idle_days: u32,
+    /// Request header holding the client address, set by a proxy you
+    /// trust (`cf-connecting-ip` behind a Cloudflare tunnel). Unset = the
+    /// socket peer.
+    #[serde(default)]
+    pub client_ip_header: Option<String>,
+    /// CIDRs of the proxies allowed to set `client_ip_header`; from any
+    /// other peer the header is ignored.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+}
+
+fn default_mcp_scopes() -> Vec<String> {
+    vec!["mail".to_string()]
+}
+
+fn default_mcp_token_ttl() -> i64 {
+    900
+}
+
+fn default_mcp_registration_idle_days() -> u32 {
+    30
+}
+
+#[cfg(feature = "auth-oidc-provider")]
+impl AuthOidcMcpConfig {
+    pub fn to_provider_config(&self) -> assay_auth::oidc_provider::mcp::McpConfig {
+        let mut c = assay_auth::oidc_provider::mcp::McpConfig::new(self.resource.clone());
+        c.resource_name = self.resource_name.clone();
+        c.scopes = self.scopes.clone();
+        c.access_token_ttl_secs = self.access_token_ttl_secs;
+        c.dcr_enabled = self.dynamic_registration;
+        c.cimd_enabled = self.client_id_metadata_documents;
+        c.device_enabled = self.device_authorization;
+        c.registration_idle_ttl_secs = f64::from(self.registration_idle_days) * 86_400.0;
+        c.client_ip_header = self.client_ip_header.clone();
+        c.trusted_proxies = self.trusted_proxies.clone();
+        c
+    }
+
+    /// Refuse to boot on settings that would silently weaken the limits.
+    pub fn validate(&self, engine_audience: &[String]) -> anyhow::Result<()> {
+        self.check_audience(engine_audience)?;
+        if let Some(bad) = self
+            .trusted_proxies
+            .iter()
+            .find(|c| assay_auth::oidc_provider::mcp::parse_cidr(c).is_none())
+        {
+            anyhow::bail!("auth.oidc_provider.mcp.trusted_proxies: {bad:?} is not a CIDR");
+        }
+        if self.client_ip_header.is_some() && self.trusted_proxies.is_empty() {
+            anyhow::bail!(
+                "auth.oidc_provider.mcp.client_ip_header needs trusted_proxies: \
+                 without them the header is never believed"
+            );
+        }
+        Ok(())
+    }
+
+    /// MCP tokens are bound to the resource; if the resource were also an
+    /// engine audience, they would unlock the whole engine API.
+    pub fn check_audience(&self, engine_audience: &[String]) -> anyhow::Result<()> {
+        let resource = assay_auth::oidc_provider::mcp::canonical_resource(&self.resource)
+            .ok_or_else(|| anyhow::anyhow!("auth.oidc_provider.mcp.resource is not a URL"))?;
+        let clash = engine_audience.iter().any(|a| {
+            assay_auth::oidc_provider::mcp::canonical_resource(a).as_deref() == Some(&resource)
+        });
+        if clash {
+            anyhow::bail!(
+                "auth.audience must not contain the MCP resource {resource}: \
+                 resource tokens would be accepted by the engine API"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1165,5 +1265,41 @@ auth_ui_enabled = true
         assert!(dashboard.operator_enabled());
         assert!(dashboard.auth_ui_enabled());
         assert!(ServerConfig::default().allowed_hosts.is_empty());
+    }
+}
+
+#[cfg(all(test, feature = "auth-oidc-provider"))]
+mod mcp_audience_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_resource_may_not_be_an_engine_audience() {
+        let m: AuthOidcMcpConfig =
+            serde_json::from_value(serde_json::json!({ "resource": "https://agentid.rs/mcp" }))
+                .unwrap();
+        assert!(
+            m.check_audience(&["https://auth.agentid.rs/auth".to_string()])
+                .is_ok()
+        );
+        assert!(
+            m.check_audience(&["https://AGENTID.rs/mcp".to_string()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn trusted_proxies_must_parse_and_accompany_the_header() {
+        let cfg =
+            |v: serde_json::Value| -> AuthOidcMcpConfig { serde_json::from_value(v).unwrap() };
+        let aud = ["https://auth.agentid.rs/auth".to_string()];
+        let base = serde_json::json!({ "resource": "https://agentid.rs/mcp" });
+        assert!(cfg(base.clone()).validate(&aud).is_ok());
+        let mut v = base.clone();
+        v["client_ip_header"] = "cf-connecting-ip".into();
+        assert!(cfg(v.clone()).validate(&aud).is_err());
+        v["trusted_proxies"] = serde_json::json!(["88.198.19.148/32"]);
+        assert!(cfg(v.clone()).validate(&aud).is_ok());
+        v["trusted_proxies"] = serde_json::json!(["not-a-cidr"]);
+        assert!(cfg(v).validate(&aud).is_err());
     }
 }

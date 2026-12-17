@@ -2,6 +2,41 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.1 — 2026-12-17
+
+### Added
+
+- **OAuth for MCP clients.** Depends on assay-auth 0.7.0 below. New optional `[auth.oidc_provider.mcp]` section (`resource`, `scopes`, `access_token_ttl_secs`, and switches for dynamic registration, client ID metadata documents and the device grant). When set, the engine mounts the host-root metadata routes `/.well-known/oauth-authorization-server/<issuer path>`, `/.well-known/openid-configuration/<issuer path>` and `/.well-known/oauth-protected-resource[/<resource path>]`. Without it nothing changes. The section also takes `client_ip_header` and `trusted_proxies`; the engine refuses to boot if the resource is in `auth.audience`, if `client_ip_header` has no `trusted_proxies`, or if a proxy entry is not a CIDR. The server now records each connection's peer address, and a background task sweeps expired MCP registrations every 10 minutes. See `docs/oauth-mcp.md`.
+
+## assay-auth 0.7.0 — 2026-12-17
+
+### Added
+
+- **OAuth for MCP clients** (MCP authorization spec 2026-07-28), behind `OidcProviderConfig::with_mcp`: RFC 8414 and RFC 9728 metadata, client ID metadata documents (HTTPS-only, public-address-only pinned fetch, 16 KiB cap, cached), RFC 7591 registration for public clients (rate limited, capped, idle registrations expire), RFC 8707 resource indicators, and the RFC 8628 device grant. An owner-approved request stamps (or reuses) an engine-custodied agent instance; the 15-minute access token has `sub` = instance DID, `aud` = the resource, and `tenant_id`/`instance_id` claims. Refresh tokens rotate and die with the instance. `mcp::grant::authorize_mcp_bearer` is the check the resource runs.
+- **`custody` on agent instances** (`client` or `engine`). Engine-custodied instances have no client key and are refused by the Ed25519 token exchange. Schema V16 adds the column and two tables.
+- **RFC 9207 `iss`** on every authorization response, advertised in discovery.
+
+### Changed
+
+- **PKCE is required for every public client** (`token_endpoint_auth_method = none`), whatever its `pkce_required` flag; a public client's code without a challenge is refused at the token endpoint.
+- **Loopback redirect URIs match on any port** (RFC 8252 §7.3). Other redirect URIs still need an exact match.
+- **Abuse limits for public endpoints.** Metadata-document first fetches and cache refreshes have separate budgets, first fetches are charged per owner or caller address, and a refused refresh serves the cached client. Dynamic registrations that never obtain a token expire after an hour; at the cap the oldest unused one is evicted. Expired registrations and device codes are swept every 10 minutes. The device-authorization endpoint has a global cap. `client_ip_header` is believed only from `trusted_proxies`.
+- **Refresh rotation is atomic.** Revoking a refresh token succeeds only if it was still live, so two concurrent refreshes cannot both rotate; the loser is treated as replay.
+- **Introspection by a public client** sees only tokens issued to that client.
+- **Breaking:** `AgentInstance` gains `custody`; `OidcProviderConfig` gains `mcp`; `AuthorizeRequest` gains `resource`; `TokenRequest` gains `resource` and `device_code`. Revoking an instance now also revokes its refresh tokens.
+
+## assay-mail 0.1.1 — 2026-12-17
+
+### Changed
+
+- Depends on assay-auth 0.7.0.
+
+## assay-vault 0.6.4 — 2026-12-17
+
+### Changed
+
+- Depends on assay-auth 0.7.0.
+
 ## assay-engine 0.7.0 — 2026-12-16
 
 ### Added

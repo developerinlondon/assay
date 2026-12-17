@@ -54,8 +54,8 @@ pub use assay_domain as core;
 pub use assay_workflow as workflow;
 
 pub use config::{
-    AuthConfig, AuthOidcProviderConfig, AuthPasskeyConfig, AuthRecoveryConfig, AuthSessionConfig,
-    AuthSmtpConfig, BackendConfig, DashboardConfig, EngineConfig, ServerConfig,
+    AuthConfig, AuthOidcMcpConfig, AuthOidcProviderConfig, AuthPasskeyConfig, AuthRecoveryConfig,
+    AuthSessionConfig, AuthSmtpConfig, BackendConfig, DashboardConfig, EngineConfig, ServerConfig,
 };
 pub use state::{AdminApiKeys, EngineState};
 
@@ -398,11 +398,7 @@ async fn build_auth_ctx_pg(
     #[cfg(feature = "auth-jwt")]
     {
         let issuer = effective_issuer(cfg);
-        let audience = if cfg.auth.audience.is_empty() {
-            vec![issuer.clone()]
-        } else {
-            cfg.auth.audience.clone()
-        };
+        let audience = jwt_audience(cfg);
         let jwt = assay_auth::jwt::JwtConfig::new(issuer.clone(), audience);
         if let Err(e) = jwt.load_from_postgres(pool).await {
             tracing::warn!(?e, "no JWKS rows yet; rotating to seed first key");
@@ -465,6 +461,19 @@ async fn build_auth_ctx_pg(
             cfg.auth.oidc_provider.upstream_signup_invite_required,
         )
         .with_allowed_return_origins(cfg.auth.oidc_provider.allowed_return_origins.clone());
+        if let Some(m) = &cfg.auth.oidc_provider.mcp {
+            m.validate(&jwt_audience(cfg))?;
+        }
+        let provider = match &cfg.auth.oidc_provider.mcp {
+            Some(m) => provider.with_mcp(assay_auth::oidc_provider::mcp::McpProvider::new(
+                m.to_provider_config(),
+                assay_auth::oidc_provider::mcp::PostgresMcpStore::new(pool.clone()).into_dyn(),
+            )),
+            None => provider,
+        };
+        if provider.mcp.is_some() {
+            spawn_mcp_sweep(provider.clone());
+        }
         ctx = ctx.with_oidc_provider(provider);
 
         if let (Some(registry), Some(provider)) = (&ctx.oidc, &ctx.oidc_provider) {
@@ -523,11 +532,7 @@ async fn build_auth_ctx_sqlite(
     #[cfg(feature = "auth-jwt")]
     {
         let issuer = effective_issuer(cfg);
-        let audience = if cfg.auth.audience.is_empty() {
-            vec![issuer.clone()]
-        } else {
-            cfg.auth.audience.clone()
-        };
+        let audience = jwt_audience(cfg);
         let jwt = assay_auth::jwt::JwtConfig::new(issuer.clone(), audience);
         if let Err(e) = jwt.load_from_sqlite(pool).await {
             tracing::warn!(?e, "no JWKS rows yet; rotating to seed first key");
@@ -587,6 +592,19 @@ async fn build_auth_ctx_sqlite(
             cfg.auth.oidc_provider.upstream_signup_invite_required,
         )
         .with_allowed_return_origins(cfg.auth.oidc_provider.allowed_return_origins.clone());
+        if let Some(m) = &cfg.auth.oidc_provider.mcp {
+            m.validate(&jwt_audience(cfg))?;
+        }
+        let provider = match &cfg.auth.oidc_provider.mcp {
+            Some(m) => provider.with_mcp(assay_auth::oidc_provider::mcp::McpProvider::new(
+                m.to_provider_config(),
+                assay_auth::oidc_provider::mcp::SqliteMcpStore::new(pool.clone()).into_dyn(),
+            )),
+            None => provider,
+        };
+        if provider.mcp.is_some() {
+            spawn_mcp_sweep(provider.clone());
+        }
         ctx = ctx.with_oidc_provider(provider);
 
         if let (Some(registry), Some(provider)) = (&ctx.oidc, &ctx.oidc_provider) {
@@ -647,6 +665,35 @@ async fn discover_external_issuers(
 /// Issuer for JWTs minted via the `auth-jwt` module. Defaults to
 /// `<auth.public_url>/auth` when unset, matching where the auth
 /// router is mounted.
+/// Expired dynamic registrations and device codes are deleted here, not only
+/// on `/register`, so they cannot pile up when registration is off.
+#[cfg(feature = "auth-oidc-provider")]
+fn spawn_mcp_sweep(provider: assay_auth::oidc_provider::OidcProviderConfig) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
+        loop {
+            tick.tick().await;
+            if let Err(e) = assay_auth::oidc_provider::mcp::sweep_expired(
+                &provider,
+                assay_auth::oidc_provider::mcp::registration::SWEEP_BATCH,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "mcp registration sweep");
+            }
+        }
+    });
+}
+
+/// Audience the engine's own JWT check enforces: configured, else the issuer.
+fn jwt_audience(cfg: &EngineConfig) -> Vec<String> {
+    if cfg.auth.audience.is_empty() {
+        vec![effective_issuer(cfg)]
+    } else {
+        cfg.auth.audience.clone()
+    }
+}
+
 fn effective_issuer(cfg: &EngineConfig) -> String {
     if let Some(issuer) = &cfg.auth.issuer {
         return issuer.clone();

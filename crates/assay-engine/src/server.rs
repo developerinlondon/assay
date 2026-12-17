@@ -131,6 +131,13 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         let spec_router =
             assay_auth::oidc_spec_router::<EngineState<S>>().with_state(state.clone());
         app = app.nest("/auth", spec_router);
+        #[cfg(feature = "auth-oidc-provider")]
+        {
+            app = app.merge(
+                assay_auth::oidc_provider::mcp::root_routes::<EngineState<S>>()
+                    .with_state(state.clone()),
+            );
+        }
 
         // Engine-internal auth — login, logout (DELETE), whoami,
         // passkey ceremonies, admin (users/sessions/biscuit/jwks/
@@ -378,7 +385,11 @@ pub async fn bind_and_serve(bind_addr: &str, app: axum::Router) -> anyhow::Resul
         .map_err(|e| anyhow::anyhow!("bind {bind_addr}: {e}"))?;
     let actual = listener.local_addr()?;
     info!(target: "assay-engine", %actual, "listening");
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
 
