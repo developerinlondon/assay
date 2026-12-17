@@ -2,6 +2,12 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.22.3 — 2026-12-17
+
+### Added
+
+- **`assay agent serve`** ships in the CLI: a small A2A v1.0 server for a harness that cannot host its own endpoint. `--mode reply` answers each message; `--mode notify` only hands the message to a live session.
+
 ## assay-sigv4 0.1.0 and assay-vault 0.6.6 — 2026-12-17
 
 ### Added
