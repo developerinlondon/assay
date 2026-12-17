@@ -66,12 +66,7 @@ jobs:
             checksum="${tmpdir}/${checksum_name}"
             (cd "$tmpdir" && sha256sum "$artifact_name" > "$checksum_name")
 
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            if ! git rev-parse "$tag" >/dev/null 2>&1; then
-              git tag -a "$tag" -m "$libname $libver"
-              git push origin "$tag"
-            fi
+            .github/release/push-tag.sh "$tag" "$libname $libver"
 
             notes_file="${tmpdir}/notes.md"
             if .github/release/extract-changelog.sh "$libname $libver" > "$notes_file" 2>/dev/null; then
@@ -87,6 +82,7 @@ jobs:
             fi
 
             gh release create "$tag" \
+              --verify-tag \
               --title "$libname $libver" \
               --notes-file "$notes_file" \
               "$artifact" \

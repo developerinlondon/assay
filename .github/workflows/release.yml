@@ -1,7 +1,7 @@
 name: Release
 
-# Version-driven release: each step is idempotent (crates.io 200, git
-# rev-parse, gh release view, imagetools inspect) so re-runs on an
+# Version-driven release: each step is idempotent (crates.io 200, the tag
+# API, gh release view, imagetools inspect) so re-runs on an
 # already-shipped main are safe.
 
 on:
@@ -385,16 +385,8 @@ jobs:
       - name: Tag assay-engine-v${{ needs.detect.outputs.assay_engine_version }}
         env:
           VERSION: ${{ needs.detect.outputs.assay_engine_version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git rev-parse "assay-engine-v${VERSION}" >/dev/null 2>&1; then
-            echo "tag assay-engine-v${VERSION} already exists — skipping"
-          else
-            git tag -a "assay-engine-v${VERSION}" -m "assay-engine ${VERSION}"
-            git push origin "assay-engine-v${VERSION}"
-          fi
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/release/push-tag.sh "assay-engine-v${VERSION}" "assay-engine ${VERSION}"
 
       # Coordinated releases share a CHANGELOG section keyed on the lua
       # version; fall back to that when no engine-specific section exists.
@@ -424,6 +416,7 @@ jobs:
           fi
           cd artifacts
           gh release create "assay-engine-v${VERSION}" \
+            --verify-tag \
             --title "assay-engine ${VERSION}" \
             --notes-file "../notes.md" \
             assay-engine-linux-x86_64 \
@@ -600,16 +593,8 @@ jobs:
       - name: Tag assay-lua-v${{ needs.detect.outputs.assay_lua_version }}
         env:
           VERSION: ${{ needs.detect.outputs.assay_lua_version }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git rev-parse "assay-lua-v${VERSION}" >/dev/null 2>&1; then
-            echo "tag assay-lua-v${VERSION} already exists — skipping"
-          else
-            git tag -a "assay-lua-v${VERSION}" -m "assay-lua ${VERSION}"
-            git push origin "assay-lua-v${VERSION}"
-          fi
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: .github/release/push-tag.sh "assay-lua-v${VERSION}" "assay-lua ${VERSION}"
 
       - name: Extract CHANGELOG section
         env:
@@ -634,6 +619,7 @@ jobs:
           fi
           cd artifacts
           gh release create "assay-lua-v${VERSION}" \
+            --verify-tag \
             --title "assay-lua ${VERSION}" \
             --notes-file "../notes.md" \
             assay-linux-x86_64 \
