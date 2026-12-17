@@ -217,6 +217,10 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
             timeout,
             stdin,
             mode,
+            ack,
+            record,
+            preamble_file,
+            cwd,
             command,
         } => {
             let args = cli::agentid::ServeArgs {
@@ -228,6 +232,10 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
                 timeout,
                 text_input: stdin == "text",
                 notify: mode == "notify",
+                ack,
+                record,
+                preamble_file,
+                cwd,
                 command,
             };
             cli::agentid::serve(&opts, args).await

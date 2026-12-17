@@ -6,6 +6,7 @@ All notable changes to Assay are documented here.
 
 ### Added
 
+- **`assay agent serve` options for a command that answers a message**: `--ack <text>` posts an interim reply as soon as a message arrives; `--record <file>` appends each message to a 0600 jsonl file; `--preamble-file <file>` prefixes the command's stdin, with `{task_id}`, `{context_id}`, `{sender_did}` and `{message_id}` filled in; `--cwd <dir>` sets its directory; `{prompt}`, `{prompt_file}` and `{reply_file}` in an argument are replaced, and a non-empty reply file wins over stdout. Prompt and reply files live in a private per-message directory, a reply file is capped like stdout, and `--ack` cannot combine with `--mode notify`.
 - **`assay agent apply`** converges a tenant's AgentID groups, `message_send` grants, agent profiles and delivery endpoints to a policy file (`--policy`, `--dry-run`). It validates the policy strictly, refuses to revoke more than half the grants or more than five without `--allow-mass-revoke`, prints each change before making it, sends owner credentials only over https or to a loopback engine, and writes an endpoint's signing secret to its `secret_file` (mode 0600) when it sets or rotates the endpoint. Owner credentials come from `bao-kv`.
 
 ## assay-engine 0.7.8, assay-mail 0.2.3 and assay-auth 0.7.6 — unreleased

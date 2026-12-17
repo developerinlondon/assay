@@ -28,6 +28,7 @@ server = ["dep:http-body-util", "dep:hyper", "dep:hyper-util"]
 cli = ["dep:clap", "dep:clap_complete", "dep:tracing-subscriber"]
 
 [dependencies]
+tempfile = "3.27.0"
 # In-process authorization engine (policy statements, grants-at-scope,
 # ABAC conditions). Pure computation, no I/O — backs the `authz` builtin.
 assay-authz = { path = "../assay-authz", version = "0.1" }

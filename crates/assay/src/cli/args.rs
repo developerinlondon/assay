@@ -407,7 +407,25 @@ pub(crate) enum AgentCommands {
         /// which answers on its own; nothing is replied or acked here.
         #[arg(long, default_value = "reply", value_parser = ["reply", "notify"])]
         mode: String,
-        /// The command and its arguments, after `--`.
+        /// Post this text as an interim reply as soon as a message arrives, before it
+        /// waits for a free slot. Not allowed with `--mode notify`.
+        #[arg(long)]
+        ack: Option<String>,
+        /// Append each accepted message to this file (mode 0600) as one JSON line;
+        /// the file is never rotated.
+        #[arg(long)]
+        record: Option<String>,
+        /// File whose text prefixes the command's stdin; `{task_id}`,
+        /// `{context_id}`, `{sender_did}` and `{message_id}` are filled in.
+        #[arg(long)]
+        preamble_file: Option<String>,
+        /// Working directory of the command.
+        #[arg(long)]
+        cwd: Option<String>,
+        /// The command and its arguments, after `--`. `{prompt}`, `{prompt_file}`
+        /// and `{reply_file}` in an argument are replaced (`{prompt}` shows in `ps` and
+        /// is limited to 120 KiB; prefer `{prompt_file}`, a private 0600 file); a non-empty reply
+        /// file wins over stdout.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         command: Vec<String>,
     },

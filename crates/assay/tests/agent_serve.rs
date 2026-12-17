@@ -55,6 +55,7 @@ fn config(engine_url: &str, command: &[&str]) -> ServeConfig {
         timeout: Duration::from_secs(10),
         text_input: false,
         mode: Mode::Reply,
+        extras: Default::default(),
     }
 }
 
@@ -302,4 +303,153 @@ async fn a_full_queue_answers_503_so_agentid_retries_later() {
             .iter()
             .all(|s| *s == StatusCode::SERVICE_UNAVAILABLE)
     );
+}
+
+#[tokio::test]
+async fn ack_is_posted_first_and_placeholders_reply_file_and_record_work() {
+    let (url, calls) = engine().await;
+    let dir = std::env::temp_dir().join(format!("assay-serve-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let record = dir.join("inbox.jsonl");
+    let mut cfg = config(
+        &url,
+        &[
+            "sh",
+            "-c",
+            "echo stdout-ignored; printf 'from %s %s' \"$1\" \"$(pwd)\" > \"$2\"",
+            "sh",
+            "{task_id}",
+            "{reply_file}",
+        ],
+    );
+    cfg.text_input = true;
+    cfg.extras = assay::agent_serve::ServeExtras {
+        ack: Some("working on it".to_string()),
+        record: Some(record.clone()),
+        preamble: Some("PREAMBLE for {sender_did}".to_string()),
+        cwd: Some(dir.clone()),
+    };
+    let app = router(cfg).unwrap();
+    let msg = send_message("01MSG0000000000000000000CC");
+    deliver(&app, "msg_ack", &msg, SECRET).await;
+    let seen = wait_for(&calls, 3).await;
+    assert_eq!(seen[0].0, "01MSG0000000000000000000CC/reply");
+    assert_eq!(seen[0].1, json!({ "body": "working on it" }));
+    let reply = seen[1].1["body"].as_str().unwrap();
+    assert!(
+        reply.starts_with("from "),
+        "reply file wins over stdout: {reply}"
+    );
+    assert!(
+        reply.ends_with(dir.file_name().unwrap().to_str().unwrap()),
+        "cwd applied: {reply}"
+    );
+    assert_eq!(seen[2].0, "01MSG0000000000000000000CC/ack");
+    let recorded = std::fs::read_to_string(&record).unwrap();
+    assert_eq!(recorded.lines().count(), 1);
+    assert!(recorded.contains("01MSG0000000000000000000CC"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn preamble_prefixes_stdin_with_ids_filled_in() {
+    let (url, calls) = engine().await;
+    let mut cfg = config(&url, &["sh", "-c", "head -1"]);
+    cfg.text_input = true;
+    cfg.extras.preamble = Some("TASK {task_id}".to_string());
+    let app = router(cfg).unwrap();
+    let msg = send_message("01MSG0000000000000000000DD");
+    deliver(&app, "msg_pre", &msg, SECRET).await;
+    let seen = wait_for(&calls, 1).await;
+    assert!(
+        seen[0].1["body"].as_str().unwrap().starts_with("TASK "),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn prompt_file_is_private_and_removed_even_when_the_command_cannot_start() {
+    let (url, calls) = engine().await;
+    let probe = std::env::temp_dir().join(format!("assay-serve-mode-{}", std::process::id()));
+    let script = format!("stat -c %a \"$1\" > {}; dirname \"$1\"", probe.display());
+    let mut cfg = config(&url, &["sh", "-c", &script, "sh", "{prompt_file}"]);
+    cfg.text_input = true;
+    let app = router(cfg).unwrap();
+    deliver(
+        &app,
+        "msg_pf",
+        &send_message("01MSG0000000000000000000EE"),
+        SECRET,
+    )
+    .await;
+    let seen = wait_for(&calls, 2).await;
+    assert_eq!(std::fs::read_to_string(&probe).unwrap().trim(), "600");
+    let dir = seen[0].1["body"].as_str().unwrap().to_string();
+    assert!(
+        !std::path::Path::new(&dir).exists(),
+        "scratch directory removed: {dir}"
+    );
+    let _ = std::fs::remove_file(&probe);
+
+    let (url, calls) = engine().await;
+    let app = router(config(&url, &["/nonexistent/program", "{prompt_file}"])).unwrap();
+    deliver(
+        &app,
+        "msg_pf2",
+        &send_message("01MSG0000000000000000000FF"),
+        SECRET,
+    )
+    .await;
+    let seen = wait_for(&calls, 1).await;
+    assert_eq!(seen[0].1["outcome"], "failed");
+}
+
+#[tokio::test]
+async fn an_oversized_reply_file_fails_the_message() {
+    let (url, calls) = engine().await;
+    let app = router(config(
+        &url,
+        &[
+            "sh",
+            "-c",
+            "head -c 300000 /dev/zero | tr '\\0' a > \"$1\"",
+            "sh",
+            "{reply_file}",
+        ],
+    ))
+    .unwrap();
+    deliver(
+        &app,
+        "msg_big",
+        &send_message("01MSG0000000000000000000GG"),
+        SECRET,
+    )
+    .await;
+    let seen = wait_for(&calls, 1).await;
+    assert_eq!(seen[0].1["outcome"], "failed");
+    assert!(seen[0].1["reason"].as_str().unwrap().contains("reply file"));
+}
+
+#[test]
+fn ack_with_notify_and_a_bad_cwd_are_refused_at_startup() {
+    let run = |extra: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_assay"))
+            .args([
+                "agent",
+                "serve",
+                "--secret-file",
+                "/nonexistent",
+                "--key-file",
+                "/nonexistent",
+            ])
+            .args(extra)
+            .args(["--", "true"])
+            .output()
+            .unwrap()
+    };
+    let notify = run(&["--mode", "notify", "--ack", "hi"]);
+    assert!(!notify.status.success());
+    assert!(String::from_utf8_lossy(&notify.stderr).contains("--mode notify"));
+    let cwd = run(&["--cwd", "/nonexistent/dir"]);
+    assert!(String::from_utf8_lossy(&cwd.stderr).contains("not a directory"));
 }

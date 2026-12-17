@@ -31,6 +31,8 @@ const MAX_REQUEST_BYTES: usize = 4 << 20;
 /// The `body` shorthand AgentID accepts; longer output is sent as one part.
 const BODY_SHORTHAND_BYTES: usize = 64 * 1024;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
+/// Linux refuses a single argument over 128 KiB.
+const MAX_ARG_BYTES: usize = 120 * 1024;
 
 pub struct ServeConfig {
     pub secret: String,
@@ -43,6 +45,75 @@ pub struct ServeConfig {
     /// `true`: stdin is a plain-text prompt; `false`: the message as JSON.
     pub text_input: bool,
     pub mode: Mode,
+    pub extras: ServeExtras,
+}
+
+/// Options for a spawned command, none required.
+#[derive(Clone, Debug, Default)]
+pub struct ServeExtras {
+    /// Interim reply posted as soon as a message is accepted.
+    pub ack: Option<String>,
+    /// File each accepted message is appended to as one JSON line.
+    pub record: Option<std::path::PathBuf>,
+    /// Prefix for the command's stdin; `{task_id}`, `{context_id}`,
+    /// `{sender_did}` and `{message_id}` are filled in.
+    pub preamble: Option<String>,
+    /// Working directory of the command.
+    pub cwd: Option<std::path::PathBuf>,
+}
+
+/// The ids that placeholders in the preamble and command arguments name.
+fn ids(message: &Value) -> [(&'static str, String); 4] {
+    let meta = &message["metadata"];
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    [
+        ("{task_id}", text(&message["taskId"])),
+        ("{context_id}", text(&message["contextId"])),
+        ("{sender_did}", text(&meta["agentid.rs/sender"]["did"])),
+        ("{message_id}", text(&meta["agentid.rs/messageId"])),
+    ]
+}
+
+/// Replaces each `{name}` in one pass, so a value is never expanded again.
+fn fill(template: &str, vars: &[(&str, String)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        match vars.iter().find(|(k, _)| rest.starts_with(k)) {
+            Some((k, v)) => {
+                out.push_str(v);
+                rest = &rest[k.len()..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn append_record(path: &std::path::Path, message: &Value) {
+    use std::io::Write;
+    let line = json!({
+        "ts": crate::agentid::now_secs(),
+        "from": message["metadata"]["agentid.rs/sender"]["did"],
+        "message_id": message["metadata"]["agentid.rs/messageId"],
+        "task_id": message["taskId"],
+        "text": text_prompt(message),
+    });
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path);
+    if let Err(e) = file.and_then(|mut f| writeln!(f, "{line}")) {
+        eprintln!("assay agent serve: recording to {}: {e}", path.display());
+    }
 }
 
 /// What happens to a message for this DID.
@@ -187,6 +258,22 @@ async fn handle(State(state): State<Arc<ServeState>>, headers: HeaderMap, body: 
     Json(json!({ "jsonrpc": "2.0", "id": rpc_id, "result": result })).into_response()
 }
 
+/// The reply file's text when it exists and is not blank, within the same
+/// cap as stdout.
+fn read_capped(path: &std::path::Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
+    let mut buf = Vec::new();
+    let _ = file.take(MAX_REPLY_BYTES as u64 + 1).read_to_end(&mut buf);
+    if buf.len() > MAX_REPLY_BYTES {
+        return Err(format!("reply file exceeds {MAX_REPLY_BYTES} bytes"));
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    Ok((!text.trim().is_empty()).then_some(text))
+}
+
 /// Exit outcome of one command run: stdout on success, a reason otherwise.
 async fn execute(cfg: &ServeConfig, message: &Value) -> Result<String, String> {
     let (program, args) = cfg
@@ -195,8 +282,42 @@ async fn execute(cfg: &ServeConfig, message: &Value) -> Result<String, String> {
         .ok_or_else(|| "no command configured".to_string())?;
     let meta = &message["metadata"];
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    let mut child = tokio::process::Command::new(program)
-        .args(args)
+    let vars = ids(message);
+    let prompt = text_prompt(message);
+    let scratch = tempfile::Builder::new()
+        .prefix("assay-serve-")
+        .tempdir()
+        .map_err(|e| format!("scratch directory: {e}"))?;
+    let (prompt_file, reply_file) = (scratch.path().join("prompt"), scratch.path().join("reply"));
+    let wants = |name: &str| args.iter().any(|a| a.contains(name));
+    if wants("{prompt_file}") {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&prompt_file)
+            .and_then(|mut f| f.write_all(prompt.as_bytes()))
+            .map_err(|e| format!("prompt file: {e}"))?;
+    }
+    if wants("{prompt}") && (prompt.len() > MAX_ARG_BYTES || prompt.contains('\0')) {
+        return Err(
+            "message too large or binary for a {prompt} argument; use {prompt_file}".into(),
+        );
+    }
+    let mut argv = Vec::new();
+    for arg in args {
+        argv.push(
+            fill(arg, &vars)
+                .replace("{prompt_file}", &prompt_file.to_string_lossy())
+                .replace("{reply_file}", &reply_file.to_string_lossy())
+                .replace("{prompt}", &prompt),
+        );
+    }
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(&argv)
         .env("AGENTID_MESSAGE_ID", text(&meta["agentid.rs/messageId"]))
         .env("AGENTID_TASK_ID", text(&message["taskId"]))
         .env("AGENTID_CONTEXT_ID", text(&message["contextId"]))
@@ -207,13 +328,21 @@ async fn execute(cfg: &ServeConfig, message: &Value) -> Result<String, String> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    if let Some(dir) = &cfg.extras.cwd {
+        command.current_dir(dir);
+    }
+    let mut child = command
         .spawn()
         .map_err(|e| format!("could not start command: {e}"))?;
-    let input = if cfg.text_input {
-        text_prompt(message)
+    let body = if cfg.text_input {
+        prompt
     } else {
         json!({ "message": message, "trust": "untrusted_data" }).to_string()
+    };
+    let input = match &cfg.extras.preamble {
+        Some(preamble) => format!("{}\n{body}", fill(preamble, &vars)),
+        None => body,
     };
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().ok_or("no stdout")?;
@@ -232,7 +361,11 @@ async fn execute(cfg: &ServeConfig, message: &Value) -> Result<String, String> {
         }
         match child.wait().await {
             Err(e) => Err(format!("wait failed: {e}")),
-            Ok(status) if status.success() => Ok(String::from_utf8_lossy(&out).into_owned()),
+            Ok(status) if status.success() => match read_capped(&reply_file) {
+                Ok(Some(reply)) => Ok(reply),
+                Ok(None) => Ok(String::from_utf8_lossy(&out).into_owned()),
+                Err(reason) => Err(reason),
+            },
             Ok(status) => Err(format!("exit status {}", status.code().unwrap_or(-1))),
         }
     };
@@ -317,7 +450,38 @@ fn reply_body(output: &str) -> Value {
     }
 }
 
+async fn send_ack(state: &ServeState, message: &Value) {
+    let (Some(text), Some(id)) = (
+        &state.cfg.extras.ack,
+        message["metadata"]["agentid.rs/messageId"].as_str(),
+    ) else {
+        return;
+    };
+    let client = AgentIdClient::new(state.cfg.engine_url.clone());
+    let token = match client
+        .exchange_token(&state.cfg.did, &state.cfg.private_key)
+        .await
+    {
+        Ok(v) => v["access_token"].as_str().unwrap_or_default().to_string(),
+        Err(e) => return eprintln!("assay agent serve: ack token exchange failed: {e}"),
+    };
+    if let Err(e) = post_engine(
+        state,
+        &token,
+        &format!("/messages/{id}/reply"),
+        reply_body(text),
+    )
+    .await
+    {
+        eprintln!("assay agent serve: ack for {id} failed: {e}");
+    }
+}
+
 async fn run(state: &ServeState, message: Value) {
+    if let Some(path) = &state.cfg.extras.record {
+        append_record(path, &message);
+    }
+    send_ack(state, &message).await;
     let Ok(_permit) = state.gate.acquire().await else {
         return;
     };

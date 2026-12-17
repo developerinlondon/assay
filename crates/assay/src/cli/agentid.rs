@@ -235,13 +235,39 @@ pub struct ServeArgs {
     pub timeout: u64,
     pub text_input: bool,
     pub notify: bool,
+    pub ack: Option<String>,
+    pub record: Option<String>,
+    pub preamble_file: Option<String>,
+    pub cwd: Option<String>,
     pub command: Vec<String>,
+}
+
+fn home_path(path: &str) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(path),
+    }
 }
 
 fn serve_config(
     opts: &GlobalOpts,
     args: ServeArgs,
 ) -> Result<assay::agent_serve::ServeConfig, String> {
+    if args.notify && args.ack.is_some() {
+        return Err(
+            "--ack answers on the agent's behalf; it cannot combine with --mode notify".into(),
+        );
+    }
+    let cwd = match &args.cwd {
+        Some(path) => Some(
+            home_path(path)
+                .canonicalize()
+                .ok()
+                .filter(|p| p.is_dir())
+                .ok_or_else(|| format!("--cwd {path}: not a directory"))?,
+        ),
+        None => None,
+    };
     let secret = std::fs::read_to_string(&args.secret_file)
         .map_err(|e| format!("reading secret file {}: {e}", args.secret_file))?
         .trim()
@@ -268,6 +294,18 @@ fn serve_config(
             assay::agent_serve::Mode::Notify
         } else {
             assay::agent_serve::Mode::Reply
+        },
+        extras: assay::agent_serve::ServeExtras {
+            ack: args.ack,
+            record: args.record.map(|p| home_path(&p)),
+            preamble: match args.preamble_file {
+                Some(path) => Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| format!("reading preamble file {path}: {e}"))?,
+                ),
+                None => None,
+            },
+            cwd,
         },
     })
 }
