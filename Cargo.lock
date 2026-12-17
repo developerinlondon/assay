@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "assay-engine"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "anyhow",
  "assay-auth",
@@ -412,13 +412,14 @@ dependencies = [
 
 [[package]]
 name = "assay-mail"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "assay-auth",
  "assay-domain",
  "async-trait",
  "axum",
+ "data-encoding",
  "rand 0.9.2",
  "serde",
  "serde_json",
@@ -426,6 +427,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "url",
 ]
 
 [[package]]

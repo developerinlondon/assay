@@ -8,12 +8,14 @@
 //! message is accepted. Every state change publishes an engine event
 //! (`mail.delivered`, `mail.read`, `mail.acked`) for later streaming.
 //!
-//! The engine mounts [`api::router`] at `/api/v1/engine/mail`.
+//! The engine mounts [`api::router`] at `/api/v1/engine/mail` and, with
+//! OAuth for MCP clients configured, [`mcp::router`] at `/mcp`.
 
 pub mod api;
 pub mod events;
 pub mod ids;
 pub mod maintenance;
+pub mod mcp;
 pub mod principal;
 pub mod schema;
 pub mod store;

@@ -254,6 +254,7 @@ fn build_mail_ctx(
         max_body_bytes: cfg.max_body_bytes,
         hop_cap: cfg.hop_cap,
         rate_limit_per_pair: cfg.rate_limit_per_pair,
+        rate_limit_per_instance: cfg.rate_limit_per_instance,
         rate_window_secs: cfg.rate_window_secs,
         default_ttl_secs: cfg.default_ttl_secs,
         max_page_size: cfg.max_page_size,

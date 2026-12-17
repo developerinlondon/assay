@@ -166,3 +166,55 @@ async fn enabled_mail_authenticates_principals_not_the_admin_key() {
         "the admin key is not a principal and cannot read anyone's mail"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mcp_endpoint_challenges_with_the_resource_metadata_url() {
+    let engine = Engine::spawn(
+        r#"auto_enable_modules = ["mail"]
+
+[auth.oidc_provider]
+enabled = true
+
+[auth.oidc_provider.mcp]
+resource = "https://agentid.rs/mcp"
+"#,
+    );
+    let client = reqwest::Client::new();
+    engine.wait_ready(&client).await;
+
+    let anonymous = client
+        .post(engine.url("/mcp"))
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+    assert_eq!(
+        anonymous.headers()["www-authenticate"],
+        "Bearer scope=\"mail\", resource_metadata=\"https://agentid.rs/.well-known/oauth-protected-resource/mcp\""
+    );
+
+    let metadata: serde_json::Value = client
+        .get(engine.url("/.well-known/oauth-protected-resource/mcp"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata["resource"], "https://agentid.rs/mcp");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mcp_endpoint_is_absent_until_the_resource_is_configured() {
+    let engine = Engine::spawn(r#"auto_enable_modules = ["mail"]"#);
+    let client = reqwest::Client::new();
+    engine.wait_ready(&client).await;
+    let r = client
+        .post(engine.url("/mcp"))
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+}

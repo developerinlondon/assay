@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use assay_auth::oidc_provider::mcp::RateLimiter;
 use assay_domain::events::EngineEventBus;
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +114,9 @@ pub struct MailLimits {
     pub max_body_bytes: usize,
     pub hop_cap: i32,
     pub rate_limit_per_pair: i64,
+    /// Sends and replies one MCP-connected agent instance may attempt per
+    /// `rate_window_secs`, across all recipients.
+    pub rate_limit_per_instance: u32,
     pub rate_window_secs: u64,
     pub default_ttl_secs: u64,
     pub max_page_size: i64,
@@ -128,6 +132,7 @@ impl Default for MailLimits {
             max_body_bytes: 64 * 1024,
             hop_cap: 8,
             rate_limit_per_pair: 30,
+            rate_limit_per_instance: 60,
             rate_window_secs: 60,
             default_ttl_secs: 30 * 86_400,
             max_page_size: 100,
@@ -144,6 +149,8 @@ pub struct MailCtx {
     pub store: Arc<dyn MailStore>,
     pub bus: Arc<dyn EngineEventBus>,
     pub limits: MailLimits,
+    /// Process-local per-instance send windows for the MCP endpoint.
+    pub instance_limiter: Arc<RateLimiter>,
 }
 
 impl MailCtx {
@@ -152,7 +159,12 @@ impl MailCtx {
         bus: Arc<dyn EngineEventBus>,
         limits: MailLimits,
     ) -> Self {
-        Self { store, bus, limits }
+        Self {
+            store,
+            bus,
+            limits,
+            instance_limiter: Arc::new(RateLimiter::default()),
+        }
     }
 }
 

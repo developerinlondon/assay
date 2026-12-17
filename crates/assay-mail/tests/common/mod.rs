@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod mcp;
+
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -119,6 +121,15 @@ impl World {
     }
 
     pub async fn with_limits(limits: MailLimits) -> Self {
+        Self::build(limits, false).await
+    }
+
+    /// Also configures OAuth for MCP clients and mounts `/mcp`.
+    pub async fn with_mcp(limits: MailLimits) -> Self {
+        Self::build(limits, true).await
+    }
+
+    async fn build(limits: MailLimits, mcp: bool) -> Self {
         let pool = open_pool().await;
         SqliteEngineSchema::new(pool.clone())
             .migrate()
@@ -151,13 +162,16 @@ impl World {
             vec!["engine".to_string()],
         );
         jwt.rotate_sqlite(&pool).await.expect("jwt key");
-        let auth = AuthCtx::new(
+        let mut auth = AuthCtx::new(
             SqliteUserStore::new(pool.clone()).into_dyn(),
             SqliteSessionStore::new(pool.clone()).into_dyn(),
         )
         .with_agent_identity(Arc::new(SqliteAgentIdentityStore::new(pool.clone())))
         .with_zanzibar(zanzibar.clone())
         .with_jwt(jwt);
+        if mcp {
+            auth = auth.with_oidc_provider(mcp::provider(&pool));
+        }
 
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS engine.events (
@@ -183,10 +197,10 @@ impl World {
             mail: mail.clone(),
             keys: AdminApiKeys::from_keys([ADMIN_KEY]),
         };
-        let app = Router::new().nest(
-            BASE,
-            assay_mail::api::router::<TestState>().with_state(state),
-        );
+        let app = Router::new()
+            .nest(BASE, assay_mail::api::router::<TestState>())
+            .merge(assay_mail::mcp::router::<TestState>())
+            .with_state(state);
         Self {
             app,
             pool,

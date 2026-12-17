@@ -51,6 +51,9 @@ pub trait MailStore: Send + Sync + 'static {
         now: f64,
     ) -> anyhow::Result<Vec<Stored>>;
 
+    /// Unexpired messages `recipient_did` has not read yet.
+    async fn unread_count(&self, recipient_did: &str, now: f64) -> anyhow::Result<i64>;
+
     /// Messages of `thread_id` that `participant_did` sent or received,
     /// oldest first.
     async fn thread(

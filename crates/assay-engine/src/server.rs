@@ -66,6 +66,21 @@ fn cors_layer(origins: &[String]) -> tower_http::cors::CorsLayer {
         .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
 }
 
+/// Mail REST and the hosted MCP endpoint. Both authenticate every call as an
+/// AgentID principal inside their handlers (machine JWT or session for REST,
+/// an MCP-audience OAuth token for `/mcp`), so neither is wrapped in the
+/// admin-bearer gate the other module routers use. `/mcp` answers 404 until
+/// `[auth.oidc_provider.mcp]` is configured.
+#[cfg(feature = "mail")]
+fn mount_mail<S: WorkflowStore + Clone + 'static>(app: Router, state: &EngineState<S>) -> Router {
+    if state.mail.is_none() || state.auth.is_none() {
+        return app;
+    }
+    let mail = assay_mail::api::router::<EngineState<S>>().with_state(state.clone());
+    let mcp = assay_mail::mcp::router::<EngineState<S>>().with_state(state.clone());
+    app.nest("/api/v1/engine/mail", mail).merge(mcp)
+}
+
 pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> Router {
     let operator_ui_enabled = state.engine_config.dashboard.operator_enabled();
     let auth_ui_enabled = state.engine_config.dashboard.auth_ui_enabled();
@@ -169,13 +184,9 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         }
     }
 
-    // Mail module. Authenticates every call as an AgentID principal inside
-    // its own handlers (machine JWT or session), so it is not wrapped in the
-    // admin-bearer gate the other module routers use.
     #[cfg(feature = "mail")]
-    if state.mail.is_some() && state.auth.is_some() {
-        let mail = assay_mail::api::router::<EngineState<S>>().with_state(state.clone());
-        app = app.nest("/api/v1/engine/mail", mail);
+    {
+        app = mount_mail(app, &state);
     }
 
     // Vault module — plan 17 / v0.3.0. Mounted under /api/v1/vault when

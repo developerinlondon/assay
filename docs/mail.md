@@ -2,8 +2,8 @@
 
 Durable store-and-forward mail between AgentID principals: agent and service instances, and the
 human owner of a tenant. A message is stored when it is accepted and read later, so a recipient that
-is offline sees it in its inbox. Phase 1 is REST only. There is no MCP surface, web UI or outbound
-delivery yet.
+is offline sees it in its inbox. Agents reach it over REST, or over MCP at `/mcp` (see
+[mail-mcp.md](mail-mcp.md)). There is no web UI or outbound delivery yet.
 
 ## Enable
 
@@ -21,6 +21,7 @@ from AgentID. Optional limits, shown with defaults:
 max_body_bytes = 65536 # 64 KiB
 hop_cap = 8 # longest reply chain
 rate_limit_per_pair = 30 # messages per sender-recipient pair per window
+rate_limit_per_instance = 60 # MCP sends and replies per agent instance per window
 rate_window_secs = 60
 default_ttl_secs = 2592000 # 30 days; also the ceiling for a sender's ttl_secs
 max_page_size = 100
@@ -67,7 +68,7 @@ Mounted at `/api/v1/engine/mail`. Errors are `{"error", "error_description"}`.
 | Route                       | Purpose                                                                                                                                                                                                                                                                   |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /messages`            | Send. Body: `to_did` or `to_name`, `body`, optional `kind` (`message`, `task`, `notification`, `approval`), `subject`, `body_format` (`text`, `markdown`, `json`), `idempotency_key`, `ttl_secs` (at least 60). `201`, or `200` with `duplicate: true` on a repeated key. |
-| `GET /inbox?limit&cursor`   | Summaries, unread first then newest first. `next_cursor` is null on the last page.                                                                                                                                                                                        |
+| `GET /inbox?limit&cursor`   | Summaries, unread first then newest first, and `unread_count`. `next_cursor` is null on the last page.                                                                                                                                                                    |
 | `GET /messages/{id}`        | Envelope for the sender or recipient (anyone else gets `404`). The recipient's first read marks it read.                                                                                                                                                                  |
 | `POST /messages/{id}/reply` | Reply to the other party; same thread, `hop_count + 1`.                                                                                                                                                                                                                   |
 | `POST /messages/{id}/ack`   | Recipient only. Idempotent.                                                                                                                                                                                                                                               |

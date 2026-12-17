@@ -79,7 +79,17 @@ async fn get_message_inner(
     id: &str,
 ) -> Result<Response, Box<Response>> {
     let viewer = caller_principal(headers, auth, keys).await?;
-    let mut stored = visible_message(ctx, &viewer, id).await?;
+    message_as(ctx, auth, &viewer, id).await
+}
+
+/// One message for `viewer`; the recipient's first read marks it read.
+pub(crate) async fn message_as(
+    ctx: &MailCtx,
+    auth: &AuthCtx,
+    viewer: &Principal,
+    id: &str,
+) -> Result<Response, Box<Response>> {
+    let mut stored = visible_message(ctx, viewer, id).await?;
     if stored.message.recipient_did == viewer.did {
         let now = now_secs();
         let moved = ctx
@@ -90,7 +100,7 @@ async fn get_message_inner(
         if moved {
             stored.delivery.state = crate::types::STATE_READ.to_string();
             stored.delivery.read_at = Some(now);
-            record(ctx, &viewer, "read", id).await;
+            record(ctx, viewer, "read", id).await;
             publish(ctx, READ, &stored.message).await;
         }
     }
@@ -115,7 +125,15 @@ async fn ack_inner(
     id: &str,
 ) -> Result<Response, Box<Response>> {
     let caller = caller_principal(headers, auth, keys).await?;
-    let stored = visible_message(ctx, &caller, id).await?;
+    ack_as(ctx, &caller, id).await
+}
+
+pub(crate) async fn ack_as(
+    ctx: &MailCtx,
+    caller: &Principal,
+    id: &str,
+) -> Result<Response, Box<Response>> {
+    let stored = visible_message(ctx, caller, id).await?;
     if stored.message.recipient_did != caller.did {
         return Err(api_error(
             ApiError::Forbidden,
@@ -129,7 +147,7 @@ async fn ack_inner(
         .await
         .map_err(|e| internal("ack", &e))?;
     if moved {
-        record(ctx, &caller, "ack", id).await;
+        record(ctx, caller, "ack", id).await;
         publish(ctx, ACKED, &stored.message).await;
     }
     let acked_at = if moved {
@@ -140,10 +158,10 @@ async fn ack_inner(
     Ok(Json(json!({ "id": id, "state": STATE_ACKED, "acked_at": acked_at })).into_response())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct InboxQuery {
-    limit: Option<i64>,
-    cursor: Option<String>,
+    pub(crate) limit: Option<i64>,
+    pub(crate) cursor: Option<String>,
 }
 
 pub(super) async fn inbox(
@@ -164,6 +182,14 @@ async fn inbox_inner(
     query: InboxQuery,
 ) -> Result<Response, Box<Response>> {
     let caller = caller_principal(headers, auth, keys).await?;
+    inbox_as(ctx, &caller, query).await
+}
+
+pub(crate) async fn inbox_as(
+    ctx: &MailCtx,
+    caller: &Principal,
+    query: InboxQuery,
+) -> Result<Response, Box<Response>> {
     let cursor = match query.cursor.as_deref() {
         Some(raw) => Some(
             InboxCursor::decode(raw)
@@ -190,8 +216,18 @@ async fn inbox_inner(
         }
         .encode()
     });
+    let unread_count = ctx
+        .store
+        .unread_count(&caller.did, now_secs())
+        .await
+        .map_err(|e| internal("count unread", &e))?;
     let messages: Vec<Value> = rows.iter().map(summary).collect();
-    Ok(Json(json!({ "messages": messages, "next_cursor": next_cursor })).into_response())
+    Ok(Json(json!({
+        "messages": messages,
+        "next_cursor": next_cursor,
+        "unread_count": unread_count,
+    }))
+    .into_response())
 }
 
 pub(super) async fn thread(
@@ -255,6 +291,13 @@ async fn directory_inner(
     headers: &HeaderMap,
 ) -> Result<Response, Box<Response>> {
     let caller = caller_principal(headers, auth, keys).await?;
+    directory_as(auth, &caller).await
+}
+
+pub(crate) async fn directory_as(
+    auth: &AuthCtx,
+    caller: &Principal,
+) -> Result<Response, Box<Response>> {
     let mut principals = Vec::new();
     let mut seen = vec![caller.did.clone()];
     for peer in tenant_principals(auth, &caller.tenant_id)
@@ -264,7 +307,7 @@ async fn directory_inner(
         if peer.did == caller.did {
             continue;
         }
-        match authorize_send(auth, &caller, &peer).await {
+        match authorize_send(auth, caller, &peer).await {
             Ok(Some(grant)) => {
                 seen.push(peer.did.clone());
                 principals.push(entry(&peer, grant.as_str()));
@@ -275,7 +318,7 @@ async fn directory_inner(
             }
         }
     }
-    for did in granted_dids(auth, &caller).await {
+    for did in granted_dids(auth, caller).await {
         if seen.contains(&did) {
             continue;
         }

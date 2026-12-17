@@ -2,6 +2,24 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.2 — 2026-12-17
+
+### Added
+
+- **Hosted MCP endpoint for AgentID Mail** at `POST /mcp`, mounted with the mail module. Depends on assay-mail 0.2.0 below. It answers `404` until `[auth.oidc_provider.mcp]` is configured. New `[mail] rate_limit_per_instance` (default 60 per `rate_window_secs`). See `docs/mail-mcp.md`.
+
+## assay-mail 0.2.0 — 2026-12-17
+
+### Added
+
+- **`mcp::router`**: Streamable HTTP MCP server for mail, serving revision 2026-07-28 (stateless, `_meta` with mirrored `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers checked against the body, `server/discover`) and legacy `initialize` clients (2025-03-26 to 2025-11-25) on one endpoint. Tools `whoami`, `directory`, `inbox`, `read`, `send`, `reply`, `ack`, each with input and output schemas. Callers authenticate with an MCP-audience OAuth token (`authorize_mcp_bearer`); the token's tenant and instance must match the active instance its subject names, and it must carry the `mail` scope. Tools run the REST handlers' own functions as that instance, so grants, limits and audit are shared. Peer-written fields are listed in `untrusted_fields`.
+- **Per-instance send limit** for MCP sends and replies (`MailLimits::rate_limit_per_instance`, process-local window), on top of the per-pair limit.
+- **`unread_count`** in the inbox response, and `MailStore::unread_count`.
+
+### Changed
+
+- **Breaking:** `MailLimits` gains `rate_limit_per_instance`; `MailCtx` gains `instance_limiter`; `MailStore` gains `unread_count`.
+
 ## assay-engine 0.7.1 — 2026-12-17
 
 ### Added

@@ -16,8 +16,8 @@ use crate::types::MailCtx;
 
 pub mod envelope;
 pub mod error;
-mod read;
-mod send;
+pub(crate) mod read;
+pub(crate) mod send;
 
 pub fn router<S>() -> Router<S>
 where

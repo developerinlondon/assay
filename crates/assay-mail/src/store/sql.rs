@@ -69,6 +69,10 @@ const ACK: &str = "UPDATE mail.deliveries SET state = 'acked', rank = 1, acked_a
     read_at = COALESCE(read_at, ?1) \
     WHERE message_id = ?2 AND recipient_did = ?3 AND state <> 'acked'";
 
+const UNREAD_COUNT: &str = "SELECT COUNT(*) FROM mail.deliveries d \
+    JOIN mail.messages m ON m.id = d.message_id \
+    WHERE d.recipient_did = ?1 AND d.rank = 0 AND (m.expires_at IS NULL OR m.expires_at > ?2)";
+
 const PAIR_COUNT: &str = "SELECT COUNT(*) FROM mail.messages \
     WHERE sender_did = ?1 AND recipient_did = ?2 AND created_at > ?3";
 
@@ -273,6 +277,17 @@ macro_rules! mail_store {
                     .await
                     .context("select mail inbox")?;
                 Ok(rows.iter().map(Self::map_row).collect())
+            }
+
+            async fn unread_count(&self, recipient_did: &str, now: f64) -> anyhow::Result<i64> {
+                let sql = $sql;
+                let (count,): (i64,) = sqlx::query_as(&sql(UNREAD_COUNT))
+                    .bind(recipient_did)
+                    .bind(now)
+                    .fetch_one(&self.pool)
+                    .await
+                    .context("count unread mail")?;
+                Ok(count)
             }
 
             async fn thread(

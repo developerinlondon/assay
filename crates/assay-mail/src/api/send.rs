@@ -26,11 +26,11 @@ const MAX_KEY_CHARS: usize = 128;
 #[derive(Debug, Deserialize)]
 pub struct SendBody {
     /// Recipient DID. Exactly one of `to_did` / `to_name` is required.
-    to_did: Option<String>,
+    pub(crate) to_did: Option<String>,
     /// Recipient name from `GET /directory`, resolved inside the sender's tenant.
-    to_name: Option<String>,
+    pub(crate) to_name: Option<String>,
     #[serde(flatten)]
-    content: Content,
+    pub(crate) content: Content,
 }
 
 #[derive(Debug, Deserialize)]
@@ -359,10 +359,20 @@ async fn send_inner(
     body: SendBody,
 ) -> Result<Response, Box<Response>> {
     let sender = caller_principal(headers, auth, keys).await?;
+    send_as(ctx, auth, &sender, body).await
+}
+
+/// Send as `sender`, an already-authenticated principal.
+pub(crate) async fn send_as(
+    ctx: &MailCtx,
+    auth: &AuthCtx,
+    sender: &Principal,
+    body: SendBody,
+) -> Result<Response, Box<Response>> {
     validate(&body.content, ctx)?;
-    let recipient = resolve_recipient(ctx, auth, &sender, &body).await?;
+    let recipient = resolve_recipient(ctx, auth, sender, &body).await?;
     let out = Outgoing {
-        sender: &sender,
+        sender,
         recipient: &recipient,
         content: &body.content,
         subject: body.content.subject.clone().unwrap_or_default(),
@@ -392,8 +402,19 @@ async fn reply_inner(
     content: Content,
 ) -> Result<Response, Box<Response>> {
     let sender = caller_principal(headers, auth, keys).await?;
+    reply_as(ctx, auth, &sender, id, content).await
+}
+
+/// Reply to message `id` as `sender`, an already-authenticated principal.
+pub(crate) async fn reply_as(
+    ctx: &MailCtx,
+    auth: &AuthCtx,
+    sender: &Principal,
+    id: &str,
+    content: Content,
+) -> Result<Response, Box<Response>> {
     validate(&content, ctx)?;
-    let parent = super::read::visible_message(ctx, &sender, id).await?;
+    let parent = super::read::visible_message(ctx, sender, id).await?;
     let other = if parent.message.sender_did == sender.did {
         &parent.message.recipient_did
     } else {
@@ -408,7 +429,7 @@ async fn reply_inner(
         .clone()
         .unwrap_or_else(|| reply_subject(&parent.message.subject));
     let out = Outgoing {
-        sender: &sender,
+        sender,
         recipient: &recipient,
         content: &content,
         subject,

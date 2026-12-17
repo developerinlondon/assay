@@ -640,6 +640,8 @@ pub struct MailConfig {
     pub hop_cap: i32,
     /// Messages one sender may create for one recipient per window.
     pub rate_limit_per_pair: i64,
+    /// Sends one MCP-connected agent instance may attempt per window.
+    pub rate_limit_per_instance: u32,
     pub rate_window_secs: u64,
     /// Lifetime of a message, and the ceiling for a sender-chosen `ttl_secs`.
     pub default_ttl_secs: u64,
@@ -657,6 +659,7 @@ impl Default for MailConfig {
             max_body_bytes: 64 * 1024,
             hop_cap: 8,
             rate_limit_per_pair: 30,
+            rate_limit_per_instance: 60,
             rate_window_secs: 60,
             default_ttl_secs: 30 * 86_400,
             max_page_size: 100,
