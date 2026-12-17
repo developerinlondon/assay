@@ -2,6 +2,12 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.22.4 — unreleased
+
+### Added
+
+- **`assay agent apply`** converges a tenant's AgentID groups, `message_send` grants, agent profiles and delivery endpoints to a policy file (`--policy`, `--dry-run`). It validates the policy strictly, refuses to revoke more than half the grants or more than five without `--allow-mass-revoke`, prints each change before making it, sends owner credentials only over https or to a loopback engine, and writes an endpoint's signing secret to its `secret_file` (mode 0600) when it sets or rotates the endpoint. Owner credentials come from `bao-kv`.
+
 ## assay-engine 0.7.8, assay-mail 0.2.3 and assay-auth 0.7.6 — unreleased
 
 ### Added

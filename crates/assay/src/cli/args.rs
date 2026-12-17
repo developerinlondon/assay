@@ -355,6 +355,25 @@ pub(crate) enum NamespaceCommands {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum AgentCommands {
+    /// Converge groups, grants, agent profiles and delivery endpoints to a policy file.
+    ///
+    /// Prints one line per change; a converged tenant prints "no changes".
+    /// Needs `bao-kv` for the owner login and any `*_bao` values.
+    Apply {
+        /// Policy file.
+        #[arg(
+            long,
+            env = "AGENTID_POLICY",
+            default_value = "~/.config/agentid/policy.json"
+        )]
+        policy: String,
+        /// Allow a policy that revokes every message_send grant in the tenant.
+        #[arg(long)]
+        allow_mass_revoke: bool,
+        /// Print the changes without making them.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Receive AgentID messages as a signed A2A endpoint and answer each with a command.
     ///
     /// Register the listen URL as the agent's `a2a` delivery endpoint; AgentID

@@ -197,6 +197,17 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
         Err(code) => return code,
     };
     match command {
+        AgentCommands::Apply {
+            policy,
+            allow_mass_revoke,
+            dry_run,
+        } => match assay::agent_tools::apply::run(&policy, dry_run, allow_mass_revoke).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::FAILURE
+            }
+        },
         AgentCommands::Serve {
             listen,
             secret_file,
