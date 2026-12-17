@@ -43,6 +43,28 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Operator actions on the large-file tier of a running engine.
+    #[cfg(feature = "mail")]
+    Files {
+        #[command(subcommand)]
+        action: FilesAction,
+    },
+}
+
+#[cfg(feature = "mail")]
+#[derive(clap::Subcommand, Debug)]
+enum FilesAction {
+    /// Rewrite the DB and bucket deployment markers and close the sweep
+    /// breaker. The admin key is read from ASSAY_ENGINE_ADMIN_KEY only.
+    RearmSweeps {
+        /// Base URL of the running engine.
+        #[arg(
+            long,
+            env = "ASSAY_ENGINE_URL",
+            default_value = "http://127.0.0.1:3000"
+        )]
+        url: String,
+    },
 }
 
 #[tokio::main]
@@ -75,6 +97,10 @@ async fn main() -> ExitCode {
         }
         #[cfg(all(feature = "backend-postgres", feature = "backend-sqlite"))]
         Command::Migrate { from, to, dry_run } => migrate(&from, &to, dry_run).await,
+        #[cfg(feature = "mail")]
+        Command::Files {
+            action: FilesAction::RearmSweeps { url },
+        } => rearm_sweeps(&url).await,
     }
 }
 
@@ -147,5 +173,40 @@ fn init_tracing(level: &str, format: &str) {
     match format {
         "json" => builder.json().init(),
         _ => builder.init(),
+    }
+}
+
+#[cfg(feature = "mail")]
+async fn rearm_sweeps(url: &str) -> ExitCode {
+    let Ok(key) = std::env::var("ASSAY_ENGINE_ADMIN_KEY") else {
+        eprintln!("files rearm-sweeps: set ASSAY_ENGINE_ADMIN_KEY");
+        return ExitCode::from(2);
+    };
+    let endpoint = format!(
+        "{}/api/v1/engine/messages/admin/files/rearm-sweeps",
+        url.trim_end_matches('/')
+    );
+    let sent = reqwest::Client::new()
+        .post(&endpoint)
+        .bearer_auth(key)
+        .send()
+        .await;
+    match sent {
+        Ok(r) if r.status().is_success() => {
+            println!("sweeps re-armed");
+            ExitCode::SUCCESS
+        }
+        Ok(r) => {
+            eprintln!(
+                "files rearm-sweeps: {} {}",
+                r.status(),
+                r.text().await.unwrap_or_default()
+            );
+            ExitCode::from(1)
+        }
+        Err(e) => {
+            eprintln!("files rearm-sweeps: {e}");
+            ExitCode::from(1)
+        }
     }
 }

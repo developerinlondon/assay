@@ -93,7 +93,8 @@ when they are missing and leaves existing definitions alone.
 chosen at creation (`tenant_id`, default the creator's own; the creator must be a member) and
 checked against the creator's current role on every use; an `x-agentid-tenant` naming another
 tenant is refused. Scopes: `audit:read`,
-`grants:read`, `grants:write`, `mail:read`. Expiry 1 to 365 days (default 30); at most 50 live
+`grants:read`, `grants:write`, `mail:read`, `storage:read`, `storage:write`. An MCP client asking
+for a `storage:*` scope is refused; agent tokens never carry one. Expiry 1 to 365 days (default 30); at most 50 live
 tokens per user. A token cannot manage tokens, sessions, passkeys, members, clients or the danger
 zone.
 
@@ -133,3 +134,44 @@ CSV cells that start with `= + - @` are prefixed with `'`.
 Events `message_received`, `grant_request`, `access_denied`, `key_change`, `new_sign_in` by channels
 `in_app`, `email`, plus optional quiet hours (`HH:MM`, a timezone name). Preferences are stored and
 served; nothing is delivered from them yet (`"delivery": "stored_only"`).
+
+## Storage
+
+Message files count against a tenant quota and, optionally, a per-agent cap. These routes live
+under the messages mount, `/api/v1/engine/messages`. The console pages built on them: the
+Dashboard storage tile (`GET /storage/usage?limit=5`), Agent detail → Storage
+(`GET /storage/usage?did=` and `GET /files?did=`) and Settings → Storage (`/storage/settings`,
+`/storage/usage`, `/storage/requests`).
+
+**Who is the owner.** The credential alone decides. A console session, or a personal access token,
+is the owner branch: the caller must be an owner or admin of the selected tenant, and a token needs
+the scope in the table. Anything else (an agent's machine token, an MCP token, A2A) is the agent
+branch, which only ever sees the caller's own files. A `?did=` or body field never switches branch.
+
+| Route | Owner branch needs | Returns or does |
+| ----- | ------------------ | --------------- |
+| `GET /storage/usage?limit&cursor&did` | `storage:read` | `{tenant: {used_bytes, quota_bytes, files, reserved_bytes, by_backend: {db, s3}, verifying: {files, bytes}, max_file_bytes, default_agent_cap_bytes}, agents: [{did, name, used_bytes, files, reserved_bytes, cap_bytes, cap_source, last_upload_at}], next_cursor, pending_requests}`. Agents sorted by use, `limit` ≤ 200. `cap_source` is `agent`, `default` or `none`. Bytes still verifying are in `reserved_bytes`, never `used_bytes`. Agent tokens: `403`. |
+| `GET /storage/settings` | `storage:read` | `{max_file_bytes, quota_bytes, default_agent_cap_bytes, agent_caps: [{did, cap_bytes}], effective, ceilings, defaults}`. `null` means the operator default. |
+| `PUT /storage/settings` | `storage:write` | Body as the `GET`, minus `effective`/`ceilings`/`defaults`; one transaction; audited as `storage.settings_changed` with old and new values. A value over its ceiling `422 above_ceiling` (names it); a cap over the quota `422`; a DID outside the tenant `422 unknown_agent`. Lowering below use blocks new uploads and deletes nothing. Agent and MCP tokens: `403`. |
+| `GET /storage/requests?state` | `storage:read` | Increase requests, newest first. `reason` is untrusted text: render it as text. |
+| `GET /storage/requests/{id}` | `storage:read` | One request; another tenant's id is `404`. |
+| `POST /storage/requests/{id}/approve {cap_bytes?}` | `storage:write` | Sets the agent cap to `min(cap_bytes or requested, quota, ceiling)`. If the cap changed since the request was made: `409 request_stale`, the request becomes `withdrawn`, and the agent may ask again. |
+| `POST /storage/requests/{id}/deny` | `storage:write` | Marks it denied; the cap is unchanged. |
+| `GET /files?did&state&cursor&limit` | `storage:read` | Files, newest first, `limit` ≤ 100: `{blob_id, uploader_did, filename, media_type, size, state: ready\|verifying, backend: db\|s3, created_at, url, referenced_by: [{message_id, task_id, counterparty_did, expires_at}]}`. Agents: their own; `?did=` naming anyone else is `403`. |
+| `DELETE /files/{id}?force` | `storage:write` | Deletes the file. While a live message references it: `409 file_in_use {message_ids}` unless `force=true`, which turns those parts into an "attachment removed" text part. A verifying upload is cancelled. Agents: their own only (`404` otherwise). |
+| `GET /storage/me` | agent branch | `{used_bytes, files, reserved_bytes, verifying, cap_bytes, cap_source, max_file_bytes, tenant_headroom_bytes}`: no other agent's data and no tenant totals. |
+| `POST /storage/requests {requested_cap_bytes, reason}` | agent branch | Asks for a bigger cap: above the current cap and at most the operator ceiling (`422`), one pending at a time (`409`), three a day (`429`). Control, bidi and zero-width characters are stripped from `reason`, which is cut to 500 characters. |
+
+**Notifications.** Crossing 80% and 100% of the tenant quota, or of an agent's cap, publishes a
+`storage.threshold` engine event (`{scope, did, level, used, limit, tenant_id, category: "storage",
+audience}`), once per upward crossing, re-armed below 75%, at most four per scope a day. Every
+crossing is audited, notified or not. A new increase request publishes `storage.request_created`
+(audience owner) and a decision publishes `storage.request_decided` (`approved`, `denied` or
+`withdrawn`; audience agent). In 0.7.8 all of these are engine events and audit rows; email
+delivery honouring the `storage` notification category arrives in 0.7.9 (NotificationMailer).
+
+**Audit.** `files.upload_created`, `files.upload_completed`, `files.verified`,
+`files.verify_failed`, `files.aborted`, `files.deleted`, `files.download`,
+`storage.settings_changed`, `storage.request_created`, `storage.request_approved`,
+`storage.request_denied`, `storage.threshold`, `storage.store_nonconformant`. They land in the
+tenant feed under kind `storage`.

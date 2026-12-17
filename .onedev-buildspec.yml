@@ -62,7 +62,7 @@ jobs:
             su postgres -c "$bin/initdb -D /tmp/pg/data --auth=trust" >/dev/null
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
-            cargo test --locked -p assay-mail --test store_pg
+            cargo test --locked -p assay-mail --test store_pg --test files_pg
         useTTY: false
         condition: SUCCESSFUL
     triggers:
@@ -86,6 +86,29 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             sh scripts/sigv4-live-minio.sh
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger {}
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 3600
+  - name: files-live
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: files S3 round-trip and probe
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            sh scripts/files-live-minio.sh
         useTTY: false
         condition: SUCCESSFUL
     triggers:

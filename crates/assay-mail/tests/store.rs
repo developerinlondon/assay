@@ -64,7 +64,7 @@ async fn a_reused_idempotency_key_stores_one_row_and_returns_the_original() {
         .unwrap()
     {
         InsertOutcome::Duplicate(prior) => assert_eq!(prior.message.id, first.id),
-        InsertOutcome::Created | InsertOutcome::RateLimited => {
+        InsertOutcome::Created | InsertOutcome::RateLimited | InsertOutcome::UnknownBlob => {
             panic!("second insert with the same key must not create")
         }
     }
@@ -330,4 +330,24 @@ async fn v2_backfills_parts_tasks_and_refs_for_v1_messages_once() {
     let stored = w.mail.store.get_message(&ids[3]).await.unwrap().unwrap();
     assert_eq!(stored.task.id, ids[2]);
     assert_eq!(stored.parts[0].text.as_deref(), Some("v1 body"));
+}
+
+#[tokio::test]
+async fn a_send_naming_a_blob_that_is_not_ready_or_not_the_senders_stores_nothing() {
+    let w = World::new().await;
+    let m = message(
+        "did:web:agentid.rs:usr_a:paul00000001",
+        "did:web:agentid.rs:usr_a:ada000000002",
+        None,
+    );
+    let mut part = assay_mail::parts::Part::text("see file", "text/plain");
+    part.blob_id = Some(new_ulid());
+    let out = w
+        .mail
+        .store
+        .insert_message(&m, &[part], None, &Default::default())
+        .await
+        .unwrap();
+    assert!(matches!(out, InsertOutcome::UnknownBlob));
+    assert!(w.mail.store.get_message(&m.id).await.unwrap().is_none());
 }

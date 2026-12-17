@@ -208,7 +208,7 @@ pub(super) async fn send_message(call: &Call<'_>, params: &Value) -> Result<Valu
     };
     rate_ok(call, "send")?;
     let ctx = call.ctx;
-    let mut parts = parts::parse_all(part_values, &ctx.limits, ctx.base())
+    let mut parts = parts::parse_all(part_values, &ctx.limits, &ctx.blob_origins())
         .map_err(|e| send_error(part_error(e)))?;
     let Some(target) = call.target.as_ref() else {
         return Err(send_error(

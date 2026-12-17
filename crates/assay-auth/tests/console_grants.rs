@@ -666,7 +666,7 @@ async fn the_vocabulary_is_what_writes_accept() {
         .collect();
     assert_eq!(relations, vec![json!("message_send"), json!("consumer")]);
     assert_eq!(r.body["roles"].as_array().unwrap().len(), 3);
-    assert_eq!(r.body["scopes"].as_array().unwrap().len(), 4);
+    assert_eq!(r.body["scopes"].as_array().unwrap().len(), 6);
     for relation in ["reader", "member", "manager"] {
         let body = json!({ "object": agent_subject(&mine.did), "relation": relation, "subject": agent_subject(&other.did) });
         let r = l

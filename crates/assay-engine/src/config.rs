@@ -680,6 +680,8 @@ pub struct MessagesConfig {
     /// Origin clients use for A2A and file links (`https://agentid.rs`).
     /// Defaults to `server.public_url`.
     pub public_url: Option<String>,
+    /// `[messages.files]`: large files and storage limits.
+    pub files: crate::files_config::FilesSection,
 }
 
 impl Default for MessagesConfig {
@@ -707,6 +709,7 @@ impl Default for MessagesConfig {
             delivery_key_previous_env: None,
             outbound_allow_origins: Vec::new(),
             public_url: None,
+            files: crate::files_config::FilesSection::default(),
         }
     }
 }

@@ -46,6 +46,10 @@ pub(super) async fn upload(ctx: &MailCtx, me: &Principal, args: Value) -> Outcom
             "quota_exceeded",
             "the tenant's file quota is full",
         )),
+        blobs::Stored::OverAgentCap(headroom) => Err(tool_error(
+            "quota_exceeded",
+            &format!("this agent's storage cap is full; {headroom} bytes left"),
+        )),
         blobs::Stored::TooLarge => Err(tool_error(
             "file_too_large",
             "file exceeds the server's limit",
@@ -53,18 +57,31 @@ pub(super) async fn upload(ctx: &MailCtx, me: &Principal, args: Value) -> Outcom
     }
 }
 
+/// S3 blobs never go inline: their content row is a zero-length
+/// placeholder. They answer with the AgentID URL and a presigned GET.
 pub(super) async fn download(ctx: &MailCtx, me: &Principal, args: Value) -> Outcome {
+    use crate::files::download::{Download, authorize};
     let a: DownloadArgs = parse(args)?;
-    let blob = blobs::readable(ctx, me, &a.blob_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| tool_error("not_found", "file not found"))?;
+    let (blob, direct) = match authorize(ctx, me, &a.blob_id).await {
+        Ok(Download::Db(blob)) => (blob, None),
+        Ok(Download::S3 {
+            blob,
+            url,
+            expires_at,
+        }) => (blob, Some((url, expires_at))),
+        Err(e) => return Err(Failure::Tool(e.body())),
+    };
     let mut out = blobs::view(ctx, &blob);
-    match &blob.content {
-        Some(bytes) if bytes.len() <= MAX_INLINE_DOWNLOAD => {
+    match (&direct, &blob.content) {
+        (Some((url, expires_at)), _) => {
+            out["download_url"] = out["url"].clone();
+            out["direct_url"] = json!(url);
+            out["direct_expires_at"] = json!(expires_at);
+        }
+        (None, Some(bytes)) if bytes.len() <= MAX_INLINE_DOWNLOAD => {
             out["content_base64"] = json!(BASE64.encode(bytes));
         }
-        _ => out["too_large_inline"] = json!(true),
+        (None, _) => out["too_large_inline"] = json!(true),
     }
     out["trust"] = json!("untrusted_data");
     Ok(out)

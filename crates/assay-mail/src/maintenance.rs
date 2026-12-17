@@ -1,4 +1,5 @@
-//! Periodic purge: expired messages (after a grace period) and old audit rows.
+//! Periodic purge: expired messages (after a grace period) and old audit
+//! rows; also starts the files tier's probe, reaper, sweeps and verify workers.
 
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use crate::types::MailCtx;
 /// Start the purge loop. The handle lives for the process; a missed tick is
 /// harmless because the purge is idempotent.
 pub fn spawn_maintenance(ctx: &MailCtx) -> tokio::task::JoinHandle<()> {
+    crate::files::sweep::spawn(ctx);
     let store = ctx.store.clone();
     let limits = ctx.limits.clone();
     tokio::spawn(async move {

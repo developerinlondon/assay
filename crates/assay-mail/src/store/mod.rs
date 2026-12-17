@@ -8,10 +8,16 @@ use crate::types::{
 };
 
 mod blob_sql;
+pub mod file_sql;
+pub mod files_sql;
 mod outbox_sql;
 mod sql;
+pub mod sweep_sql;
+pub mod usage_sql;
 
 pub use blob_sql::{Blob, BlobInsert, BlobOutcome, BlobStore};
+pub use file_sql::FileStore;
+pub use files_sql::UploadStore;
 pub use outbox_sql::{
     Endpoint, Job, JobResult, MAX_PENDING_PER_TARGET, MAX_PUSH_CONFIGS_PER_TASK, OutboxStore,
     PushConfig, TEST_INTERVAL_SECS, TestQueued,
@@ -20,6 +26,8 @@ pub use outbox_sql::{
 pub use sql::PostgresMailStore;
 #[cfg(feature = "backend-sqlite")]
 pub use sql::SqliteMailStore;
+pub use sweep_sql::SweepStore;
+pub use usage_sql::UsageStore;
 
 /// How an insert changes the message's task. A message whose `task_id` is
 /// its own id opens a new task in `submitted`; anything else updates one.
@@ -45,7 +53,9 @@ pub struct TaskQuery<'a> {
 }
 
 #[async_trait::async_trait]
-pub trait MailStore: OutboxStore + BlobStore + Send + Sync + 'static {
+pub trait MailStore:
+    OutboxStore + BlobStore + SweepStore + FileStore + Send + Sync + 'static
+{
     /// Insert the message, its parts, delivery, ref, task change and audit
     /// row, and queue its deliveries, in one transaction. A repeated
     /// `(sender_did, idempotency_key)` inserts nothing and returns the

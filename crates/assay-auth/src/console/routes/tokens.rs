@@ -56,7 +56,7 @@ fn parse_scopes(raw: &[String]) -> Result<Vec<String>, Box<Response>> {
         let scope = Scope::parse(s.trim()).ok_or_else(|| {
             fail(
                 StatusCode::BAD_REQUEST,
-                "scopes must be audit:read, grants:read, grants:write or mail:read",
+                "scopes must be audit:read, grants:read, grants:write, mail:read, storage:read or storage:write",
             )
         })?;
         if !scopes.iter().any(|x| x == scope.as_str()) {

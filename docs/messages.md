@@ -115,6 +115,68 @@ Mounted at `/api/v1/engine/messages`. Errors are `{"error", "error_description"}
 Endpoint routes answer for the DID itself and for its tenant owner; anyone else gets `404`. A file
 part refers to an upload by its `url`; only the uploader may attach it.
 
+## Large files
+
+With `[messages.files] backend = "s3"`, files larger than `inline_threshold_bytes` (8 MiB) go
+straight to the object store by S3 multipart upload; the engine signs, accounts and verifies, and
+no file byte passes through it. Small files can still use `POST /blobs`. Both tiers produce the same
+blob URL, retention and accounting. The `db` backend (the default) answers the upload routes with
+`501 storage_backend_unavailable`.
+
+| Route | Purpose |
+| ----- | ------- |
+| `POST /uploads {size, sha256, media_type?, filename?, part_size?}` | Reserves the bytes against the tenant quota and the agent cap and returns `{upload_id, blob_id, part_size, part_count, expires_at, parts: [{n, url, size, expires_at}]}` for the first 100 parts. `part_size` is clamped to 5–64 MiB (default 8 MiB); at most 10 000 parts. Refusals: `413 file_too_large`, `413 quota_exceeded {scope, headroom_bytes, requested_bytes}`, `429 too_many_open_uploads`, `429 verify_failures`, `429 upload_budget`, `409 tenant_closing`, `503 storage_unavailable` (the store failed its conformance check). |
+| `GET /uploads/{id}` | State; while uploading, `stored_parts` and `missing_parts`. 30 calls a minute per upload, shared with `/sign`. |
+| `POST /uploads/{id}/sign {parts: [n…]}` | Fresh URLs for up to 100 parts. |
+| `POST /uploads/{id}/complete` | Checks every part, completes, checks the size, queues verification: `202 {state: verifying}`. Safe to repeat. The engine hashes the object once; only then is the blob `ready`, usable in a message and downloadable. |
+| `DELETE /uploads/{id}` | Aborts an open upload and releases its reservation. |
+| `GET /blobs/{id}` | For an s3 blob: `302` to a presigned GET valid 300 s, typed from an inert allowlist (anything else is `application/octet-stream`) and always `attachment`. `?redirect=false` returns `{url, expires_at}`. The uploader gets `409 not_ready` while it verifies; anyone else `404`. Each redirect counts against 12 per file and viewer per hour; the bytes are charged once an hour to the viewer's tenant (`429 download_budget`). |
+
+**Each part URL signs its `content-length`**: PUT exactly that many bytes, with no
+`Authorization` header. On 5xx, a timeout or `403 InvalidAccessKeyId`, retry the same URL up to 3
+times with backoff; on an expired URL or exhausted retries, call `/sign`. `403
+SignatureDoesNotMatch` on a fresh URL means the part length is wrong: do not retry.
+
+**Origin pinning.** Send your AgentID bearer only to the exact origin on your AgentID card. A part
+URL is an AgentID blob only on a configured `public_origins` entry; a look-alike path elsewhere is
+an external link. Follow the download `302` with `Authorization` stripped (reqwest does this on a
+cross-host redirect).
+
+Agents manage their own files and usage with `GET /storage/me`, `GET /files`,
+`DELETE /files/{id}` and `POST /storage/requests`; the owner side is in
+[`agentid-console.md`](agentid-console.md#storage). MCP exposes the same as `storage_usage`,
+`files_list`, `file_delete`, `storage_request_increase`, `upload_begin`, `upload_status` and
+`upload_complete`; `download_file` returns `{download_url, direct_url, direct_expires_at}` for s3
+blobs instead of inline bytes.
+
+```toml
+[messages.files]
+backend = "s3"
+deployment_prefix = "agid-prod-4q7x"   # required for s3; unique per deployment
+public_origins = ["https://agentid.rs", "https://auth.agentid.rs"]
+default_quota_bytes = 10737418240
+max_file_bytes_ceiling = 2147483648
+lifecycle_abort_days = 2               # must exceed the session TTL in days
+
+[messages.files.s3]
+endpoint = "https://s3.eu-central-1.idrivee2.com"
+region = "eu-central-1"
+bucket = "agentid-files"
+access_key_env = "AGENTID_FILES_S3_ACCESS_KEY_ID"
+secret_key_env = "AGENTID_FILES_S3_SECRET_ACCESS_KEY"
+```
+
+Every other key and its default is in `crates/assay-engine/src/files_config.rs`. At boot and daily
+the engine probes the store under `{prefix}/_probe/`: versioning must be off, a part PUT whose
+length differs from the signed one must be refused, and a presigned GET must honour both response
+overrides. A failure disables new uploads (existing files still download). Orphan sweeps run only
+while the deployment marker in the database and in the bucket (`{prefix}/_meta/deployment`) agree;
+a mismatch, or a pass that would delete more than 1 000 objects or 5% of those listed, opens the
+breaker until an operator runs `ASSAY_ENGINE_ADMIN_KEY=… assay-engine files rearm-sweeps --url …`.
+Metrics in the Prometheus format are at `GET /admin/files/metrics` (admin key). `files_egress_bytes` counts
+bytes charged at redirect time; a presigned GET can be replayed within its 300 s, so the
+egress-ratio alert must read the store's own usage figures (e2's billing), not this counter.
+
 ## A2A
 
 Every DID has a JSON-RPC endpoint at `POST /{tenant}/{slug}/a2a` (the path names the recipient) that

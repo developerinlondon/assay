@@ -315,6 +315,7 @@ pub async fn deliver(
         .await
         .map_err(|e| internal("store message", &e))?;
     match outcome {
+        InsertOutcome::UnknownBlob => Err(SendError::Invalid("unknown blob reference".into())),
         InsertOutcome::RateLimited => Err(SendError::RateLimited {
             retry_after: ctx.limits.rate_window_secs,
         }),

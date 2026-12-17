@@ -42,6 +42,7 @@ use std::sync::Arc;
 pub mod config;
 pub mod embedded;
 pub mod engine_api;
+pub mod files_config;
 pub mod init;
 #[cfg(all(feature = "backend-postgres", feature = "backend-sqlite"))]
 pub mod migrate;

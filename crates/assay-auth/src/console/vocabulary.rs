@@ -96,6 +96,14 @@ pub const SCOPES: &[Described] = &[
         name: "mail:read",
         description: "Read the tenant's agents' mail (needs the admin role).",
     },
+    Described {
+        name: "storage:read",
+        description: "Read storage usage, limits and increase requests (needs the admin role).",
+    },
+    Described {
+        name: "storage:write",
+        description: "Change storage limits and decide increase requests (needs the admin role).",
+    },
 ];
 
 /// The grant kind for `relation`, if the API writes it.

@@ -104,7 +104,7 @@ async fn postgres_store_covers_the_whole_trait_pg() {
         .unwrap()
     {
         InsertOutcome::Duplicate(prior) => assert_eq!(prior.message, first),
-        InsertOutcome::Created | InsertOutcome::RateLimited => {
+        InsertOutcome::Created | InsertOutcome::RateLimited | InsertOutcome::UnknownBlob => {
             panic!("a reused idempotency key must not create")
         }
     }
@@ -373,6 +373,8 @@ async fn postgres_v2_tasks_parts_outbox_and_blobs_pg() {
         media_type: "text/plain".into(),
         filename: None,
         created_at: now,
+        storage: "db".into(),
+        object_key: None,
         content: None,
     };
     let ins = BlobInsert {
@@ -380,6 +382,8 @@ async fn postgres_v2_tasks_parts_outbox_and_blobs_pg() {
         content: b"abcd",
         expires_at: now - 1.0,
         tenant_quota: 10,
+        default_cap: None,
+        db_quota: 10,
     };
     assert!(matches!(
         store.insert_blob(&ins).await.unwrap(),
@@ -421,6 +425,8 @@ async fn concurrent_uploads_and_push_configs_respect_quota_cap_and_identity_pg()
         media_type: "text/plain".into(),
         filename: None,
         created_at: now,
+        storage: "db".into(),
+        object_key: None,
         content: None,
     };
 
@@ -433,6 +439,8 @@ async fn concurrent_uploads_and_push_configs_respect_quota_cap_and_identity_pg()
                 content: b"abcd",
                 expires_at: now + 60.0,
                 tenant_quota: 10,
+                default_cap: None,
+                db_quota: 10,
             };
             matches!(store.insert_blob(&ins).await.unwrap(), BlobOutcome::Created)
         })
@@ -453,11 +461,13 @@ async fn concurrent_uploads_and_push_configs_respect_quota_cap_and_identity_pg()
                 content: b"abcd",
                 expires_at: now + 60.0,
                 tenant_quota: 1 << 20,
+                default_cap: None,
+                db_quota: 1 << 20,
             };
             match store.insert_blob(&ins).await.unwrap() {
                 BlobOutcome::Created => b.id.clone(),
                 BlobOutcome::Existing(prior) => prior.id,
-                BlobOutcome::OverQuota => panic!("quota"),
+                BlobOutcome::OverQuota | BlobOutcome::OverAgentCap(_) => panic!("quota"),
             }
         })
     });

@@ -102,6 +102,9 @@ pub enum InsertOutcome {
     RateLimited,
     /// The sender already used this idempotency key; carries the original.
     Duplicate(Box<Stored>),
+    /// A part references a blob that is gone, not ready, or not the
+    /// sender's; nothing was stored.
+    UnknownBlob,
 }
 
 /// Per-pair limit, checked in the same transaction as the insert so
@@ -271,6 +274,8 @@ pub struct MailCtx {
     /// Identity lookups for the delivery worker; without it the worker
     /// cannot confirm a principal is still active and sends nothing.
     pub auth: Option<assay_auth::AuthCtx>,
+    /// The files tier: limits, the object store and its workers' state.
+    pub files: Arc<crate::files::FilesCtx>,
 }
 
 /// Uploads buffered at once (design section 8).
@@ -295,7 +300,13 @@ impl MailCtx {
             uploading: Arc::default(),
             allowed_origins: Vec::new(),
             auth: None,
+            files: Arc::default(),
         }
+    }
+
+    pub fn with_files(mut self, files: crate::files::FilesCtx) -> Self {
+        self.files = Arc::new(files);
+        self
     }
 
     pub fn with_allowed_origins(mut self, origins: &[String]) -> Self {
@@ -330,6 +341,16 @@ impl MailCtx {
     pub fn with_public_base(mut self, base: &str) -> Self {
         self.public_base = Some(base.trim_end_matches('/').to_string());
         self
+    }
+
+    /// Origins a part URL may name to reference a blob: the configured
+    /// `public_origins`, else the origin of the public base.
+    pub fn blob_origins(&self) -> Vec<String> {
+        if self.files.cfg.public_origins.is_empty() {
+            vec![self.base().to_string()]
+        } else {
+            self.files.cfg.public_origins.clone()
+        }
     }
 
     pub fn base(&self) -> &str {

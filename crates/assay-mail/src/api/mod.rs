@@ -14,6 +14,7 @@ use assay_auth::state::AdminApiKeys;
 
 use crate::types::MailCtx;
 
+pub(crate) mod admin;
 pub(crate) mod blobs;
 pub(crate) mod endpoints;
 pub mod envelope;
@@ -21,6 +22,11 @@ pub mod error;
 pub(crate) mod owner;
 pub(crate) mod read;
 pub(crate) mod send;
+pub(crate) mod storage;
+pub(crate) mod uploads;
+
+/// JSON bodies on the files routes (§5).
+pub const JSON_BODY_MAX: usize = 64 * 1024;
 
 pub fn router<S>() -> Router<S>
 where
@@ -50,6 +56,37 @@ where
             post(blobs::upload).layer(DefaultBodyLimit::disable()),
         )
         .route("/blobs/{id}", get(blobs::download))
+        .route(
+            "/uploads",
+            post(uploads::create).layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
+        )
+        .route("/uploads/{id}", get(uploads::status).delete(uploads::abort))
+        .route(
+            "/uploads/{id}/sign",
+            post(uploads::sign).layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
+        )
+        .route("/uploads/{id}/complete", post(uploads::complete))
+        .route("/storage/usage", get(storage::usage))
+        .route(
+            "/storage/settings",
+            get(storage::settings)
+                .put(storage::put_settings)
+                .layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
+        )
+        .route("/storage/me", get(storage::me))
+        .route(
+            "/storage/requests",
+            get(storage::requests)
+                .post(storage::create_request)
+                .layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
+        )
+        .route("/storage/requests/{id}", get(storage::request))
+        .route("/storage/requests/{id}/approve", post(storage::approve))
+        .route("/storage/requests/{id}/deny", post(storage::deny))
+        .route("/admin/files/metrics", get(admin::metrics))
+        .route("/admin/files/rearm-sweeps", post(admin::rearm_sweeps))
+        .route("/files", get(storage::files))
+        .route("/files/{id}", axum::routing::delete(storage::delete_file))
         .route("/owner/unread", get(owner::unread))
         .route("/owner/agents/{instance_id}/inbox", get(owner::inbox))
         .route(

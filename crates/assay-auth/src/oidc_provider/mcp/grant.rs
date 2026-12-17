@@ -51,11 +51,18 @@ pub fn is_agent_subject(subject: &str) -> bool {
 /// Requested scopes narrowed to what the resource offers. Identity scopes
 /// are dropped (the subject is an agent, not the user); an empty result
 /// grants the resource's default scopes.
+/// Owner-only console scopes (`storage:read`, `storage:write`): never
+/// minted into an agent's MCP token, whatever the resource config lists.
+pub const OWNER_ONLY_SCOPE_PREFIX: &str = "storage:";
+
 pub fn resolve_scopes(requested: &str, mcp: &McpProvider) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for s in requested.split_whitespace() {
         if IDENTITY_SCOPES.contains(&s) || out.iter().any(|o| o == s) {
             continue;
+        }
+        if s.starts_with(OWNER_ONLY_SCOPE_PREFIX) {
+            return Err(format!("scope {s:?} is for personal access tokens only"));
         }
         if s != OFFLINE_ACCESS && !mcp.config.scopes.iter().any(|m| m == s) {
             return Err(format!("scope {s:?} is not offered by this resource"));
@@ -64,6 +71,7 @@ pub fn resolve_scopes(requested: &str, mcp: &McpProvider) -> Result<Vec<String>,
     }
     if !out.iter().any(|s| s != OFFLINE_ACCESS) {
         let mut all = mcp.config.scopes.clone();
+        all.retain(|s| !s.starts_with(OWNER_ONLY_SCOPE_PREFIX));
         all.extend(out);
         return Ok(all);
     }
@@ -607,6 +615,16 @@ mod tests {
             McpConfig::new("https://agentid.rs/mcp"),
             Arc::new(crate::oidc_provider::mcp::tests::NoStore),
         )
+    }
+
+    #[test]
+    fn storage_scopes_are_never_minted_into_mcp_tokens() {
+        let mut p = provider();
+        p.config.scopes.push("storage:write".into());
+        assert!(resolve_scopes("mail storage:read", &p).is_err());
+        assert!(resolve_scopes("storage:write", &p).is_err());
+        let all = resolve_scopes("", &p).unwrap();
+        assert!(all.iter().all(|s| !s.starts_with("storage:")), "{all:?}");
     }
 
     #[test]

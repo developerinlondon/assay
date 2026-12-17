@@ -1,0 +1,45 @@
+# Mutation run 2026-12-17 after the Fable fixes, at head fd5c9935 plus the test and runner edits committed with this file. Postgres mutants ran against TEST_DATABASE_URL (local PostgreSQL 17).
+# Full pass: 39 KILLED, 1 PASS ('Fable L4 capped breaker not persisted': the restart check went through orphan_objects, which re-capped and hid it), 2 NOT_APPLIED (patterns moved by the L11 and L4 edits).
+# Fixes: the test now asserts sweep::breaker() after a simulated restart; the two patterns were updated. Those four were re-run and are KILLED below.
+KILLED   Fable L2 purge deletes a blob a send just referenced
+KILLED   Fable L1 refused create still calls the store
+KILLED   Fable L1 complete not rate limited
+KILLED   Fable M4 request-created event dropped
+KILLED   Fable L8 db download not audited
+KILLED   Fable M3 outbox key outside the prefix deleted
+KILLED   Fable M3 outbox drains with the breaker open
+KILLED   Fable L4 capped breaker not persisted
+KILLED   Fable L4 fraction applied to tiny listings
+KILLED   H1 verify attempts decoded as INT4
+KILLED   M2 short or misaligned read counted as a mismatch
+KILLED   M2 ignored Range accepted
+KILLED   M3 no per-tenant create lock
+KILLED   quota predicate inverted
+KILLED   cap predicate inverted
+KILLED   signed content-length dropped
+KILLED   ready check skipped (verifying file served)
+KILLED   fence skipped at completing -> verifying
+KILLED   fence skipped at verifying -> ready
+KILLED   blob_ref origin not matched
+KILLED   SignatureDoesNotMatch retried
+KILLED   owner branch chosen from ?did=
+KILLED   tenant dropped from request lookup
+KILLED   cap_bytes IS NOT DISTINCT FROM dropped
+KILLED   sweep breaker check removed
+KILLED   download charged to the sender's tenant
+KILLED   verifying bytes counted as used
+KILLED   settings write needs only storage:read
+KILLED   send does not re-check the blob
+KILLED   delete ignores live references
+KILLED   upload loaded for any caller
+KILLED   download authorized after state
+KILLED   html allowed through the inert allowlist
+KILLED   renewal cap ignored
+KILLED   verify mismatch not failed
+KILLED   reaper ignores wrong-size parts
+KILLED   delete cap per pass ignored
+KILLED   prefix delete outside the deployment allowed
+KILLED   probe accepts an ignored signed length
+KILLED   storage scopes minted into MCP tokens
+KILLED   reason not sanitized
+KILLED   notification cap ignored

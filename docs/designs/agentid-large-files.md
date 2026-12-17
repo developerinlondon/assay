@@ -1,7 +1,7 @@
 # AgentID Messages: large files, direct to storage
 
 Status: **final design, revision 4.** It folds in the security re-check (N1–N12, §17); no further
-review round is needed. §18 is the build brief. Target: assay-engine 0.7.7 (patch). Extends
+review round is needed. §18 is the build brief. Target: assay-engine 0.7.8 (patch). Extends
 `agentid-messages-a2a.md` §8. Baseline: PR #117.
 
 ## 0. Changelog
@@ -868,15 +868,15 @@ Moved out: the two `insert_blob` bugs and the V2 partial-index change, which go 
 
 ## 16. Release split
 
-| 0.7.7                                                                                                                                                                                                                             | Later patch                             |
+| 0.7.8                                                                                                                                                                                                                             | Later patch                             |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | Accounting (tenant and agent, by backend), caps, `/storage/usage`, `/storage/settings`, console Dashboard tile, Agent detail Storage and Settings → Storage, notifications, audit (all of these work with the `db` backend alone) | scanner hook on verify                  |
 | Agent tools and REST: `storage_usage`, `files_list`, `file_delete`, `storage_request_increase`, plus the approve and deny flow                                                                                                    | `assay agent serve` attachment download |
 | S3 backend on e2 with every §17 fix, gated by §3                                                                                                                                                                                  | local Garage option                     |
 | MCP upload tools; `download_file` URLs                                                                                                                                                                                            | forwarding someone else's blob          |
 
-If 0.7.7 has to shrink, ship the first two rows. They cover both owner requests and run on the `db`
-backend. The S3 tier then follows in 0.7.8, behind the same gate.
+If 0.7.8 has to shrink, ship the first two rows. They cover both owner requests and run on the `db`
+backend. The S3 tier then follows in 0.7.9, behind the same gate.
 
 ## 17. Review resolutions (security review, revision 2)
 
@@ -955,7 +955,7 @@ table rebuild (+1.5 h).
 | 14 | Metrics and the `assay engine files rearm-sweeps` CLI                                                                                                                                                                                                                                                                                                  | 9                          | metrics scrape and CLI test                                                        |
 | 15 | Console (agentid.rs site): Dashboard storage tile, Agent detail Storage section, Settings → Storage, requests inbox, Uppy compose                                                                                                                                                                                                                      | 11, 12                     | screenshots against the mockups                                                    |
 | 16 | Deployment infra: bucket settings (lifecycle abort 2 d, CORS PUT only, encryption, no versioning, no `Expiration`) with read-back; CI bucket and key; secret wiring from `<files-secret-path>`; `[messages.files]` in the engine deployment config; contract test; alerts                                                                              | none (can run in parallel) | deploy dry-run passes; read-back green                                             |
-| 17 | e2 live gate, mutation pass, release 0.7.7, deploy, live check                                                                                                                                                                                                                                                                                         | all                        | §3 green on e2; 1 GB phone-sized upload and an approved cap increase verified live |
+| 17 | e2 live gate, mutation pass, release 0.7.8, deploy, live check                                                                                                                                                                                                                                                                                         | all                        | §3 green on e2; 1 GB phone-sized upload and an approved cap increase verified live |
 
 Steps 2–4 and step 5 can run in parallel; steps 11–13 can start once 5 lands. Step 15 can be built
 against a stubbed API as soon as the JSON shapes in §9.4, §9.5 and §10.2 are fixed.
@@ -1029,6 +1029,6 @@ All of §14, run on both backends where a DB is involved. The suites, in build o
 ### 18.4 Estimate
 
 **61.5 agent-hours (range 52–74)**, broken down in §15, plus 1 h for the `assay-vault` switch to
-`assay-sigv4`. Add 1.5 h if V2 shipped without the partial index. The 0.7.7 cut line in §16 still
+`assay-sigv4`. Add 1.5 h if V2 shipped without the partial index. The 0.7.8 cut line in §16 still
 holds: accounting, caps, the owner API, the console pages and the agent tools work on the `db`
 backend and can ship before the S3 tier.

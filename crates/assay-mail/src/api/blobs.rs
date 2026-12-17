@@ -147,6 +147,12 @@ async fn upload_inner(
             "quota_exceeded",
             "the tenant's file quota is full",
         )),
+        blobs::Stored::OverAgentCap(headroom) => Err(super::error::quota_exceeded(
+            "agent",
+            headroom,
+            body.len() as i64,
+            None,
+        )),
         blobs::Stored::TooLarge => Err(api_error(
             ApiError::PayloadTooLarge,
             &format!("a file is at most {} bytes", ctx.limits.max_file_bytes),
@@ -154,45 +160,49 @@ async fn upload_inner(
     }
 }
 
-pub(super) async fn download(req: Req, Path(id): Path<String>) -> Response {
-    flatten(download_inner(&req, &id).await)
+#[derive(Debug, Default, Deserialize)]
+pub struct DownloadQuery {
+    redirect: Option<bool>,
 }
 
-async fn download_inner(req: &Req, id: &str) -> Result<Response, Box<Response>> {
-    let caller = req.caller().await?;
-    let blob = blobs::readable(&req.ctx, &caller, id)
-        .await
-        .map_err(|e| internal("load blob", &e))?
-        .ok_or_else(|| api_error(ApiError::NotFound, "file not found"))?;
-    Ok(file_response(&blob))
+pub(super) async fn download(
+    req: Req,
+    Path(id): Path<String>,
+    Query(q): Query<DownloadQuery>,
+) -> Response {
+    let caller = match req.caller().await {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    match crate::files::download::authorize(&req.ctx, &caller, &id).await {
+        Ok(crate::files::download::Download::Db(blob)) => file_response(&blob),
+        Ok(crate::files::download::Download::S3 {
+            url, expires_at, ..
+        }) => {
+            if q.redirect == Some(false) {
+                let mut r = Json(serde_json::json!({ "url": url, "expires_at": expires_at }))
+                    .into_response();
+                r.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                return r;
+            }
+            let mut r = StatusCode::FOUND.into_response();
+            if let Ok(v) = HeaderValue::from_str(&url) {
+                r.headers_mut().insert(header::LOCATION, v);
+            }
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            r
+        }
+        Err(e) => e.response(),
+    }
 }
 
 /// Always `attachment`, with an ASCII fallback name and the exact name as
 /// RFC 5987 `filename*` (RFC 6266), so no filename can drop the header.
 pub(crate) fn content_disposition(name: &str) -> HeaderValue {
-    let fallback: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';' | '%') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let encoded: String = name
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect();
-    HeaderValue::from_str(&format!(
-        "attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
-    ))
-    .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+    HeaderValue::from_str(&crate::files::content::content_disposition(name))
+        .unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
 pub(crate) fn file_response(blob: &Blob) -> Response {
@@ -209,7 +219,11 @@ pub(crate) fn file_response(blob: &Blob) -> Response {
             h.insert(k, v);
         }
     };
-    set(h, header::CONTENT_TYPE, blob.media_type.clone());
+    set(
+        h,
+        header::CONTENT_TYPE,
+        crate::files::content::inert_type(&blob.media_type).to_string(),
+    );
     h.insert(header::CONTENT_DISPOSITION, content_disposition(&name));
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

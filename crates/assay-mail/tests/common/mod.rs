@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod a2a;
+pub mod files_lab;
 pub mod mcp;
 pub mod receiver;
 
@@ -124,20 +125,30 @@ impl World {
     }
 
     pub async fn with_limits(limits: MailLimits) -> Self {
-        Self::build(limits, false, None).await
+        Self::build(limits, false, None, None).await
     }
 
     /// Also configures OAuth for MCP clients and mounts `/mcp`.
     pub async fn with_mcp(limits: MailLimits) -> Self {
-        Self::build(limits, true, None).await
+        Self::build(limits, true, None, None).await
     }
 
     /// With outbound delivery configured: endpoints, push, the worker's queue.
     pub async fn with_delivery(limits: MailLimits, delivery: DeliveryCtx) -> Self {
-        Self::build(limits, true, Some(delivery)).await
+        Self::build(limits, true, Some(delivery), None).await
     }
 
-    async fn build(limits: MailLimits, mcp: bool, delivery: Option<DeliveryCtx>) -> Self {
+    /// With a files tier (an s3 backend on a [`MemoryStore`], usually).
+    pub async fn with_files(files: assay_mail::files::FilesCtx) -> Self {
+        Self::build(MailLimits::default(), true, None, Some(files)).await
+    }
+
+    async fn build(
+        limits: MailLimits,
+        mcp: bool,
+        delivery: Option<DeliveryCtx>,
+        files: Option<assay_mail::files::FilesCtx>,
+    ) -> Self {
         let pool = open_pool().await;
         SqliteEngineSchema::new(pool.clone())
             .migrate()
@@ -203,6 +214,9 @@ impl World {
         )
         .with_auth(auth.clone())
         .with_allowed_origins(&["https://console.example".to_string()]);
+        if let Some(files) = files {
+            mail = mail.with_files(files);
+        }
         if let Some(delivery) = delivery {
             mail = mail.with_delivery(delivery);
         }

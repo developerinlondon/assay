@@ -133,8 +133,11 @@ const PURGE_STEPS: [&str; 7] = [
 const PURGE_JOBS: &str =
     "DELETE FROM mail.delivery_jobs WHERE state <> 'pending' AND updated_at < ?1";
 
-const PURGE_BLOBS: &str = "DELETE FROM mail.blobs WHERE expires_at < ?1 \
-    AND NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.blob_id = mail.blobs.id)";
+/// Unreferenced blobs past their TTL; each one's counters are decremented
+/// and an s3 object queued for delete in the same transaction.
+const PURGE_BLOBS: &str = "SELECT id, tenant_id, uploader_did, storage, size_bytes, object_key \
+    FROM mail.blobs WHERE expires_at < ?1 AND state = 'ready' \
+    AND NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.blob_id = mail.blobs.id) ORDER BY id LIMIT 1000";
 
 const PURGE_AUDIT: &str = "DELETE FROM mail.audit WHERE ts < ?1";
 
@@ -453,6 +456,27 @@ macro_rules! mail_store {
                         return Ok(InsertOutcome::RateLimited);
                     }
                 }
+                let lock: Option<&str> = $lock;
+                let share = if lock.is_some() { " FOR SHARE" } else { "" };
+                // Row locks in id order, as purge takes them.
+                let mut blob_ids: Vec<&str> =
+                    parts.iter().filter_map(|p| p.blob_id.as_deref()).collect();
+                blob_ids.sort_unstable();
+                blob_ids.dedup();
+                for blob_id in blob_ids {
+                    let held: Option<(String,)> = sqlx::query_as(&sql(&format!(
+                        "SELECT id FROM mail.blobs WHERE id = ?1 AND uploader_did = ?2 \
+                         AND state = 'ready'{share}"
+                    )))
+                    .bind(blob_id)
+                    .bind(&m.sender_did)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .context("re-check blob reference")?;
+                    if held.is_none() {
+                        return Ok(InsertOutcome::UnknownBlob);
+                    }
+                }
                 let inserted = sqlx::query(&sql(INSERT_MESSAGE))
                     .bind(&m.id)
                     .bind(&m.tenant_id)
@@ -736,12 +760,62 @@ macro_rules! mail_store {
                     .execute(&mut *tx)
                     .await
                     .context("purge delivery jobs")?;
-                let blobs = sqlx::query(&sql(PURGE_BLOBS))
-                    .bind(now)
+                // Message rows and their parts commit on their own: teardown
+                // takes the usage lock and then touches parts, so holding part
+                // row locks while waiting for usage locks would deadlock.
+                tx.commit().await.context("commit mail message purge")?;
+                let mut tx = self.pool.begin().await.context("begin mail blob purge tx")?;
+                let lock: Option<&str> = $lock;
+                // Each tenant's shared usage lock before any blob row lock,
+                // the order teardown and the upload transitions use.
+                let candidates: Vec<(String, String, String, String, i64, Option<String>)> =
+                    sqlx::query_as(&sql(PURGE_BLOBS))
+                        .bind(now)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .context("find orphan blob tenants")?;
+                let tenants: std::collections::BTreeSet<String> =
+                    candidates.into_iter().map(|c| c.1).collect();
+                for tenant in &tenants {
+                    Self::usage_lock_only(&mut tx, tenant, false).await?;
+                }
+                let orphans: Vec<(String, String, String, String, i64, Option<String>)> =
+                    sqlx::query_as(&sql(&format!(
+                        "{PURGE_BLOBS}{}",
+                        if lock.is_some() { " FOR UPDATE" } else { "" }
+                    )))
+                        .bind(now)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .context("find orphan blobs")?;
+                let mut blobs = 0;
+                for (id, tenant, did, storage, size, key) in orphans {
+                    if !tenants.contains(&tenant) {
+                        continue;
+                    }
+                    let gone = sqlx::query(&sql(
+                        "DELETE FROM mail.blobs WHERE id = ?1 \
+                         AND NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.blob_id = ?1)",
+                    ))
+                    .bind(&id)
                     .execute(&mut *tx)
                     .await
-                    .context("purge orphan blobs")?
+                    .context("purge orphan blob")?
                     .rows_affected();
+                    if gone == 0 {
+                        continue;
+                    }
+                    let set = if storage == "s3" {
+                        super::usage_sql::REMOVE_S3
+                    } else {
+                        super::usage_sql::REMOVE_DB
+                    };
+                    Self::move_in(&mut tx, &tenant, &did, size, set).await?;
+                    if let (Some(key), true) = (key, storage == "s3") {
+                        Self::delete_in(&mut tx, "key", &key, "purged", now).await?;
+                    }
+                    blobs += 1;
+                }
                 let audit = sqlx::query(&sql(PURGE_AUDIT))
                     .bind(now - audit_retention_secs as f64)
                     .execute(&mut *tx)
@@ -782,5 +856,10 @@ mod tests {
     #[test]
     fn task_submitted_constant_matches_the_sql() {
         assert!(super::OPEN_TASK.contains(&format!("'{}'", crate::types::TASK_SUBMITTED)));
+    }
+
+    #[test]
+    fn purge_locks_blob_rows_in_id_order() {
+        assert!(super::PURGE_BLOBS.ends_with("ORDER BY id LIMIT 1000"));
     }
 }

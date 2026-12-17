@@ -334,7 +334,14 @@ async fn legacy_clients_initialize_and_list_seven_tools() {
             "reply",
             "ack",
             "upload_file",
-            "download_file"
+            "download_file",
+            "storage_usage",
+            "files_list",
+            "file_delete",
+            "storage_request_increase",
+            "upload_begin",
+            "upload_status",
+            "upload_complete"
         ]
     );
 }

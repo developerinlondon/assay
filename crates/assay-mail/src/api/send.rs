@@ -116,7 +116,7 @@ pub(crate) fn content_parts(content: &Content, ctx: &MailCtx) -> Result<Vec<Part
             )])
         }
         (None, Some(values)) => {
-            parts::parse_all(values, &ctx.limits, ctx.base()).map_err(part_error)
+            parts::parse_all(values, &ctx.limits, &ctx.blob_origins()).map_err(part_error)
         }
         _ => Err(SendError::Invalid(
             "provide exactly one of body or parts".into(),

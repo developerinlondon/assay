@@ -50,3 +50,4 @@ assay-workflow.db-*
 /libs/sysops/tests-e2e/node_modules/
 /libs/sysops/tests-e2e/test-results/
 /libs/sysops/tests-e2e/playwright-report/
+__pycache__/

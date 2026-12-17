@@ -75,6 +75,12 @@ pub async fn call(
             }
             Err(f) => Err(f),
         },
+        other if super::storage::tools().iter().any(|t| t["name"] == other) => {
+            match super::storage::call(ctx, me, other, args).await {
+                Some(outcome) => outcome,
+                None => unreachable_tool(other),
+            }
+        }
         other => {
             return Err(RpcError::new(
                 INVALID_PARAMS,
@@ -98,6 +104,10 @@ fn tool_result(value: Value, is_error: bool) -> Value {
         result["structuredContent"] = value;
     }
     result
+}
+
+fn unreachable_tool(name: &str) -> Outcome {
+    Err(tool_error("unknown_tool", name))
 }
 
 pub(super) fn tool_error(code: &str, description: &str) -> Failure {

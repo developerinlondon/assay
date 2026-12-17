@@ -2,6 +2,45 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.8, assay-mail 0.2.3 and assay-auth 0.7.6 — unreleased
+
+### Added
+
+- **Large message files straight to object storage.** With `[messages.files] backend = "s3"`,
+  clients upload files of up to 2 GiB by S3 multipart, PUTting each part to a presigned URL whose
+  signature covers that part's `content-length`; the engine reserves the bytes, completes the
+  upload by compare-and-set, verifies the SHA-256 from a durable, round-robin queue, and serves
+  downloads as a `302` to a 300 s presigned GET with an inert type and `attachment`. A conformance
+  probe at boot and daily disables uploads on a store that ignores signed lengths, keeps
+  versioning, or drops response overrides. Sweeps (reaper, orphan uploads, orphan objects, probe
+  leftovers) and a delete outbox run behind a DB↔bucket deployment marker with per-pass delete
+  caps. Routes: `/uploads…`; MCP: `upload_begin`, `upload_status`, `upload_complete`. Built on
+  `assay-sigv4`. See `docs/messages.md`.
+- **Storage governance**, on both backends: usage per tenant and per agent split by backend,
+  tenant quotas and per-agent caps with operator ceilings, `GET /storage/usage`,
+  `GET`/`PUT /storage/settings`, increase requests with approve and deny, and agent-side
+  `GET /storage/me`, `GET /files`, `DELETE /files/{id}` (MCP: `storage_usage`, `files_list`,
+  `file_delete`, `storage_request_increase`). 80% and 100% crossings publish `storage.threshold`
+  events, at most four per scope a day; a new increase request publishes
+  `storage.request_created` (for the owner) and a decision `storage.request_decided` (for the
+  agent). These are engine events and audit rows only: **email delivery arrives in 0.7.9** with
+  the NotificationMailer. Every action is audited. See `docs/agentid-console.md`.
+- **assay-auth 0.7.6**: personal-access-token scopes `storage:read` and `storage:write`; an MCP
+  client asking for a `storage:*` scope is refused.
+- `assay-engine files rearm-sweeps` and the admin-key routes `/admin/files/metrics` and
+  `/admin/files/rearm-sweeps`.
+- Migration V4 of the `mail` module adds the files tables and blob columns and backfills usage
+  from existing blobs.
+
+### Changed
+
+- The send transaction re-reads every referenced blob, so deleting a file and sending it
+  serialize; a reference to a blob that is gone or not ready is refused.
+- `blob_ref` matches every configured `public_origins` entry exactly, not just the public base.
+- Database-tier uploads are charged to the same counters and honour the agent cap; the purge
+  decrements them. DB-tier downloads use the inert type allowlist.
+- `download_file` over MCP returns URLs for object-store blobs instead of empty inline content.
+
 ## assay-engine 0.7.7 and assay-auth 0.7.5 — 2026-12-17
 
 ### Fixed

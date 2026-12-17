@@ -1,6 +1,6 @@
 [package]
 name = "assay-engine"
-version = "0.7.7"
+version = "0.7.8"
 categories = ["asynchronous", "database", "web-programming::http-server"]
 edition = "2024"
 keywords = ["workflow", "auth", "oidc", "zanzibar", "postgres"]
@@ -89,7 +89,7 @@ vault-sealing-hsm = ["assay-vault?/vault-sealing-hsm"]
 
 # Mail module: durable store-and-forward mail between AgentID principals.
 # Mounted at /api/v1/engine/mail when the runtime `mail` module row is on.
-mail = ["dep:assay-mail"]
+mail = ["dep:assay-mail", "dep:assay-sigv4", "dep:reqwest"]
 
 server = ["dep:clap"]
 s3-archival = ["assay-workflow/s3-archival"]
@@ -108,10 +108,12 @@ backend-sqlite = [
 ]
 
 [dependencies]
-assay-auth = { path = "../assay-auth", version = "0.7.5" }
+assay-auth = { path = "../assay-auth", version = "0.7.6" }
 assay-dashboard = { path = "../assay-dashboard", version = "0.6" }
 assay-domain = { path = "../assay-domain", version = "0.2.5" }
-assay-mail = { path = "../assay-mail", version = "0.2.1", optional = true, default-features = false }
+assay-mail = { path = "../assay-mail", version = "0.2.3", optional = true, default-features = false }
+assay-sigv4 = { path = "../assay-sigv4", version = "0.1.0", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
 assay-vault = { path = "../assay-vault", version = "0.6", optional = true, default-features = false }
 assay-workflow = { path = "../assay-workflow", version = "0.4" }
 

@@ -158,13 +158,17 @@ fn str_field(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, Part
 }
 
 /// The blob id when `url` points at an AgentID blob.
-/// The blob id when `url` is exactly `<base origin>/api/v1/engine/messages/blobs/<ulid>`.
+/// The blob id when `url` is exactly `<origin>/api/v1/engine/messages/blobs/<ulid>`
+/// for one of the configured public origins (exact scheme, host and port).
 /// A look-alike path on any other origin is an ordinary external link, so a
 /// client never sends its AgentID credential there.
-pub fn blob_ref(url: &str, base: &str) -> Option<String> {
+pub fn blob_ref(url: &str, origins: &[String]) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
-    let ours = url::Url::parse(base).ok()?;
-    if parsed.origin() != ours.origin()
+    let ours = origins
+        .iter()
+        .filter_map(|o| url::Url::parse(o).ok())
+        .any(|o| o.origin() == parsed.origin());
+    if !ours
         || parsed.query().is_some()
         || parsed.fragment().is_some()
         || !parsed.username().is_empty()
@@ -176,7 +180,11 @@ pub fn blob_ref(url: &str, base: &str) -> Option<String> {
 }
 
 /// One A2A part from client JSON. Reserved metadata is dropped.
-pub fn parse_a2a(value: &Value, limits: &MailLimits, base: &str) -> Result<Part, PartError> {
+pub fn parse_a2a(
+    value: &Value,
+    limits: &MailLimits,
+    origins: &[String],
+) -> Result<Part, PartError> {
     let obj = value
         .as_object()
         .ok_or_else(|| PartError::Invalid("each part must be an object".into()))?;
@@ -221,7 +229,7 @@ pub fn parse_a2a(value: &Value, limits: &MailLimits, base: &str) -> Result<Part,
                     "part url must be an absolute https URL".into(),
                 ));
             }
-            part.blob_id = blob_ref(&u, base);
+            part.blob_id = blob_ref(&u, origins);
             part.url = Some(u);
         }
         _ => {
@@ -246,7 +254,7 @@ pub fn parse_a2a(value: &Value, limits: &MailLimits, base: &str) -> Result<Part,
 pub fn parse_all(
     values: &[Value],
     limits: &MailLimits,
-    base: &str,
+    origins: &[String],
 ) -> Result<Vec<Part>, PartError> {
     if values.is_empty() {
         return Err(PartError::Invalid(
@@ -261,7 +269,7 @@ pub fn parse_all(
     }
     let parts = values
         .iter()
-        .map(|v| parse_a2a(v, limits, base))
+        .map(|v| parse_a2a(v, limits, origins))
         .collect::<Result<Vec<_>, _>>()?;
     check_total(&parts, limits)?;
     Ok(parts)
@@ -319,16 +327,27 @@ mod tests {
 
     const B: &str = "https://agentid.rs";
 
+    fn b() -> Vec<String> {
+        vec![B.to_string()]
+    }
+
     fn limits() -> MailLimits {
         MailLimits::default()
     }
 
     #[test]
     fn exactly_one_content_field() {
-        assert!(parse_a2a(&json!({"text": "hi"}), &limits(), B).is_ok());
-        assert!(parse_a2a(&json!({"text": "hi", "data": 1}), &limits(), B).is_err());
-        assert!(parse_a2a(&json!({"mediaType": "text/plain"}), &limits(), B).is_err());
-        assert!(parse_a2a(&json!({"kind": "text", "text": "v0.3 shape"}), &limits(), B).is_ok());
+        assert!(parse_a2a(&json!({"text": "hi"}), &limits(), &b()).is_ok());
+        assert!(parse_a2a(&json!({"text": "hi", "data": 1}), &limits(), &b()).is_err());
+        assert!(parse_a2a(&json!({"mediaType": "text/plain"}), &limits(), &b()).is_err());
+        assert!(
+            parse_a2a(
+                &json!({"kind": "text", "text": "v0.3 shape"}),
+                &limits(),
+                &b()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -337,7 +356,7 @@ mod tests {
             &json!({"raw": BASE64.encode(b"abc"), "filename": "a.bin",
                     "metadata": {"agentid.rs/sender": "did:web:spoof", "x": 1}}),
             &limits(),
-            B,
+            &b(),
         )
         .unwrap();
         assert_eq!(p.raw.as_deref(), Some(&b"abc"[..]));
@@ -356,20 +375,20 @@ mod tests {
         let mut l = limits();
         l.max_inline_part_bytes = 4;
         assert!(matches!(
-            parse_a2a(&json!({"text": "12345"}), &l, B),
+            parse_a2a(&json!({"text": "12345"}), &l, &b()),
             Err(PartError::TooLarge(_))
         ));
-        assert!(parse_a2a(&json!({"text": "1234"}), &l, B).is_ok());
+        assert!(parse_a2a(&json!({"text": "1234"}), &l, &b()).is_ok());
         l.max_parts = 2;
         let three = vec![json!({"text": "a"}); 3];
         assert!(matches!(
-            parse_all(&three, &l, B),
+            parse_all(&three, &l, &b()),
             Err(PartError::TooLarge(_))
         ));
         l.max_message_bytes = 5;
         let two = vec![json!({"text": "abc"}), json!({"text": "abc"})];
         assert!(matches!(
-            parse_all(&two, &l, B),
+            parse_all(&two, &l, &b()),
             Err(PartError::TooLarge(_))
         ));
     }
@@ -382,22 +401,29 @@ mod tests {
             parse_a2a(
                 &json!({"text": "hi", "metadata": {"k": "x".repeat(30)}}),
                 &l,
-                B
+                &b()
             )
             .is_err()
         );
-        assert!(parse_a2a(&json!({"text": "hi", "filename": "f".repeat(30)}), &l, B).is_err());
-        assert!(parse_a2a(&json!({"text": "hi", "mediaType": "t".repeat(30)}), &l, B).is_err());
-        assert!(parse_a2a(&json!({"text": "hi"}), &l, B).is_ok());
+        assert!(parse_a2a(&json!({"text": "hi", "filename": "f".repeat(30)}), &l, &b()).is_err());
+        assert!(
+            parse_a2a(
+                &json!({"text": "hi", "mediaType": "t".repeat(30)}),
+                &l,
+                &b()
+            )
+            .is_err()
+        );
+        assert!(parse_a2a(&json!({"text": "hi"}), &l, &b()).is_ok());
         let l = limits();
-        assert!(parse_a2a(&json!({"url": "http://example.com/a"}), &l, B).is_err());
-        assert!(parse_a2a(&json!({"url": "ftp://example.com/a"}), &l, B).is_err());
-        assert!(parse_a2a(&json!({"url": "https://example.com/a"}), &l, B).is_ok());
+        assert!(parse_a2a(&json!({"url": "http://example.com/a"}), &l, &b()).is_err());
+        assert!(parse_a2a(&json!({"url": "ftp://example.com/a"}), &l, &b()).is_err());
+        assert!(parse_a2a(&json!({"url": "https://example.com/a"}), &l, &b()).is_ok());
     }
 
     #[test]
     fn a_listing_leaves_raw_bytes_out() {
-        let p = parse_a2a(&json!({"raw": BASE64.encode(b"abc")}), &limits(), B).unwrap();
+        let p = parse_a2a(&json!({"raw": BASE64.encode(b"abc")}), &limits(), &b()).unwrap();
         let listed = p.to_a2a_without_raw();
         assert_eq!(listed["raw"], json!(""));
         assert_eq!(listed["metadata"]["agentid.rs/omitted"], json!(true));
@@ -408,12 +434,12 @@ mod tests {
     fn recognises_blob_urls_only_by_path_and_ulid() {
         let id = crate::ids::new_ulid();
         assert_eq!(
-            blob_ref(&format!("https://agentid.rs{BLOB_PATH}{id}"), B),
+            blob_ref(&format!("https://agentid.rs{BLOB_PATH}{id}"), &b()),
             Some(id)
         );
-        assert_eq!(blob_ref("https://example.com/file.pdf", B), None);
+        assert_eq!(blob_ref("https://example.com/file.pdf", &b()), None);
         assert_eq!(
-            blob_ref(&format!("https://agentid.rs{BLOB_PATH}not-a-ulid"), B),
+            blob_ref(&format!("https://agentid.rs{BLOB_PATH}not-a-ulid"), &b()),
             None
         );
         let id = crate::ids::new_ulid();
@@ -423,7 +449,33 @@ mod tests {
             format!("https://agentid.rs:8443{BLOB_PATH}{id}"),
             format!("https://agentid.rs{BLOB_PATH}{id}?x=1"),
         ] {
-            assert_eq!(blob_ref(&lookalike, B), None, "{lookalike}");
+            assert_eq!(blob_ref(&lookalike, &b()), None, "{lookalike}");
+        }
+    }
+
+    #[test]
+    fn blob_ref_accepts_every_configured_origin_and_nothing_else() {
+        let id = "01J00000000000000000000000";
+        let origins = vec![
+            "https://agentid.rs".to_string(),
+            "https://auth.agentid.rs".to_string(),
+        ];
+        for host in ["https://agentid.rs", "https://auth.agentid.rs"] {
+            assert_eq!(
+                blob_ref(&format!("{host}{BLOB_PATH}{id}"), &origins).as_deref(),
+                Some(id)
+            );
+        }
+        for host in [
+            "https://evil.example",
+            "http://agentid.rs",
+            "https://agentid.rs:8443",
+        ] {
+            assert_eq!(
+                blob_ref(&format!("{host}{BLOB_PATH}{id}"), &origins),
+                None,
+                "{host}"
+            );
         }
     }
 }

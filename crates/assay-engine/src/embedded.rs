@@ -278,7 +278,9 @@ fn build_mail_ctx(
     let mut ctx = assay_mail::MailCtx::new(store, Arc::clone(bus), limits)
         .with_public_base(m.public_url.as_deref().unwrap_or(&cfg.server.public_url))
         .with_auth(auth.clone())
-        .with_allowed_origins(&cfg.auth.cors_allowed_origins);
+        .with_allowed_origins(&cfg.auth.cors_allowed_origins)
+        .with_files(m.files.build()?);
+    ctx.files.cfg.check_base(ctx.base())?;
     if let Some(key) = m.delivery_key()? {
         let mut secrets = assay_mail::outbound::SecretBox::from_encoded(&key)?;
         for previous in m.previous_delivery_keys()? {

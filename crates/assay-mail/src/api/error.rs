@@ -85,3 +85,24 @@ pub fn internal(context: &str, err: &anyhow::Error) -> Box<Response> {
     tracing::error!(error = %err, "mail: {context}");
     api_error(ApiError::Internal, context)
 }
+
+/// `413 quota_exceeded` for an agent caller (§5.1, N7): the scope that
+/// refused, its headroom and the requested size, and nothing else.
+pub fn quota_exceeded(
+    scope: &str,
+    headroom: i64,
+    requested: i64,
+    extra: Option<serde_json::Value>,
+) -> Box<Response> {
+    let mut body = json!({
+        "error": "quota_exceeded",
+        "error_description": format!("the {scope} storage limit is full"),
+        "scope": scope,
+        "headroom_bytes": headroom,
+        "requested_bytes": requested,
+    });
+    if let (Some(serde_json::Value::Object(extra)), Some(obj)) = (extra, body.as_object_mut()) {
+        obj.extend(extra);
+    }
+    Box::new((StatusCode::PAYLOAD_TOO_LARGE, Json(body)).into_response())
+}

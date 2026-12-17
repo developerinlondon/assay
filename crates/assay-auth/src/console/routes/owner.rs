@@ -23,14 +23,18 @@ pub enum Scope {
     GrantsRead,
     GrantsWrite,
     MailRead,
+    StorageRead,
+    StorageWrite,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 4] = [
+    pub const ALL: [Scope; 6] = [
         Scope::AuditRead,
         Scope::GrantsRead,
         Scope::GrantsWrite,
         Scope::MailRead,
+        Scope::StorageRead,
+        Scope::StorageWrite,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -39,6 +43,8 @@ impl Scope {
             Scope::GrantsRead => "grants:read",
             Scope::GrantsWrite => "grants:write",
             Scope::MailRead => "mail:read",
+            Scope::StorageRead => "storage:read",
+            Scope::StorageWrite => "storage:write",
         }
     }
 

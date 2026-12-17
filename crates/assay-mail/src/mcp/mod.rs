@@ -23,6 +23,7 @@ use crate::types::MailCtx;
 mod files;
 pub mod rpc;
 mod schema;
+mod storage;
 mod tools;
 
 use rpc::{Era, METHOD_NOT_FOUND, RpcError};
