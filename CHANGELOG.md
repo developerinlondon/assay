@@ -2,6 +2,21 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.7 and assay-auth 0.7.5 — 2026-12-17
+
+### Fixed
+
+- **A returning user signing in through an upstream OIDC provider crashed the engine.** The lookup
+  by upstream link selected fewer columns than the user row reader expects, so the second and
+  later federated sign-ins of the same upstream subject panicked (`ColumnNotFound("did_slug")`) on
+  both the Postgres and SQLite stores. First sign-ins were unaffected. Regression since
+  assay-engine 0.6.7.
+- **A panic in one request handler no longer takes the engine down.** `assay-engine` binaries are
+  built with the new `server` Cargo profile (`release` with `panic = "unwind"`), and the router
+  answers a panicking handler with a 500 and logs it at `ERROR`, so every other connection keeps
+  being served. Under `panic = "abort"` a single bad request aborted the process (exit 134). The
+  `assay` CLI binary keeps `panic = "abort"`.
+
 ## assay-lua 0.22.3 — 2026-12-17
 
 ### Added

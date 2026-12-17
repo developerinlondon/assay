@@ -30,3 +30,9 @@ lto = true # Link-time optimization
 codegen-units = 1 # Single codegen unit for better optimization
 strip = true # Strip debug symbols
 panic = "abort" # Abort on panic (smaller binary)
+
+# Long-running servers: a panic in one request handler must fail that request,
+# not abort the process and every connection with it.
+[profile.server]
+inherits = "release"
+panic = "unwind"

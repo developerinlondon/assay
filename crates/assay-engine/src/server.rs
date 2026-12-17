@@ -274,7 +274,26 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         ));
     }
 
-    app
+    with_panic_guard(app)
+}
+
+fn with_panic_guard(app: Router) -> Router {
+    app.layer(tower_http::catch_panic::CatchPanicLayer::custom(
+        handler_panicked,
+    ))
+}
+
+/// A panicking handler answers 500 and is logged; the server keeps
+/// serving every other request. Only effective when the binary is built
+/// with `panic = "unwind"` (the `server` profile).
+fn handler_panicked(err: Box<dyn std::any::Any + Send + 'static>) -> Response {
+    let detail = err
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| err.downcast_ref::<&str>().copied())
+        .unwrap_or("non-string panic payload");
+    tracing::error!(panic = detail, "request handler panicked");
+    (StatusCode::INTERNAL_SERVER_ERROR, "internal server error").into_response()
 }
 
 /// Vault / OpenBao KV2 read facade, mounted at the router root because Vault
@@ -487,5 +506,41 @@ mod host_boundary_tests {
     #[test]
     fn an_empty_allowlist_preserves_embedded_and_local_callers() {
         assert!(host_is_allowed(&HeaderMap::new(), &[]));
+    }
+}
+
+#[cfg(test)]
+mod panic_guard_tests {
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+
+    use super::with_panic_guard;
+
+    #[tokio::test]
+    async fn a_panicking_handler_fails_its_request_and_the_server_keeps_serving() {
+        let app = with_panic_guard(
+            Router::new()
+                .route(
+                    "/boom",
+                    get(|| async {
+                        if true {
+                            panic!("handler bug");
+                        }
+                        "unreachable"
+                    }),
+                )
+                .route("/ok", get(|| async { "ok" })),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let http = reqwest::Client::new();
+        let boom = http.get(format!("{base}/boom")).send().await.unwrap();
+        assert_eq!(boom.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let ok = http.get(format!("{base}/ok")).send().await.unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.text().await.unwrap(), "ok");
     }
 }

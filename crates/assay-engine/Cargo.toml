@@ -1,6 +1,6 @@
 [package]
 name = "assay-engine"
-version = "0.7.6"
+version = "0.7.7"
 categories = ["asynchronous", "database", "web-programming::http-server"]
 edition = "2024"
 keywords = ["workflow", "auth", "oidc", "zanzibar", "postgres"]
@@ -108,7 +108,7 @@ backend-sqlite = [
 ]
 
 [dependencies]
-assay-auth = { path = "../assay-auth", version = "0.7.3" }
+assay-auth = { path = "../assay-auth", version = "0.7.5" }
 assay-dashboard = { path = "../assay-dashboard", version = "0.6" }
 assay-domain = { path = "../assay-domain", version = "0.2.5" }
 assay-mail = { path = "../assay-mail", version = "0.2.1", optional = true, default-features = false }
@@ -119,7 +119,7 @@ async-trait = "0.1"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"], optional = true }
 tokio = { version = "1", features = ["full"] }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["catch-panic", "cors", "trace"] }
 
 # Direct DB access for the v0.1.2 boot sequence (engine_init): the
 # orchestrator opens its own pool, ATTACHes module databases on SQLite or

@@ -207,7 +207,7 @@ impl UserStore for SqliteUserStore {
 
     async fn get_user_by_upstream(&self, provider: &str, subject: &str) -> Result<Option<User>> {
         let row = sqlx::query(
-            "SELECT u.id, u.email, u.email_verified, u.display_name, u.created_at
+            "SELECT u.id, u.email, u.email_verified, u.display_name, u.created_at, u.did_slug
              FROM auth.users u
              JOIN auth.user_upstream l ON l.user_id = u.id
              WHERE l.provider = ? AND l.subject = ?",

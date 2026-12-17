@@ -587,4 +587,35 @@ mod pg_tests {
         assert_eq!(took.provider_slug, "google");
         assert!(store.take("state_pg").await.expect("take2").is_none());
     }
+
+    #[tokio::test]
+    async fn pg_returning_upstream_user_is_found_by_link() {
+        use assay_auth::store::{PostgresUserStore, UserStore};
+        let Some(pool) = setup_pg().await else {
+            eprintln!("skipping (ASSAY_TEST_DATABASE_URL not set)");
+            return;
+        };
+        let users = PostgresUserStore::new(pool);
+        users
+            .create_user(&User {
+                id: "usr_pg_up".to_string(),
+                email: Some("up@example.com".to_string()),
+                email_verified: true,
+                display_name: None,
+                created_at: 1.0,
+                did_slug: None,
+            })
+            .await
+            .expect("create user");
+        users
+            .link_upstream("usr_pg_up", "google", "sub-1")
+            .await
+            .expect("link");
+        let found = users
+            .get_user_by_upstream("google", "sub-1")
+            .await
+            .expect("lookup")
+            .expect("linked user");
+        assert_eq!(found.id, "usr_pg_up");
+    }
 }

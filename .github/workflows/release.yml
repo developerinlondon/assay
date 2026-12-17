@@ -303,14 +303,14 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} -p assay-lua --bin assay
 
       - name: Build assay-engine
-        run: cargo build --release --target ${{ matrix.target }} -p assay-engine --bin assay-engine
+        run: cargo build --profile server --target ${{ matrix.target }} -p assay-engine --bin assay-engine
 
       - name: Package artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
           cp target/${{ matrix.target }}/release/assay         dist/assay-${{ matrix.suffix }}
-          cp target/${{ matrix.target }}/release/assay-engine  dist/assay-engine-${{ matrix.suffix }}
+          cp target/${{ matrix.target }}/server/assay-engine   dist/assay-engine-${{ matrix.suffix }}
           ls -la dist/
 
       - uses: actions/upload-artifact@v7

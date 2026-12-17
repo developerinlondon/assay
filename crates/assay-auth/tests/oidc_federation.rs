@@ -611,3 +611,6 @@ async fn registry_add_twice_replaces_inner_client() {
     );
     assert_eq!(registry.len(), 1);
 }
+
+#[path = "federation/callback.rs"]
+mod callback;
