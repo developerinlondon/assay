@@ -76,7 +76,8 @@ pub fn parse_did(did: &str) -> Option<(&str, &str)> {
     (!tenant.is_empty() && !slug.is_empty() && !slug.contains(':')).then_some((tenant, slug))
 }
 
-/// Resolve a DID to a live principal: an active agent instance, or a human.
+/// Resolve a DID to a live principal: an active agent whose tenant is not suspended or
+/// scheduled for deletion, or a human who still holds their tenant.
 pub async fn resolve_did(auth: &AuthCtx, did: &str) -> anyhow::Result<Option<Principal>> {
     let Some((tenant, _)) = parse_did(did) else {
         return Ok(None);
@@ -84,7 +85,17 @@ pub async fn resolve_did(auth: &AuthCtx, did: &str) -> anyhow::Result<Option<Pri
     if let Some(identity) = auth.agent_identity.as_ref()
         && let Some(instance) = identity.get_instance_by_did(did).await?
     {
-        return Ok((instance.status == "active").then_some(Principal {
+        if instance.status != "active" {
+            return Ok(None);
+        }
+        if let Some(console) = auth.console.as_deref()
+            && crate::console::tenancy::lifecycle_block(console, &instance.tenant_id)
+                .await?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        return Ok(Some(Principal {
             did: instance.did,
             tenant_id: instance.tenant_id,
             kind: PrincipalKind::Agent,

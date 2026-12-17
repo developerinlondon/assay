@@ -18,7 +18,10 @@ use crate::principal::{
     Principal, PrincipalCache, authorize_send, caller_principal, granted_dids, resolve_did,
     tenant_principals,
 };
-use crate::types::{AuditEntry, InboxCursor, MailCtx, STATE_ACKED, Stored, inbox_rank};
+use crate::types::{
+    AuditEntry, InboxCursor, MailCtx, STATE_ACKED, Stored, TASK_COMPLETED, TASK_FAILED,
+    TASK_REJECTED, inbox_rank,
+};
 
 const DEFAULT_PAGE: i64 = 50;
 
@@ -92,9 +95,10 @@ pub(crate) async fn message_as(
     let mut stored = visible_message(ctx, viewer, id).await?;
     if stored.message.recipient_did == viewer.did {
         let now = now_secs();
+        let task = (stored.task.recipient_did == viewer.did).then_some(stored.task.id.as_str());
         let moved = ctx
             .store
-            .mark_read(id, &viewer.did, now)
+            .mark_read(id, &viewer.did, now, task)
             .await
             .map_err(|e| internal("mark read", &e))?;
         if moved {
@@ -102,10 +106,27 @@ pub(crate) async fn message_as(
             stored.delivery.read_at = Some(now);
             record(ctx, viewer, "read", id).await;
             publish(ctx, READ, &stored.message).await;
+            ctx.task_changed(&stored.task.id);
+            if let Ok(Some(fresh)) = ctx.store.get_task(&stored.task.id).await {
+                stored.task = fresh;
+            }
         }
     }
     Ok(Json(envelope(auth, &mut PrincipalCache::default(), &stored).await).into_response())
 }
+
+/// Optional ack body: how the task the message belongs to ended.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AckBody {
+    #[serde(default)]
+    pub(crate) outcome: Option<String>,
+    #[serde(default)]
+    pub(crate) reason: Option<String>,
+}
+
+const OUTCOMES: [&str; 3] = [TASK_COMPLETED, TASK_REJECTED, TASK_FAILED];
+const MAX_REASON_CHARS: usize = 1024;
 
 pub(super) async fn ack(
     State(ctx): State<MailCtx>,
@@ -113,8 +134,10 @@ pub(super) async fn ack(
     State(keys): State<AdminApiKeys>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    body: Option<Json<AckBody>>,
 ) -> Response {
-    flatten(ack_inner(&ctx, &auth, &keys, &headers, &id).await)
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    flatten(ack_inner(&ctx, &auth, &keys, &headers, &id, body).await)
 }
 
 async fn ack_inner(
@@ -123,16 +146,35 @@ async fn ack_inner(
     keys: &AdminApiKeys,
     headers: &HeaderMap,
     id: &str,
+    body: AckBody,
 ) -> Result<Response, Box<Response>> {
     let caller = caller_principal(headers, auth, keys).await?;
-    ack_as(ctx, &caller, id).await
+    ack_as(ctx, &caller, id, body).await
 }
 
 pub(crate) async fn ack_as(
     ctx: &MailCtx,
     caller: &Principal,
     id: &str,
+    body: AckBody,
 ) -> Result<Response, Box<Response>> {
+    let outcome = body.outcome.as_deref().unwrap_or(TASK_COMPLETED);
+    if !OUTCOMES.contains(&outcome) {
+        return Err(api_error(
+            ApiError::BadRequest,
+            "outcome must be one of completed, rejected, failed",
+        ));
+    }
+    if body
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.chars().count() > MAX_REASON_CHARS)
+    {
+        return Err(api_error(
+            ApiError::BadRequest,
+            &format!("reason exceeds {MAX_REASON_CHARS} characters"),
+        ));
+    }
     let stored = visible_message(ctx, caller, id).await?;
     if stored.message.recipient_did != caller.did {
         return Err(api_error(
@@ -141,21 +183,38 @@ pub(crate) async fn ack_as(
         ));
     }
     let now = now_secs();
+    let task = (stored.task.recipient_did == caller.did).then_some((
+        stored.task.id.as_str(),
+        outcome,
+        body.reason.as_deref(),
+    ));
     let moved = ctx
         .store
-        .ack(id, &caller.did, now)
+        .ack(id, &caller.did, now, task)
         .await
         .map_err(|e| internal("ack", &e))?;
     if moved {
         record(ctx, caller, "ack", id).await;
         publish(ctx, ACKED, &stored.message).await;
+        ctx.task_changed(&stored.task.id);
     }
     let acked_at = if moved {
         Some(now)
     } else {
         stored.delivery.acked_at
     };
-    Ok(Json(json!({ "id": id, "state": STATE_ACKED, "acked_at": acked_at })).into_response())
+    let task_state = match ctx.store.get_task(&stored.task.id).await {
+        Ok(Some(t)) => t.state,
+        _ => stored.task.state,
+    };
+    Ok(Json(json!({
+        "id": id,
+        "state": STATE_ACKED,
+        "acked_at": acked_at,
+        "task_id": stored.task.id,
+        "task_state": task_state,
+    }))
+    .into_response())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -268,36 +327,46 @@ async fn thread_inner(
 }
 
 pub(super) async fn directory(
+    State(ctx): State<MailCtx>,
     State(auth): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
     headers: HeaderMap,
 ) -> Response {
-    flatten(directory_inner(&auth, &keys, &headers).await)
+    flatten(directory_inner(&ctx, &auth, &keys, &headers).await)
 }
 
-fn entry(principal: &Principal, via: &str) -> Value {
+/// The A2A endpoint AgentID serves for `did`.
+pub(crate) fn a2a_url(base: &str, did: &str) -> Option<String> {
+    crate::principal::parse_did(did).map(|(tenant, slug)| format!("{base}/{tenant}/{slug}/a2a"))
+}
+
+fn entry(base: &str, principal: &Principal, via: &str) -> Value {
     json!({
         "did": principal.did,
         "name": principal.name,
         "kind": principal.kind_str(),
         "tenant_id": principal.tenant_id,
         "via": via,
+        "a2a_url": a2a_url(base, &principal.did),
     })
 }
 
 async fn directory_inner(
+    ctx: &MailCtx,
     auth: &AuthCtx,
     keys: &AdminApiKeys,
     headers: &HeaderMap,
 ) -> Result<Response, Box<Response>> {
     let caller = caller_principal(headers, auth, keys).await?;
-    directory_as(auth, &caller).await
+    directory_as(ctx, auth, &caller).await
 }
 
 pub(crate) async fn directory_as(
+    ctx: &MailCtx,
     auth: &AuthCtx,
     caller: &Principal,
 ) -> Result<Response, Box<Response>> {
+    let base = ctx.base();
     let mut principals = Vec::new();
     let mut seen = vec![caller.did.clone()];
     for peer in tenant_principals(auth, &caller.tenant_id)
@@ -310,7 +379,7 @@ pub(crate) async fn directory_as(
         match authorize_send(auth, caller, &peer).await {
             Ok(Some(grant)) => {
                 seen.push(peer.did.clone());
-                principals.push(entry(&peer, grant.as_str()));
+                principals.push(entry(base, &peer, grant.as_str()));
             }
             Ok(None) => {}
             Err(e) => {
@@ -324,7 +393,7 @@ pub(crate) async fn directory_as(
         }
         if let Ok(Some(peer)) = resolve_did(auth, &did).await {
             seen.push(peer.did.clone());
-            principals.push(entry(&peer, "tuple"));
+            principals.push(entry(base, &peer, "tuple"));
         }
     }
     Ok(Json(json!({ "principals": principals })).into_response())

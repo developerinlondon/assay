@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use crate::cli;
 use crate::cli::args::{
-    AgentIdCommands, CliEngineOpts, NamespaceCommands, QueueCommands, ScheduleCommands,
-    WorkerCommands, WorkflowCommands,
+    AgentCommands, AgentIdCommands, CliEngineOpts, NamespaceCommands, QueueCommands,
+    ScheduleCommands, WorkerCommands, WorkflowCommands,
 };
 
 pub(crate) async fn workflow(global: CliEngineOpts, command: WorkflowCommands) -> ExitCode {
@@ -188,6 +188,39 @@ pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> 
             .await
         }
         AgentIdCommands::Subscriptions => cli::agentid::subscriptions(&opts).await,
+    }
+}
+
+pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> ExitCode {
+    let opts = match cli::GlobalOpts::resolve(global.as_flags()) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    match command {
+        AgentCommands::Serve {
+            listen,
+            secret_file,
+            key_file,
+            did,
+            concurrency,
+            timeout,
+            stdin,
+            mode,
+            command,
+        } => {
+            let args = cli::agentid::ServeArgs {
+                listen,
+                secret_file,
+                key_file,
+                did,
+                concurrency,
+                timeout,
+                text_input: stdin == "text",
+                notify: mode == "notify",
+                command,
+            };
+            cli::agentid::serve(&opts, args).await
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 # AgentID tenant console API
 
 Tenant-scoped routes for an owner's console, mounted under `/api/v1/engine/auth` (owner mail view
-under `/api/v1/engine/mail`). Every route acts in one tenant and never reads or writes another.
+under `/api/v1/engine/messages`). Every route acts in one tenant and never reads or writes another.
 
 ## Who may call
 

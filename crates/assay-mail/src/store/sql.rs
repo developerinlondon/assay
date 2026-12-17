@@ -3,18 +3,37 @@
 use anyhow::Context;
 
 use crate::ids::{new_ulid, now_secs};
+use crate::parts::Part;
 use crate::types::{
-    AuditEntry, Delivery, InboxCursor, InsertOutcome, Message, PurgeStats, RateLimit, Stored,
+    AuditEntry, Delivery, InboxCursor, InsertOutcome, Message, PartsSummary, PurgeStats, RateLimit,
+    Stored, TaskInfo,
 };
 
-use super::MailStore;
+use super::{MailStore, TaskQuery, TaskUpdate};
 
 const SELECT: &str = "SELECT m.id, m.tenant_id, m.sender_did, m.recipient_did, \
     m.recipient_tenant_id, m.thread_id, m.in_reply_to, m.kind, m.subject, m.body, \
     m.body_format, m.idempotency_key, m.hop_count, m.expires_at, m.created_at, \
-    d.state, d.read_at, d.acked_at \
+    d.state, d.read_at, d.acked_at, \
+    COALESCE(r.task_id, m.thread_id) AS task_id, COALESCE(r.message_ref, m.id) AS message_ref, \
+    COALESCE(t.state, 'completed') AS task_state, t.status_message, t.status_reason, \
+    COALESCE(t.updated_at, m.created_at) AS task_updated_at, \
+    COALESCE(root.sender_did, m.sender_did) AS task_sender, \
+    COALESCE(root.recipient_did, m.recipient_did) AS task_recipient, \
+    (SELECT COUNT(*) FROM mail.parts p WHERE p.message_id = m.id) AS part_count, \
+    (SELECT COUNT(*) FROM mail.parts p WHERE p.message_id = m.id \
+        AND (p.kind = 'raw' OR p.blob_id IS NOT NULL OR p.filename IS NOT NULL)) AS file_count, \
+    (SELECT CAST(COALESCE(SUM(p.size_bytes), 0) AS BIGINT) FROM mail.parts p \
+        WHERE p.message_id = m.id) AS total_bytes \
     FROM mail.messages m \
-    JOIN mail.deliveries d ON d.message_id = m.id AND d.recipient_did = m.recipient_did";
+    JOIN mail.deliveries d ON d.message_id = m.id AND d.recipient_did = m.recipient_did \
+    LEFT JOIN mail.message_refs r ON r.message_id = m.id \
+    LEFT JOIN mail.tasks t ON t.id = r.task_id \
+    LEFT JOIN mail.messages root ON root.id = r.task_id";
+
+const TASK_SELECT: &str = "SELECT t.id, t.state, t.status_message, t.status_reason, \
+    t.updated_at, root.sender_did, root.recipient_did \
+    FROM mail.tasks t JOIN mail.messages root ON root.id = t.id";
 
 const RANK: &str = "d.rank";
 
@@ -24,6 +43,7 @@ fn inbox_sql() -> String {
     format!(
         "{SELECT} WHERE m.recipient_did = ?1 \
          AND (m.expires_at IS NULL OR m.expires_at > ?2) \
+         AND (t.state IS NULL OR t.state <> 'canceled') \
          AND ({RANK} > ?3 OR ({RANK} = ?3 AND m.id < ?4)) \
          ORDER BY {RANK} ASC, m.id DESC LIMIT ?5"
     )
@@ -37,6 +57,24 @@ fn thread_sql() -> String {
     )
 }
 
+fn task_messages_sql() -> String {
+    format!(
+        "{SELECT} WHERE r.task_id = ?1 AND (m.expires_at IS NULL OR m.expires_at > ?2) \
+         ORDER BY m.id ASC LIMIT {THREAD_LIMIT}"
+    )
+}
+
+const LIST_TASKS: &str = "SELECT t.id, t.state, t.status_message, t.status_reason, \
+    t.updated_at, root.sender_did, root.recipient_did \
+    FROM mail.tasks t JOIN mail.messages root ON root.id = t.id \
+    WHERE (root.expires_at IS NULL OR root.expires_at > ?1) \
+    AND ((?3 IS NULL AND (root.sender_did = ?2 OR root.recipient_did = ?2)) \
+         OR (root.sender_did = ?2 AND root.recipient_did = ?3)) \
+    AND (?4 IS NULL OR root.thread_id = ?4) \
+    AND (?5 IS NULL OR t.state = ?5) \
+    AND (?6 IS NULL OR t.id < ?6) \
+    ORDER BY t.id DESC LIMIT ?7";
+
 const INSERT_MESSAGE: &str = "INSERT INTO mail.messages \
     (id, tenant_id, sender_did, recipient_did, recipient_tenant_id, thread_id, in_reply_to, \
      kind, subject, body, body_format, idempotency_key, hop_count, expires_at, created_at) \
@@ -46,16 +84,57 @@ const INSERT_MESSAGE: &str = "INSERT INTO mail.messages \
 const INSERT_DELIVERY: &str = "INSERT INTO mail.deliveries \
     (message_id, recipient_did, state, created_at) VALUES (?1, ?2, 'unread', ?3)";
 
+const INSERT_REF: &str = "INSERT INTO mail.message_refs (message_id, sender_did, message_ref, \
+    task_id) VALUES (?1, ?2, ?3, ?4)";
+
+const INSERT_PART: &str = "INSERT INTO mail.parts (message_id, idx, kind, text, data_json, raw, \
+    url, blob_id, media_type, filename, size_bytes, sha256, metadata_json) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+
+const SELECT_PARTS: &str = "SELECT kind, text, data_json, raw, url, blob_id, media_type, \
+    filename, size_bytes, sha256, metadata_json FROM mail.parts WHERE message_id = ?1 \
+    ORDER BY idx";
+
+const OPEN_TASK: &str =
+    "INSERT INTO mail.tasks (id, state, updated_at) VALUES (?1, 'submitted', ?2)";
+
+const UPDATE_TASK: &str = "UPDATE mail.tasks SET state = COALESCE(?1, state), \
+    status_message = COALESCE(?2, status_message), \
+    status_reason = CASE WHEN ?1 IS NULL THEN status_reason ELSE ?3 END, updated_at = ?4 \
+    WHERE id = ?5";
+
+const TASK_TO_WORKING: &str = "UPDATE mail.tasks SET state = 'working', updated_at = ?1 \
+    WHERE id = ?2 AND state = 'submitted'";
+
+const TASK_SETTLE: &str = "UPDATE mail.tasks SET state = ?1, status_reason = ?2, updated_at = ?3 \
+    WHERE id = ?4 AND state NOT IN ('completed', 'failed', 'canceled', 'rejected')";
+
+const TASK_CANCEL: &str = "UPDATE mail.tasks SET state = 'canceled', updated_at = ?1 \
+    WHERE id = ?2 AND state = 'submitted'";
+
 const INSERT_DENIED: &str = "INSERT INTO mail.audit AS a \
     (id, ts, actor_did, action, message_id, detail, count) \
     VALUES (?1, ?2, ?3, 'send_denied', NULL, ?4, 1) \
     ON CONFLICT (id) DO UPDATE SET count = a.count + 1";
 
-const PURGE_DELIVERIES: &str = "DELETE FROM mail.deliveries WHERE message_id IN \
-    (SELECT id FROM mail.messages WHERE expires_at IS NOT NULL AND expires_at < ?1)";
+const EXPIRED: &str =
+    "SELECT id FROM mail.messages WHERE expires_at IS NOT NULL AND expires_at < ?1";
 
-const PURGE_MESSAGES: &str =
-    "DELETE FROM mail.messages WHERE expires_at IS NOT NULL AND expires_at < ?1";
+const PURGE_STEPS: [&str; 7] = [
+    "DELETE FROM mail.deliveries WHERE message_id IN (EXPIRED)",
+    "DELETE FROM mail.parts WHERE message_id IN (EXPIRED)",
+    "DELETE FROM mail.message_refs WHERE message_id IN (EXPIRED)",
+    "DELETE FROM mail.push_configs WHERE task_id IN (EXPIRED)",
+    "DELETE FROM mail.tasks WHERE id IN (EXPIRED)",
+    "DELETE FROM mail.delivery_jobs WHERE message_id IN (EXPIRED)",
+    "DELETE FROM mail.messages WHERE id IN (EXPIRED)",
+];
+
+const PURGE_JOBS: &str =
+    "DELETE FROM mail.delivery_jobs WHERE state <> 'pending' AND updated_at < ?1";
+
+const PURGE_BLOBS: &str = "DELETE FROM mail.blobs WHERE expires_at < ?1 \
+    AND NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.blob_id = mail.blobs.id)";
 
 const PURGE_AUDIT: &str = "DELETE FROM mail.audit WHERE ts < ?1";
 
@@ -71,10 +150,37 @@ const ACK: &str = "UPDATE mail.deliveries SET state = 'acked', rank = 1, acked_a
 
 const UNREAD_COUNT: &str = "SELECT COUNT(*) FROM mail.deliveries d \
     JOIN mail.messages m ON m.id = d.message_id \
-    WHERE d.recipient_did = ?1 AND d.rank = 0 AND (m.expires_at IS NULL OR m.expires_at > ?2)";
+    LEFT JOIN mail.message_refs r ON r.message_id = m.id \
+    LEFT JOIN mail.tasks t ON t.id = r.task_id \
+    WHERE d.recipient_did = ?1 AND d.rank = 0 AND (m.expires_at IS NULL OR m.expires_at > ?2) \
+    AND (t.state IS NULL OR t.state <> 'canceled')";
 
 const PAIR_COUNT: &str = "SELECT COUNT(*) FROM mail.messages \
     WHERE sender_did = ?1 AND recipient_did = ?2 AND created_at > ?3";
+
+const THREAD_HOP: &str = "SELECT MAX(hop_count) FROM mail.messages \
+    WHERE thread_id = ?1 AND (expires_at IS NULL OR expires_at > ?2)";
+
+/// Queue a doorbell or forward for the recipient's endpoint, if it has one
+/// and fewer than [`super::MAX_PENDING_PER_TARGET`] jobs already wait for it.
+pub(super) const ENQUEUE_ENDPOINT: &str = "INSERT INTO mail.delivery_jobs \
+    (id, seq, target, event, message_id, state, attempts, next_attempt_at, created_at, updated_at) \
+    SELECT ?1, 1, 'endpoint:' || e.id, 'message.received', ?2, 'pending', 0, ?3, ?3, ?3 \
+    FROM mail.endpoints e WHERE e.did = ?4 \
+    AND (SELECT COUNT(*) FROM mail.delivery_jobs q \
+         WHERE q.target = 'endpoint:' || e.id AND q.state = 'pending') < 1000 \
+    ON CONFLICT (target, message_id, event) DO NOTHING";
+
+/// Queue (or re-arm with a fresh id) a `task.updated` push for every config
+/// on the task. A re-armed job gets a new id, so a receiver deduping on
+/// `webhook-id` never drops a newer state as a repeat.
+pub(super) const REARM_PUSH: &str = "INSERT INTO mail.delivery_jobs AS j \
+    (id, seq, target, event, message_id, state, attempts, next_attempt_at, created_at, updated_at) \
+    SELECT ?1 || c.id, 1, 'push:' || c.id, 'task.updated', ?2, 'pending', 0, ?3, ?3, ?3 \
+    FROM mail.push_configs c WHERE c.task_id = ?2 \
+    ON CONFLICT (target, message_id, event) DO UPDATE SET id = excluded.id, seq = j.seq + 1, \
+    state = 'pending', attempts = 0, next_attempt_at = excluded.next_attempt_at, \
+    locked_until = NULL, last_error = NULL, updated_at = excluded.updated_at";
 
 fn send_audit_action(message: &Message) -> &'static str {
     if message.in_reply_to.is_some() {
@@ -85,11 +191,11 @@ fn send_audit_action(message: &Message) -> &'static str {
 }
 
 macro_rules! mail_store {
-    ($(#[$meta:meta])* $name:ident, $pool:ty, $row:ty, $sql:expr, $lock:expr) => {
+    ($(#[$meta:meta])* $name:ident, $pool:ty, $db:ty, $row:ty, $sql:expr, $lock:expr) => {
         $(#[$meta])*
         #[derive(Clone)]
         pub struct $name {
-            pool: $pool,
+            pub(super) pool: $pool,
         }
 
         $(#[$meta])*
@@ -100,6 +206,7 @@ macro_rules! mail_store {
 
             fn map_row(row: &$row) -> Stored {
                 use sqlx::Row;
+                let task_id: String = row.get("task_id");
                 Stored {
                     message: Message {
                         id: row.get("id"),
@@ -117,13 +224,200 @@ macro_rules! mail_store {
                         hop_count: row.get("hop_count"),
                         expires_at: row.get("expires_at"),
                         created_at: row.get("created_at"),
+                        task_id: task_id.clone(),
+                        message_ref: row.get("message_ref"),
                     },
                     delivery: Delivery {
                         state: row.get("state"),
                         read_at: row.get("read_at"),
                         acked_at: row.get("acked_at"),
                     },
+                    task: TaskInfo {
+                        id: task_id,
+                        state: row.get("task_state"),
+                        status_message: row.get("status_message"),
+                        status_reason: row.get("status_reason"),
+                        updated_at: row.get("task_updated_at"),
+                        sender_did: row.get("task_sender"),
+                        recipient_did: row.get("task_recipient"),
+                    },
+                    summary: PartsSummary {
+                        count: row.get("part_count"),
+                        files: row.get("file_count"),
+                        total_bytes: row.get("total_bytes"),
+                    },
+                    parts: Vec::new(),
                 }
+            }
+
+            fn map_task(row: &$row) -> TaskInfo {
+                use sqlx::Row;
+                TaskInfo {
+                    id: row.get(0),
+                    state: row.get(1),
+                    status_message: row.get(2),
+                    status_reason: row.get(3),
+                    updated_at: row.get(4),
+                    sender_did: row.get(5),
+                    recipient_did: row.get(6),
+                }
+            }
+
+            async fn load_parts(&self, stored: &mut Stored) -> anyhow::Result<()> {
+                use sqlx::Row;
+                let sql = $sql;
+                let rows = sqlx::query(&sql(SELECT_PARTS))
+                    .bind(&stored.message.id)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("select mail.parts")?;
+                stored.parts = rows
+                    .iter()
+                    .map(|r| Part {
+                        kind: r.get("kind"),
+                        text: r.get("text"),
+                        data: r
+                            .get::<Option<String>, _>("data_json")
+                            .and_then(|d| serde_json::from_str(&d).ok()),
+                        raw: r.get("raw"),
+                        url: r.get("url"),
+                        blob_id: r.get("blob_id"),
+                        media_type: r.get("media_type"),
+                        filename: r.get("filename"),
+                        size_bytes: r.get("size_bytes"),
+                        sha256: r.get("sha256"),
+                        metadata: serde_json::from_str(&r.get::<String, _>("metadata_json"))
+                            .unwrap_or_else(|_| serde_json::json!({})),
+                    })
+                    .collect();
+                Ok(())
+            }
+
+            async fn rearm_push(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                task_id: &str,
+                now: f64,
+            ) -> anyhow::Result<()> {
+                let sql = $sql;
+                sqlx::query(&sql(REARM_PUSH))
+                    .bind(new_ulid())
+                    .bind(task_id)
+                    .bind(now)
+                    .execute(&mut **tx)
+                    .await
+                    .context("queue task push")?;
+                Ok(())
+            }
+
+            /// A task change: `true` when a row moved, and then its pushes are queued.
+            async fn move_task<'q>(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                query: sqlx::query::Query<'q, $db, <$db as sqlx::Database>::Arguments<'q>>,
+                task_id: &str,
+                now: f64,
+            ) -> anyhow::Result<bool> {
+                let changed = query.execute(&mut **tx).await.context("move task")?.rows_affected();
+                if changed > 0 {
+                    Self::rearm_push(tx, task_id, now).await?;
+                }
+                Ok(changed > 0)
+            }
+
+            async fn insert_children(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                m: &Message,
+                parts: &[Part],
+            ) -> anyhow::Result<()> {
+                let sql = $sql;
+                sqlx::query(&sql(INSERT_DELIVERY))
+                    .bind(&m.id)
+                    .bind(&m.recipient_did)
+                    .bind(m.created_at)
+                    .execute(&mut **tx)
+                    .await
+                    .context("insert mail.deliveries")?;
+                sqlx::query(&sql(INSERT_REF))
+                    .bind(&m.id)
+                    .bind(&m.sender_did)
+                    .bind(&m.message_ref)
+                    .bind(&m.task_id)
+                    .execute(&mut **tx)
+                    .await
+                    .context("insert mail.message_refs")?;
+                for (idx, p) in parts.iter().enumerate() {
+                    sqlx::query(&sql(INSERT_PART))
+                        .bind(&m.id)
+                        .bind(idx as i32)
+                        .bind(&p.kind)
+                        .bind(&p.text)
+                        .bind(p.data.as_ref().map(|d| d.to_string()))
+                        .bind(&p.raw)
+                        .bind(&p.url)
+                        .bind(&p.blob_id)
+                        .bind(&p.media_type)
+                        .bind(&p.filename)
+                        .bind(p.size_bytes)
+                        .bind(&p.sha256)
+                        .bind(p.metadata.to_string())
+                        .execute(&mut **tx)
+                        .await
+                        .context("insert mail.parts")?;
+                }
+                Ok(())
+            }
+
+            async fn apply_task_and_queue(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                m: &Message,
+                task: &TaskUpdate,
+            ) -> anyhow::Result<()> {
+                let sql = $sql;
+                if m.task_id == m.id {
+                    sqlx::query(&sql(OPEN_TASK))
+                        .bind(&m.id)
+                        .bind(m.created_at)
+                        .execute(&mut **tx)
+                        .await
+                        .context("open mail.tasks")?;
+                } else if task.state.is_some() || task.status_message.is_some() {
+                    let update = sql(UPDATE_TASK);
+                    let query = sqlx::query(&update)
+                        .bind(&task.state)
+                        .bind(&task.status_message)
+                        .bind(&task.reason)
+                        .bind(m.created_at)
+                        .bind(&m.task_id);
+                    Self::move_task(tx, query, &m.task_id, m.created_at).await?;
+                }
+                sqlx::query(&sql(ENQUEUE_ENDPOINT))
+                    .bind(new_ulid())
+                    .bind(&m.id)
+                    .bind(m.created_at)
+                    .bind(&m.recipient_did)
+                    .execute(&mut **tx)
+                    .await
+                    .context("queue endpoint delivery")?;
+                sqlx::query(&sql(INSERT_AUDIT))
+                    .bind(new_ulid())
+                    .bind(m.created_at)
+                    .bind(&m.sender_did)
+                    .bind(send_audit_action(m))
+                    .bind(Some(&m.id))
+                    .bind(serde_json::json!({ "recipient_did": m.recipient_did }).to_string())
+                    .execute(&mut **tx)
+                    .await
+                    .context("insert mail.audit")?;
+                Ok(())
+            }
+
+            async fn with_parts(&self, rows: Vec<$row>) -> anyhow::Result<Vec<Stored>> {
+                let mut out = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let mut stored = Self::map_row(row);
+                    self.load_parts(&mut stored).await?;
+                    out.push(stored);
+                }
+                Ok(out)
             }
         }
 
@@ -133,7 +427,9 @@ macro_rules! mail_store {
             async fn insert_message(
                 &self,
                 m: &Message,
+                parts: &[Part],
                 rate: Option<RateLimit>,
+                task: &TaskUpdate,
             ) -> anyhow::Result<InsertOutcome> {
                 let sql = $sql;
                 let mut tx = self.pool.begin().await.context("begin mail insert tx")?;
@@ -186,23 +482,8 @@ macro_rules! mail_store {
                         .context("mail insert conflicted without an idempotency match")?;
                     return Ok(InsertOutcome::Duplicate(Box::new(existing)));
                 }
-                sqlx::query(&sql(INSERT_DELIVERY))
-                    .bind(&m.id)
-                    .bind(&m.recipient_did)
-                    .bind(m.created_at)
-                    .execute(&mut *tx)
-                    .await
-                    .context("insert mail.deliveries")?;
-                sqlx::query(&sql(INSERT_AUDIT))
-                    .bind(new_ulid())
-                    .bind(m.created_at)
-                    .bind(&m.sender_did)
-                    .bind(send_audit_action(m))
-                    .bind(Some(&m.id))
-                    .bind(serde_json::json!({ "recipient_did": m.recipient_did }).to_string())
-                    .execute(&mut *tx)
-                    .await
-                    .context("insert mail.audit")?;
+                Self::insert_children(&mut tx, m, parts).await?;
+                Self::apply_task_and_queue(&mut tx, m, task).await?;
                 tx.commit().await.context("commit mail insert tx")?;
                 Ok(InsertOutcome::Created)
             }
@@ -221,7 +502,7 @@ macro_rules! mail_store {
                 .fetch_optional(&self.pool)
                 .await
                 .context("select mail.messages by idempotency key")?;
-                Ok(row.as_ref().map(Self::map_row))
+                Ok(self.with_parts(row.into_iter().collect()).await?.pop())
             }
 
             async fn get_message(&self, id: &str) -> anyhow::Result<Option<Stored>> {
@@ -231,31 +512,117 @@ macro_rules! mail_store {
                     .fetch_optional(&self.pool)
                     .await
                     .context("select mail.messages by id")?;
-                Ok(row.as_ref().map(Self::map_row))
+                Ok(self.with_parts(row.into_iter().collect()).await?.pop())
             }
 
-            async fn mark_read(&self, id: &str, recipient_did: &str, now: f64) -> anyhow::Result<bool> {
+            async fn get_task(&self, task_id: &str) -> anyhow::Result<Option<TaskInfo>> {
                 let sql = $sql;
+                let row = sqlx::query(&sql(&format!("{TASK_SELECT} WHERE t.id = ?1")))
+                    .bind(task_id)
+                    .fetch_optional(&self.pool)
+                    .await
+                    .context("select mail.tasks")?;
+                Ok(row.as_ref().map(Self::map_task))
+            }
+
+            async fn task_messages(&self, task_id: &str, now: f64) -> anyhow::Result<Vec<Stored>> {
+                let sql = $sql;
+                let rows = sqlx::query(&sql(&task_messages_sql()))
+                    .bind(task_id)
+                    .bind(now)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("select task messages")?;
+                self.with_parts(rows).await
+            }
+
+            async fn list_tasks(&self, q: &TaskQuery<'_>) -> anyhow::Result<Vec<TaskInfo>> {
+                let sql = $sql;
+                let rows = sqlx::query(&sql(LIST_TASKS))
+                    .bind(q.now)
+                    .bind(q.participant)
+                    .bind(q.sent_to)
+                    .bind(q.context_id)
+                    .bind(q.state)
+                    .bind(q.before)
+                    .bind(q.limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("list mail tasks")?;
+                Ok(rows.iter().map(Self::map_task).collect())
+            }
+
+            async fn thread_hop(&self, thread_id: &str, now: f64) -> anyhow::Result<Option<i32>> {
+                let sql = $sql;
+                let (hop,): (Option<i32>,) = sqlx::query_as(&sql(THREAD_HOP))
+                    .bind(thread_id)
+                    .bind(now)
+                    .fetch_one(&self.pool)
+                    .await
+                    .context("thread hop count")?;
+                Ok(hop)
+            }
+
+            async fn mark_read(
+                &self,
+                id: &str,
+                recipient_did: &str,
+                now: f64,
+                task: Option<&str>,
+            ) -> anyhow::Result<bool> {
+                let sql = $sql;
+                let mut tx = self.pool.begin().await.context("begin mark read")?;
                 let done = sqlx::query(&sql(MARK_READ))
                     .bind(now)
                     .bind(id)
                     .bind(recipient_did)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .context("mark mail delivery read")?;
-                Ok(done.rows_affected() > 0)
+                let moved = done.rows_affected() > 0;
+                if moved && let Some(task_id) = task {
+                    let stmt = sql(TASK_TO_WORKING);
+                    let query = sqlx::query(&stmt).bind(now).bind(task_id);
+                    Self::move_task(&mut tx, query, task_id, now).await?;
+                }
+                tx.commit().await.context("commit mark read")?;
+                Ok(moved)
             }
 
-            async fn ack(&self, id: &str, recipient_did: &str, now: f64) -> anyhow::Result<bool> {
+            async fn ack(
+                &self,
+                id: &str,
+                recipient_did: &str,
+                now: f64,
+                task: Option<(&str, &str, Option<&str>)>,
+            ) -> anyhow::Result<bool> {
                 let sql = $sql;
+                let mut tx = self.pool.begin().await.context("begin ack")?;
                 let done = sqlx::query(&sql(ACK))
                     .bind(now)
                     .bind(id)
                     .bind(recipient_did)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .context("ack mail delivery")?;
-                Ok(done.rows_affected() > 0)
+                let moved = done.rows_affected() > 0;
+                if moved && let Some((task_id, outcome, reason)) = task {
+                    let stmt = sql(TASK_SETTLE);
+                    let query = sqlx::query(&stmt).bind(outcome).bind(reason).bind(now).bind(task_id);
+                    Self::move_task(&mut tx, query, task_id, now).await?;
+                }
+                tx.commit().await.context("commit ack")?;
+                Ok(moved)
+            }
+
+            async fn cancel_task(&self, task_id: &str, now: f64) -> anyhow::Result<bool> {
+                let sql = $sql;
+                let mut tx = self.pool.begin().await.context("begin cancel")?;
+                let stmt = sql(TASK_CANCEL);
+                let query = sqlx::query(&stmt).bind(now).bind(task_id);
+                let changed = Self::move_task(&mut tx, query, task_id, now).await?;
+                tx.commit().await.context("commit cancel")?;
+                Ok(changed)
             }
 
             async fn inbox(
@@ -304,7 +671,7 @@ macro_rules! mail_store {
                     .fetch_all(&self.pool)
                     .await
                     .context("select mail thread")?;
-                Ok(rows.iter().map(Self::map_row).collect())
+                self.with_parts(rows).await
             }
 
             async fn audit(&self, entry: &AuditEntry<'_>) -> anyhow::Result<()> {
@@ -352,16 +719,28 @@ macro_rules! mail_store {
                 let sql = $sql;
                 let mut tx = self.pool.begin().await.context("begin mail purge tx")?;
                 let cutoff = now - message_grace_secs as f64;
-                sqlx::query(&sql(PURGE_DELIVERIES))
-                    .bind(cutoff)
+                let mut messages = 0;
+                for step in PURGE_STEPS {
+                    let affected = sqlx::query(&sql(&step.replace("EXPIRED", EXPIRED)))
+                        .bind(cutoff)
+                        .execute(&mut *tx)
+                        .await
+                        .with_context(|| format!("mail purge: {step}"))?
+                        .rows_affected();
+                    if step.starts_with("DELETE FROM mail.messages") {
+                        messages = affected;
+                    }
+                }
+                sqlx::query(&sql(PURGE_JOBS))
+                    .bind(now - 7.0 * 86_400.0)
                     .execute(&mut *tx)
                     .await
-                    .context("purge mail deliveries")?;
-                let messages = sqlx::query(&sql(PURGE_MESSAGES))
-                    .bind(cutoff)
+                    .context("purge delivery jobs")?;
+                let blobs = sqlx::query(&sql(PURGE_BLOBS))
+                    .bind(now)
                     .execute(&mut *tx)
                     .await
-                    .context("purge mail messages")?
+                    .context("purge orphan blobs")?
                     .rows_affected();
                 let audit = sqlx::query(&sql(PURGE_AUDIT))
                     .bind(now - audit_retention_secs as f64)
@@ -370,7 +749,7 @@ macro_rules! mail_store {
                     .context("purge mail audit")?
                     .rows_affected();
                 tx.commit().await.context("commit mail purge tx")?;
-                Ok(PurgeStats { messages, audit })
+                Ok(PurgeStats { messages, audit, blobs })
             }
         }
     };
@@ -381,6 +760,7 @@ mail_store!(
     /// SQLite backend; expects the `mail` database ATTACHed.
     SqliteMailStore,
     sqlx::SqlitePool,
+    sqlx::Sqlite,
     sqlx::sqlite::SqliteRow,
     |sql: &str| sql.to_string(),
     None
@@ -391,7 +771,16 @@ mail_store!(
     /// Postgres backend; tables live in the `mail` schema.
     PostgresMailStore,
     sqlx::PgPool,
+    sqlx::Postgres,
     sqlx::postgres::PgRow,
     |sql: &str| sql.replace('?', "$"),
     Some("SELECT pg_advisory_xact_lock(hashtext(?1))")
 );
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn task_submitted_constant_matches_the_sql() {
+        assert!(super::OPEN_TASK.contains(&format!("'{}'", crate::types::TASK_SUBMITTED)));
+    }
+}

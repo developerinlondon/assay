@@ -9,9 +9,9 @@ use serde_json::json;
 use crate::types::{MailCtx, Message};
 
 pub const EVENT_NAMESPACE: &str = "mail";
-pub const DELIVERED: &str = "mail.delivered";
-pub const READ: &str = "mail.read";
-pub const ACKED: &str = "mail.acked";
+pub const DELIVERED: &str = "messages.delivered";
+pub const READ: &str = "messages.read";
+pub const ACKED: &str = "messages.acked";
 
 pub async fn publish(ctx: &MailCtx, kind: &str, message: &Message) {
     let event = NewEvent {

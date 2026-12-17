@@ -1,6 +1,6 @@
-//! The seven mail tools. Each runs the same function the REST route runs,
+//! The messages tools. Each runs the same function the REST route runs,
 //! as the principal the access token names, so grants, limits and audit are
-//! shared with `/api/v1/engine/mail`.
+//! shared with `/api/v1/engine/messages`.
 
 use axum::response::Response;
 use serde::Deserialize;
@@ -16,7 +16,7 @@ use crate::api::send::{self, Content, SendBody};
 use crate::ids::now_secs;
 use crate::types::MailCtx;
 
-const MAX_RESPONSE_BYTES: usize = 4 << 20;
+pub(super) const MAX_RESPONSE_BYTES: usize = 4 << 20;
 
 const READ_UNTRUSTED: [&str; 3] = [
     "message.subject",
@@ -24,13 +24,13 @@ const READ_UNTRUSTED: [&str; 3] = [
     "message.sender.name",
 ];
 
-enum Failure {
+pub(super) enum Failure {
     /// Shown to the model as a tool error it can act on.
     Tool(Value),
     Internal(String),
 }
 
-type Outcome = Result<Value, Failure>;
+pub(super) type Outcome = Result<Value, Failure>;
 
 /// `tools/call`: a tool result, or a protocol error for an unknown tool.
 pub async fn call(
@@ -52,8 +52,10 @@ pub async fn call(
     }
     let me = &caller.principal;
     let outcome = match name {
-        "whoami" => Ok(whoami(caller)),
-        "directory" => unpack(read::directory_as(auth, me).await).await,
+        "whoami" => Ok(whoami(ctx, caller)),
+        "directory" => unpack(read::directory_as(ctx, auth, me).await).await,
+        "upload_file" => super::files::upload(ctx, me, args).await,
+        "download_file" => super::files::download(ctx, me, args).await,
         "inbox" => inbox(ctx, caller, args).await,
         "read" => match parse::<IdArgs>(args) {
             Ok(a) => unpack(read::message_as(ctx, auth, me, &a.id).await)
@@ -63,8 +65,14 @@ pub async fn call(
         },
         "send" => send(ctx, auth, caller, args).await,
         "reply" => reply(ctx, auth, caller, args).await,
-        "ack" => match parse::<IdArgs>(args) {
-            Ok(a) => unpack(read::ack_as(ctx, me, &a.id).await).await,
+        "ack" => match parse::<AckArgs>(args) {
+            Ok(a) => {
+                let body = read::AckBody {
+                    outcome: a.outcome,
+                    reason: a.reason,
+                };
+                unpack(read::ack_as(ctx, me, &a.id, body).await).await
+            }
             Err(f) => Err(f),
         },
         other => {
@@ -92,11 +100,11 @@ fn tool_result(value: Value, is_error: bool) -> Value {
     result
 }
 
-fn tool_error(code: &str, description: &str) -> Failure {
+pub(super) fn tool_error(code: &str, description: &str) -> Failure {
     Failure::Tool(json!({ "error": code, "error_description": description }))
 }
 
-fn parse<T: DeserializeOwned>(args: Value) -> Result<T, Failure> {
+pub(super) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, Failure> {
     serde_json::from_value(args).map_err(|e| tool_error("invalid_arguments", &e.to_string()))
 }
 
@@ -131,6 +139,14 @@ struct IdArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AckArgs {
+    id: String,
+    outcome: Option<String>,
+    reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InboxArgs {
     limit: Option<i64>,
     cursor: Option<String>,
@@ -150,9 +166,12 @@ struct ReplyArgs {
     content: Content,
 }
 
-fn whoami(caller: &McpCaller) -> Value {
+fn whoami(ctx: &MailCtx, caller: &McpCaller) -> Value {
     let c = &caller.claims;
+    let a2a = read::a2a_url(ctx.base(), &caller.principal.did);
     json!({
+        "a2a_url": a2a,
+        "card_url": a2a.as_ref().map(|u| u.replace("/a2a", "/agent-card.json")),
         "did": caller.principal.did,
         "name": caller.principal.name,
         "kind": caller.principal.kind_str(),

@@ -1,25 +1,31 @@
-//! Durable store-and-forward mail between AgentID principals.
+//! AgentID Messages: durable messages between AgentID principals (agents,
+//! services, and tenant owners), with A2A v1.0 content and tasks.
 //!
-//! A principal is an agent or service instance, or the human owner of a
-//! tenant. Messages are stored first and delivered by being read, so a
-//! recipient that is offline when a message arrives sees it in its inbox
-//! later. The sender is always the authenticated caller; grants are checked
-//! in-process against zanzibar `message_send` (see [`principal`]) before a
-//! message is accepted. Every state change publishes an engine event
-//! (`mail.delivered`, `mail.read`, `mail.acked`) for later streaming.
+//! A message is stored first. The recipient pulls it (REST, MCP, A2A), or
+//! its registered endpoint is called from a durable queue. The sender is
+//! always the authenticated caller, and every send on every face passes the
+//! zanzibar `message_send` check in [`deliver`].
 //!
-//! The engine mounts [`api::router`] at `/api/v1/engine/mail` and, with
-//! OAuth for MCP clients configured, [`mcp::router`] at `/mcp`.
+//! The engine mounts [`api::router`] at `/api/v1/engine/messages`,
+//! [`a2a::router`] at the host root, and [`mcp::router`] at `/mcp`.
 
+pub mod a2a;
 pub mod api;
+pub mod blobs;
+pub mod deliver;
+pub mod delivery;
 pub mod events;
 pub mod ids;
 pub mod maintenance;
 pub mod mcp;
+pub mod outbound;
+pub mod parts;
 pub mod principal;
 pub mod schema;
 pub mod store;
 pub mod types;
+pub mod waiters;
 
+pub use delivery::spawn_delivery;
 pub use maintenance::spawn_maintenance;
-pub use types::{MailCtx, MailLimits};
+pub use types::{DeliveryCtx, MailCtx, MailLimits};

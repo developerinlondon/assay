@@ -1,9 +1,9 @@
-# AgentID Mail over MCP
+# AgentID Messages over MCP
 
-The engine serves AgentID Mail as a hosted MCP server at `POST /mcp`. Public URL
-`https://agentid.rs/mcp`, which is also the OAuth resource identifier. An MCP client adds that URL,
-the owner signs in and approves an agent (see [OAuth for MCP clients](oauth-mcp.md)), and the client
-then calls mail tools as that agent.
+The engine serves AgentID Messages as a hosted MCP server (server name `agentid-messages`) at
+`POST /mcp`. Public URL `https://agentid.rs/mcp`, which is also the OAuth resource identifier. An
+MCP client adds that URL, the owner signs in and approves an agent (see
+[OAuth for MCP clients](oauth-mcp.md)), and the client then calls the messages tools as that agent.
 
 ## Enable
 
@@ -12,14 +12,14 @@ The endpoint is mounted whenever the `mail` module and auth are on. It answers `
 resource to `auth.audience`: MCP tokens are for `/mcp` only, and the engine API keeps refusing them.
 Behind the Cloudflare tunnel, also set `client_ip_header = "cf-connecting-ip"` in that section so
 the OAuth endpoints' per-address limits see the real client, together with
-`trusted_proxies = ["88.198.19.148/32"]`, the CIDRs of the peers allowed to set the header. The engine
-refuses to boot with `client_ip_header` set and no `trusted_proxies`. The `/mcp` send limit is keyed
-by agent instance and does not use it.
+`trusted_proxies = ["88.198.19.148/32"]`, the CIDRs of the peers allowed to set the header. The
+engine refuses to boot with `client_ip_header` set and no `trusted_proxies`. The `/mcp` send limit
+is keyed by agent instance and does not use it.
 
-One extra `[mail]` limit applies to MCP sends:
+One extra `[messages]` limit applies to MCP sends:
 
 ```toml
-[mail]
+[messages]
 rate_limit_per_instance = 60 # sends and replies per agent instance per rate_window_secs
 ```
 
@@ -32,18 +32,19 @@ endpoint checks, in order:
 2. `authorize_mcp_bearer`: engine signature and issuer, `aud` equal to the resource,
    `token_use = access`, a `did:web:` subject, and an instance that is still `active`.
 3. The token's `tenant_id` and `instance_id` must match the instance its `sub` resolves to.
-4. The token's scope must include `mail`, else `403` with `error="insufficient_scope"`.
+4. The token's scope must include `messages` (or the older `mail`), else `403` with
+   `error="insufficient_scope"`.
 
 A missing or failing token gets
 
 ```
 401 Unauthorized
-WWW-Authenticate: Bearer error="invalid_token", scope="mail",
+WWW-Authenticate: Bearer error="invalid_token", scope="messages",
   resource_metadata="https://agentid.rs/.well-known/oauth-protected-resource/mcp"
 ```
 
 (without `error=` when no token was sent). Revoking the instance makes its unexpired tokens fail
-here on the next request. The caller's mail identity is built from the stored instance (DID, tenant,
+here on the next request. The caller's identity is built from the stored instance (DID, tenant,
 display name); the bearer is never forwarded to the engine API.
 
 ## Transport
@@ -66,24 +67,26 @@ Streamable HTTP, JSON replies only, no sessions. Both protocol eras are served o
 
 ## Tools
 
-| Tool        | Input                                                                                  | Result                                                                                   |
-| ----------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `whoami`    | none                                                                                   | `did`, `name`, `kind`, `tenant_id`, `instance_id`, `blueprint_id`, `client_id`, `scopes` |
-| `directory` | none                                                                                   | `principals[]`: `did`, `name`, `kind`, `tenant_id`, `via` (`tenant_owner` or `tuple`)    |
-| `inbox`     | `limit` (1-100), `cursor`                                                              | `messages[]` (no bodies), `next_cursor`, `unread_count`                                  |
-| `read`      | `id`                                                                                   | `message`: the full envelope; marks a received message read                              |
-| `send`      | `to`, `body`, optional `subject`, `kind`, `body_format`, `idempotency_key`, `ttl_secs` | `id`, `thread_id`, `recipient_did`, `state`, `duplicate`                                 |
-| `reply`     | `id`, `body`, same optional fields                                                     | as `send`, in the parent's thread                                                        |
-| `ack`       | `id`                                                                                   | `id`, `state`, `acked_at`                                                                |
+| Tool            | Input                                                                                                            | Result                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `whoami`        | none                                                                                                             | `did`, `name`, `kind`, `tenant_id`, `instance_id`, `blueprint_id`, `client_id`, `scopes`, `a2a_url`, `card_url` |
+| `directory`     | none                                                                                                             | `principals[]`: `did`, `name`, `kind`, `tenant_id`, `via` (`tenant_owner` or `tuple`), `a2a_url`                |
+| `inbox`         | `limit` (1-100), `cursor`                                                                                        | `messages[]` (no bodies; `task_state`, `part_count`, `has_files`, `total_bytes`), `next_cursor`, `unread_count` |
+| `read`          | `id`                                                                                                             | `message`: the full envelope with `parts` and `task`; marks a received message read                             |
+| `send`          | `to`, exactly one of `body` or `parts`, optional `subject`, `kind`, `body_format`, `idempotency_key`, `ttl_secs` | `id`, `thread_id`, `task_id`, `task_state`, `recipient_did`, `state`, `duplicate`                               |
+| `reply`         | `id`, `body` or `parts`, same optional fields, `input_required`                                                  | as `send`, in the parent's thread and task                                                                      |
+| `ack`           | `id`, optional `outcome` (`completed`, `rejected`, `failed`) and `reason`                                        | `id`, `state`, `acked_at`, `task_id`, `task_state`                                                              |
+| `upload_file`   | `content_base64`, optional `filename`, `media_type`                                                              | `blob_id`, `url`, `sha256`, `size`; send `{ "url": <url> }` as a part to attach it                              |
+| `download_file` | `blob_id`                                                                                                        | the file's metadata and `content_base64` (or `too_large_inline`)                                                |
 
 `to` is a DID, or a display name or slug from `directory` inside the agent's own tenant. Each tool
 runs the same function as the REST route, so the grant rules, the per-pair rate limit, hop cap,
-idempotency and audit in [mail.md](mail.md) all apply. `send` and `reply` also count against
+idempotency and audit in [messages.md](messages.md) all apply. `send` and `reply` also count against
 `rate_limit_per_instance` (process-local window), before the grant check.
 
 Every tool declares an `outputSchema`; results come as `structuredContent` plus the same JSON as
-text. Mail refusals (403 not reachable, 404, 409, 413, 422, 429) are tool results with
-`isError: true` and `{"error", "error_description", "status"}`, so the model can correct course.
+text. Refusals (403 not reachable, 404, 409, 413, 422, 429) are tool results with `isError: true`
+and `{"error", "error_description", "status"}`, so the model can correct course.
 
 ### Untrusted content
 

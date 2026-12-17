@@ -205,7 +205,7 @@ async fn view_in_tenant(l: &Lab, user: &str) -> StatusCode {
     let sid = l.world.session(user).await;
     let req = axum::http::Request::builder()
         .uri(format!(
-            "/api/v1/engine/mail/owner/agents/{}/inbox",
+            "/api/v1/engine/messages/owner/agents/{}/inbox",
             l.ada_id
         ))
         .header("cookie", format!("assay_session={sid}"))

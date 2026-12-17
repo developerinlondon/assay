@@ -545,6 +545,14 @@ fn did_document_for(
     if let Some(runtime) = runtime {
         service["agentRuntime"] = json!(runtime);
     }
+    let card = json!({
+        "id": format!("{}#a2a", instance.did),
+        "type": "A2AAgentCard",
+        "serviceEndpoint": format!(
+            "https://{AGENT_DID_DOMAIN}/{}/{}/agent-card.json",
+            instance.tenant_id, instance.slug
+        ),
+    });
     json!({
         "@context": [
             "https://www.w3.org/ns/did/v1",
@@ -553,7 +561,7 @@ fn did_document_for(
         "id": instance.did,
         "assertionMethod": methods,
         "authentication": ids,
-        "service": [service],
+        "service": [service, card],
     })
 }
 
@@ -710,10 +718,32 @@ fn agent_card_for(
         "description": description,
         "version": "1.0.0",
         "skills": skills,
-        "capabilities": { "dispatchable": true, "transport": transport },
-        "supportedInterfaces": [{ "type": transport }],
+        "capabilities": {
+            "dispatchable": true,
+            "transport": transport,
+            "streaming": false,
+            "pushNotifications": true,
+        },
+        "supportedInterfaces": [
+            { "type": transport },
+            {
+                "url": a2a_url(instance),
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0",
+            },
+        ],
+        "defaultInputModes": ["text/plain", "text/markdown", "application/json", "application/octet-stream"],
+        "defaultOutputModes": ["text/plain", "text/markdown", "application/json"],
         "extensions": extensions,
     })
+}
+
+/// The A2A JSON-RPC endpoint AgentID serves for this DID.
+fn a2a_url(instance: &AgentInstance) -> String {
+    format!(
+        "https://{AGENT_DID_DOMAIN}/{}/{}/a2a",
+        instance.tenant_id, instance.slug
+    )
 }
 
 #[cfg(feature = "auth-jwt")]
@@ -2251,6 +2281,11 @@ mod tests {
             doc["service"][0]["serviceEndpoint"],
             json!("https://agentid.rs/usr_a/abc123def456/did.json")
         );
+        assert_eq!(doc["service"][1]["type"], json!("A2AAgentCard"));
+        assert_eq!(
+            doc["service"][1]["serviceEndpoint"],
+            json!("https://agentid.rs/usr_a/abc123def456/agent-card.json")
+        );
     }
 
     #[test]
@@ -2320,6 +2355,16 @@ mod tests {
         assert_eq!(card["skills"], json!([{ "id": "work", "name": "work" }]));
         assert_eq!(card["capabilities"]["transport"], json!("mcp"));
         assert_eq!(card["supportedInterfaces"][0]["type"], json!("mcp"));
+        assert_eq!(
+            card["supportedInterfaces"][1],
+            json!({
+                "url": "https://agentid.rs/usr_a/abc123def456/a2a",
+                "protocolBinding": "JSONRPC",
+                "protocolVersion": "1.0",
+            })
+        );
+        assert_eq!(card["capabilities"]["pushNotifications"], json!(true));
+        assert_eq!(card["capabilities"]["streaming"], json!(false));
         assert_eq!(
             card["extensions"]["did"],
             json!("did:web:agentid.rs:usr_a:abc123def456")

@@ -10,6 +10,8 @@ fn message(sender: &str, recipient: &str, key: Option<&str>) -> Message {
     let id = new_ulid();
     Message {
         thread_id: id.clone(),
+        task_id: id.clone(),
+        message_ref: id.clone(),
         id,
         tenant_id: "usr_a".into(),
         sender_did: sender.into(),
@@ -38,7 +40,7 @@ async fn migrations_are_idempotent() {
             .fetch_all(&w.pool)
             .await
             .unwrap();
-    assert_eq!(versions, [1]);
+    assert_eq!(versions, [assay_mail::schema::MIGRATION_VERSION as i64]);
 }
 
 #[tokio::test]
@@ -47,10 +49,20 @@ async fn a_reused_idempotency_key_stores_one_row_and_returns_the_original() {
     let first = message("did:s", "did:r", Some("k"));
     let second = message("did:s", "did:r", Some("k"));
     assert!(matches!(
-        w.mail.store.insert_message(&first, None).await.unwrap(),
+        w.mail
+            .store
+            .insert_message(&first, &[], None, &Default::default())
+            .await
+            .unwrap(),
         InsertOutcome::Created
     ));
-    match w.mail.store.insert_message(&second, None).await.unwrap() {
+    match w
+        .mail
+        .store
+        .insert_message(&second, &[], None, &Default::default())
+        .await
+        .unwrap()
+    {
         InsertOutcome::Duplicate(prior) => assert_eq!(prior.message.id, first.id),
         InsertOutcome::Created | InsertOutcome::RateLimited => {
             panic!("second insert with the same key must not create")
@@ -70,7 +82,11 @@ async fn a_reused_idempotency_key_stores_one_row_and_returns_the_original() {
     let keyless_b = message("did:s", "did:r", None);
     for m in [&keyless_a, &keyless_b] {
         assert!(matches!(
-            w.mail.store.insert_message(m, None).await.unwrap(),
+            w.mail
+                .store
+                .insert_message(m, &[], None, &Default::default())
+                .await
+                .unwrap(),
             InsertOutcome::Created
         ));
     }
@@ -80,19 +96,26 @@ async fn a_reused_idempotency_key_stores_one_row_and_returns_the_original() {
 async fn read_and_ack_transitions_report_whether_they_moved() {
     let w = World::new().await;
     let m = message("did:s", "did:r", None);
-    w.mail.store.insert_message(&m, None).await.unwrap();
+    w.mail
+        .store
+        .insert_message(&m, &[], None, &Default::default())
+        .await
+        .unwrap();
     let store = &w.mail.store;
-    assert!(store.mark_read(&m.id, "did:r", 1.0).await.unwrap());
+    assert!(store.mark_read(&m.id, "did:r", 1.0, None).await.unwrap());
     assert!(
-        !store.mark_read(&m.id, "did:r", 2.0).await.unwrap(),
+        !store.mark_read(&m.id, "did:r", 2.0, None).await.unwrap(),
         "already read"
     );
     assert!(
-        !store.mark_read(&m.id, "did:other", 2.0).await.unwrap(),
+        !store
+            .mark_read(&m.id, "did:other", 2.0, None)
+            .await
+            .unwrap(),
         "wrong recipient"
     );
-    assert!(store.ack(&m.id, "did:r", 3.0).await.unwrap());
-    assert!(!store.ack(&m.id, "did:r", 4.0).await.unwrap());
+    assert!(store.ack(&m.id, "did:r", 3.0, None).await.unwrap());
+    assert!(!store.ack(&m.id, "did:r", 4.0, None).await.unwrap());
     let got = store.get_message(&m.id).await.unwrap().unwrap();
     assert_eq!(got.delivery.state, "acked");
     assert_eq!(got.delivery.read_at, Some(1.0));
@@ -103,8 +126,12 @@ async fn read_and_ack_transitions_report_whether_they_moved() {
 async fn acking_an_unread_message_also_marks_it_read() {
     let w = World::new().await;
     let m = message("did:s", "did:r", None);
-    w.mail.store.insert_message(&m, None).await.unwrap();
-    w.mail.store.ack(&m.id, "did:r", 5.0).await.unwrap();
+    w.mail
+        .store
+        .insert_message(&m, &[], None, &Default::default())
+        .await
+        .unwrap();
+    w.mail.store.ack(&m.id, "did:r", 5.0, None).await.unwrap();
     let got = w.mail.store.get_message(&m.id).await.unwrap().unwrap();
     assert_eq!(got.delivery.read_at, Some(5.0));
 }
@@ -114,7 +141,11 @@ async fn inbox_cursor_resumes_after_the_given_row() {
     let w = World::new().await;
     let msgs: Vec<Message> = (0..3).map(|_| message("did:s", "did:r", None)).collect();
     for m in &msgs {
-        w.mail.store.insert_message(m, None).await.unwrap();
+        w.mail
+            .store
+            .insert_message(m, &[], None, &Default::default())
+            .await
+            .unwrap();
     }
     let cursor = InboxCursor {
         rank: 0,
@@ -137,19 +168,31 @@ async fn the_pair_limit_is_checked_inside_the_insert() {
     for _ in 0..2 {
         let m = message("did:s", "did:r", None);
         assert!(matches!(
-            w.mail.store.insert_message(&m, rate).await.unwrap(),
+            w.mail
+                .store
+                .insert_message(&m, &[], rate, &Default::default())
+                .await
+                .unwrap(),
             InsertOutcome::Created
         ));
     }
     let over = message("did:s", "did:r", None);
     assert!(matches!(
-        w.mail.store.insert_message(&over, rate).await.unwrap(),
+        w.mail
+            .store
+            .insert_message(&over, &[], rate, &Default::default())
+            .await
+            .unwrap(),
         InsertOutcome::RateLimited
     ));
     assert!(w.mail.store.get_message(&over.id).await.unwrap().is_none());
     let other = message("did:s", "did:other", None);
     assert!(matches!(
-        w.mail.store.insert_message(&other, rate).await.unwrap(),
+        w.mail
+            .store
+            .insert_message(&other, &[], rate, &Default::default())
+            .await
+            .unwrap(),
         InsertOutcome::Created
     ));
 }
@@ -186,7 +229,11 @@ async fn purge_removes_long_expired_messages_with_their_deliveries_and_old_audit
     let mut live = message("did:s", "did:r", None);
     live.expires_at = Some(5000.0);
     for m in [&gone, &grace, &live] {
-        w.mail.store.insert_message(m, None).await.unwrap();
+        w.mail
+            .store
+            .insert_message(m, &[], None, &Default::default())
+            .await
+            .unwrap();
     }
     sqlx::query("UPDATE mail.audit SET ts = 1.0 WHERE message_id = ?")
         .bind(&gone.id)
@@ -206,4 +253,81 @@ async fn purge_removes_long_expired_messages_with_their_deliveries_and_old_audit
         .await
         .unwrap();
     assert_eq!(deliveries, 2);
+}
+
+/// A V1 row: message and delivery only, as written before parts and tasks.
+async fn v1_row(w: &World, id: &str, in_reply_to: Option<&str>, thread: &str, state: &str) {
+    sqlx::query(
+        "INSERT INTO mail.messages (id, tenant_id, sender_did, recipient_did, \
+         recipient_tenant_id, thread_id, in_reply_to, kind, subject, body, body_format, \
+         hop_count, created_at) VALUES (?, 'usr_a', 'did:s', 'did:r', 'usr_a', ?, ?, \
+         'message', '', 'v1 body', 'markdown', 0, 1.0)",
+    )
+    .bind(id)
+    .bind(thread)
+    .bind(in_reply_to)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO mail.deliveries (message_id, recipient_did, state, created_at) \
+         VALUES (?, 'did:r', ?, 1.0)",
+    )
+    .bind(id)
+    .bind(state)
+    .execute(&w.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn v2_backfills_parts_tasks_and_refs_for_v1_messages_once() {
+    let w = World::new().await;
+    let ids: Vec<String> = (0..4).map(|_| new_ulid()).collect();
+    v1_row(&w, &ids[0], None, &ids[0], "unread").await;
+    v1_row(&w, &ids[1], None, &ids[1], "read").await;
+    v1_row(&w, &ids[2], None, &ids[2], "acked").await;
+    v1_row(&w, &ids[3], Some(&ids[2]), &ids[2], "unread").await;
+    for _ in 0..2 {
+        assay_mail::schema::migrate_sqlite(&w.pool).await.unwrap();
+    }
+    let states: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, state FROM mail.tasks ORDER BY id")
+            .fetch_all(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        states,
+        [
+            (ids[0].clone(), "submitted".to_string()),
+            (ids[1].clone(), "working".to_string()),
+            (ids[2].clone(), "completed".to_string()),
+        ],
+        "one task per root, state from its delivery; replies open none"
+    );
+    let parts: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT message_id, text, media_type FROM mail.parts ORDER BY message_id")
+            .fetch_all(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        parts.len(),
+        4,
+        "exactly one part per message, even after a rerun"
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|(_, t, m)| t == "v1 body" && m == "text/markdown")
+    );
+    let reply_task: String =
+        sqlx::query_scalar("SELECT task_id FROM mail.message_refs WHERE message_id = ?")
+            .bind(&ids[3])
+            .fetch_one(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(reply_task, ids[2], "a reply belongs to its root's task");
+    let stored = w.mail.store.get_message(&ids[3]).await.unwrap().unwrap();
+    assert_eq!(stored.task.id, ids[2]);
+    assert_eq!(stored.parts[0].text.as_deref(), Some("v1 body"));
 }

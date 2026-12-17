@@ -16,6 +16,11 @@ struct Engine {
 
 impl Engine {
     fn spawn(auto_enable: &str) -> Self {
+        Self::spawn_with(auto_enable, "")
+    }
+
+    /// `auth_extra` lines go into the `[auth]` table.
+    fn spawn_with(auto_enable: &str, auth_extra: &str) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -38,6 +43,7 @@ path = "{db}"
 
 [auth]
 admin_api_keys = ["{ADMIN_KEY}"]
+{auth_extra}
 
 [vault.sealing]
 allow_plaintext_kek = true
@@ -124,7 +130,7 @@ async fn mail_is_off_by_default() {
             .contains(&"mail".to_string())
     );
     let r = client
-        .get(engine.url("/api/v1/engine/mail/inbox"))
+        .get(engine.url("/api/v1/engine/messages/inbox"))
         .send()
         .await
         .unwrap();
@@ -148,14 +154,14 @@ async fn enabled_mail_authenticates_principals_not_the_admin_key() {
     );
 
     let anonymous = client
-        .get(engine.url("/api/v1/engine/mail/inbox"))
+        .get(engine.url("/api/v1/engine/messages/inbox"))
         .send()
         .await
         .unwrap();
     assert_eq!(anonymous.status(), 401);
 
     let admin = client
-        .get(engine.url("/api/v1/engine/mail/inbox"))
+        .get(engine.url("/api/v1/engine/messages/inbox"))
         .bearer_auth(ADMIN_KEY)
         .send()
         .await
@@ -191,7 +197,7 @@ resource = "https://agentid.rs/mcp"
     assert_eq!(anonymous.status(), 401);
     assert_eq!(
         anonymous.headers()["www-authenticate"],
-        "Bearer scope=\"mail\", resource_metadata=\"https://agentid.rs/.well-known/oauth-protected-resource/mcp\""
+        "Bearer scope=\"messages mail\", resource_metadata=\"https://agentid.rs/.well-known/oauth-protected-resource/mcp\""
     );
 
     let metadata: serde_json::Value = client
@@ -217,4 +223,91 @@ async fn the_mcp_endpoint_is_absent_until_the_resource_is_configured() {
         .await
         .unwrap();
     assert_eq!(r.status(), 404);
+}
+
+async fn preflight(
+    client: &reqwest::Client,
+    url: &str,
+    origin: &str,
+    method: &str,
+    headers: &str,
+) -> reqwest::Response {
+    client
+        .request(reqwest::Method::OPTIONS, url)
+        .header("origin", origin)
+        .header("access-control-request-method", method)
+        .header("access-control-request-headers", headers)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may() {
+    let engine = Engine::spawn_with(
+        r#"auto_enable_modules = ["mail"]"#,
+        r#"cors_allowed_origins = ["https://agentid.rs"]"#,
+    );
+    let client = reqwest::Client::new();
+    engine.wait_ready(&client).await;
+    let allow = |r: &reqwest::Response, h: &str| {
+        r.headers()
+            .get(h)
+            .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+
+    let auth = preflight(
+        &client,
+        &engine.url("/api/v1/engine/auth/groups/g1"),
+        "https://agentid.rs",
+        "PATCH",
+        "content-type,x-agentid-tenant",
+    )
+    .await;
+    assert!(auth.status().is_success(), "{}", auth.status());
+    assert_eq!(
+        allow(&auth, "access-control-allow-origin"),
+        "https://agentid.rs"
+    );
+    assert_eq!(allow(&auth, "access-control-allow-credentials"), "true");
+    assert!(allow(&auth, "access-control-allow-methods").contains("patch"));
+    assert!(allow(&auth, "access-control-allow-headers").contains("x-agentid-tenant"));
+
+    let messages = preflight(
+        &client,
+        &engine.url("/api/v1/engine/messages/owner/unread"),
+        "https://agentid.rs",
+        "GET",
+        "x-agentid-tenant",
+    )
+    .await;
+    assert!(messages.status().is_success(), "{}", messages.status());
+    assert_eq!(
+        allow(&messages, "access-control-allow-origin"),
+        "https://agentid.rs"
+    );
+
+    for url in [
+        "/api/v1/engine/auth/whoami",
+        "/api/v1/engine/messages/inbox",
+    ] {
+        let evil = preflight(&client, &engine.url(url), "https://evil.example", "GET", "").await;
+        assert!(
+            evil.headers().get("access-control-allow-origin").is_none(),
+            "{url}"
+        );
+    }
+
+    let get = client
+        .get(engine.url("/api/v1/engine/messages/inbox"))
+        .header("origin", "https://agentid.rs")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        allow(&get, "access-control-allow-origin"),
+        "https://agentid.rs"
+    );
+    assert_eq!(allow(&get, "access-control-allow-credentials"), "true");
 }

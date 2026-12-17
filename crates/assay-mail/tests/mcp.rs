@@ -332,7 +332,9 @@ async fn legacy_clients_initialize_and_list_seven_tools() {
             "read",
             "send",
             "reply",
-            "ack"
+            "ack",
+            "upload_file",
+            "download_file"
         ]
     );
 }
@@ -541,7 +543,7 @@ async fn an_mcp_agent_exchanges_mail_with_its_owner_end_to_end() {
 
     let ack = l.world.tool(t, "ack", json!({ "id": answer_id })).await;
     assert_eq!(ok(&ack)["state"], "acked");
-    assert_eq!(l.world.events("mail.acked").await.len(), 1);
+    assert_eq!(l.world.events("messages.acked").await.len(), 1);
 }
 
 #[tokio::test]

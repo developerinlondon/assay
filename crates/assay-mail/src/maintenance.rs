@@ -23,10 +23,11 @@ pub fn spawn_maintenance(ctx: &MailCtx) -> tokio::task::JoinHandle<()> {
                 )
                 .await
             {
-                Ok(stats) if stats.messages + stats.audit > 0 => {
+                Ok(stats) if stats.messages + stats.audit + stats.blobs > 0 => {
                     tracing::info!(
                         messages = stats.messages,
                         audit = stats.audit,
+                        blobs = stats.blobs,
                         "mail: purged expired rows"
                     );
                 }

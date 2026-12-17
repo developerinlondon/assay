@@ -169,11 +169,12 @@ async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<E
 
     #[cfg(feature = "mail")]
     let mail_ctx = build_mail_ctx(
-        &cfg.mail,
+        &cfg,
         &b.modules,
         std::sync::Arc::new(assay_mail::store::PostgresMailStore::new(b.pool.clone())),
         &b.bus,
-    );
+        &auth_ctx,
+    )?;
 
     compose(
         cfg,
@@ -218,11 +219,12 @@ async fn build_sqlite(
 
     #[cfg(feature = "mail")]
     let mail_ctx = build_mail_ctx(
-        &cfg.mail,
+        &cfg,
         &b.modules,
         std::sync::Arc::new(assay_mail::store::SqliteMailStore::new(b.pool.clone())),
         &b.bus,
-    );
+        &auth_ctx,
+    )?;
 
     compose(
         cfg,
@@ -239,32 +241,55 @@ async fn build_sqlite(
     .await
 }
 
-/// Mail context, present only when the `mail` module row is enabled.
+/// Messages context, present only when the `mail` module row is enabled.
+/// A delivery key that is configured but unreadable stops the boot.
 #[cfg(feature = "mail")]
 fn build_mail_ctx(
-    cfg: &crate::config::MailConfig,
+    cfg: &crate::config::EngineConfig,
     modules: &[String],
     store: std::sync::Arc<dyn assay_mail::store::MailStore>,
     bus: &Arc<dyn EngineEventBus>,
-) -> Option<assay_mail::MailCtx> {
+    auth: &assay_auth::AuthCtx,
+) -> anyhow::Result<Option<assay_mail::MailCtx>> {
     if !modules.iter().any(|m| m == "mail") {
-        return None;
+        return Ok(None);
     }
+    let m = &cfg.messages;
     let limits = assay_mail::MailLimits {
-        max_body_bytes: cfg.max_body_bytes,
-        hop_cap: cfg.hop_cap,
-        rate_limit_per_pair: cfg.rate_limit_per_pair,
-        rate_limit_per_instance: cfg.rate_limit_per_instance,
-        rate_window_secs: cfg.rate_window_secs,
-        default_ttl_secs: cfg.default_ttl_secs,
-        max_page_size: cfg.max_page_size,
-        purge_grace_secs: cfg.purge_grace_secs,
-        audit_retention_secs: cfg.audit_retention_secs,
-        purge_interval_secs: cfg.purge_interval_secs,
+        max_body_bytes: m.max_body_bytes,
+        max_message_bytes: m.max_message_bytes,
+        max_inline_part_bytes: m.max_inline_part_bytes,
+        max_parts: m.max_parts,
+        max_file_bytes: m.max_file_bytes,
+        tenant_blob_quota_bytes: m.tenant_blob_quota_bytes,
+        unreferenced_blob_ttl_secs: m.unreferenced_blob_ttl_secs,
+        a2a_blocking_wait_secs: m.a2a_blocking_wait_secs,
+        hop_cap: m.hop_cap,
+        rate_limit_per_pair: m.rate_limit_per_pair,
+        rate_limit_per_instance: m.rate_limit_per_instance,
+        rate_window_secs: m.rate_window_secs,
+        default_ttl_secs: m.default_ttl_secs,
+        max_page_size: m.max_page_size,
+        purge_grace_secs: m.purge_grace_secs,
+        audit_retention_secs: m.audit_retention_secs,
+        purge_interval_secs: m.purge_interval_secs,
+        ..assay_mail::MailLimits::default()
     };
-    let ctx = assay_mail::MailCtx::new(store, Arc::clone(bus), limits);
+    let mut ctx = assay_mail::MailCtx::new(store, Arc::clone(bus), limits)
+        .with_public_base(m.public_url.as_deref().unwrap_or(&cfg.server.public_url))
+        .with_auth(auth.clone())
+        .with_allowed_origins(&cfg.auth.cors_allowed_origins);
+    if let Some(key) = m.delivery_key()? {
+        let mut secrets = assay_mail::outbound::SecretBox::from_encoded(&key)?;
+        for previous in m.previous_delivery_keys()? {
+            secrets = secrets.with_previous_encoded(&previous)?;
+        }
+        let guard = assay_mail::outbound::Guard::new(&m.outbound_allow_origins);
+        ctx = ctx.with_delivery(assay_mail::DeliveryCtx::new(secrets, guard));
+    }
     assay_mail::spawn_maintenance(&ctx);
-    Some(ctx)
+    assay_mail::spawn_delivery(&ctx);
+    Ok(Some(ctx))
 }
 
 /// Common composition step shared between PG + SQLite paths.

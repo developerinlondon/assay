@@ -4,25 +4,20 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use assay_auth::AuthCtx;
-use assay_auth::console::routes::audit::{Event, record};
 use assay_auth::state::AdminApiKeys;
 
 use super::error::{ApiError, api_error, api_error_code, internal, rate_limited};
 use super::flatten;
-use crate::events::publish;
-use crate::ids::{new_ulid, now_secs};
-use crate::principal::{
-    Principal, authorize_send, caller_principal, parse_did, resolve_did, tenant_principals,
-};
-use crate::types::{
-    BODY_FORMATS, InsertOutcome, KINDS, MIN_TTL_SECS, MailCtx, Message, RateLimit, Stored,
-};
+use crate::deliver::{Accepted, Outgoing, Placement, SendError, deliver, deny};
+use crate::parts::{self, Part, PartError, media_type_for_format};
+use crate::principal::{Principal, caller_principal, parse_did, resolve_did, tenant_principals};
+use crate::types::{BODY_FORMATS, KINDS, MIN_TTL_SECS, MailCtx};
 
 const MAX_SUBJECT_CHARS: usize = 256;
-const MAX_KEY_CHARS: usize = 128;
+pub(crate) const MAX_KEY_CHARS: usize = 128;
 
 #[derive(Debug, Deserialize)]
 pub struct SendBody {
@@ -37,17 +32,25 @@ pub struct SendBody {
 #[derive(Debug, Deserialize)]
 pub struct Content {
     #[serde(default = "default_kind")]
-    kind: String,
+    pub(crate) kind: String,
     #[serde(default)]
-    subject: Option<String>,
-    body: String,
+    pub(crate) subject: Option<String>,
+    /// Shorthand for one text part. Exactly one of `body` / `parts`.
+    #[serde(default)]
+    pub(crate) body: Option<String>,
     #[serde(default = "default_format")]
-    body_format: String,
+    pub(crate) body_format: String,
+    /// A2A v1.0 parts.
     #[serde(default)]
-    idempotency_key: Option<String>,
+    pub(crate) parts: Option<Vec<Value>>,
+    #[serde(default)]
+    pub(crate) idempotency_key: Option<String>,
     /// Seconds until the message expires; capped at the configured default.
     #[serde(default)]
-    ttl_secs: Option<u64>,
+    pub(crate) ttl_secs: Option<u64>,
+    /// On a reply from a task's recipient: the task now needs the sender's input.
+    #[serde(default)]
+    pub(crate) input_required: bool,
 }
 
 fn default_kind() -> String {
@@ -58,77 +61,128 @@ fn default_format() -> String {
     "text".to_string()
 }
 
-struct Outgoing<'a> {
-    sender: &'a Principal,
-    recipient: &'a Principal,
-    content: &'a Content,
-    subject: String,
-    parent: Option<&'a Stored>,
-    idempotency_key: Option<String>,
+pub(crate) fn part_error(e: PartError) -> SendError {
+    match e {
+        PartError::Invalid(why) => SendError::Invalid(why),
+        PartError::TooLarge(why) => SendError::TooLarge(why),
+    }
 }
 
-fn validate(content: &Content, ctx: &MailCtx) -> Result<(), Box<Response>> {
+/// Validate the content and turn it into parts.
+pub(crate) fn content_parts(content: &Content, ctx: &MailCtx) -> Result<Vec<Part>, SendError> {
     if !KINDS.contains(&content.kind.as_str()) {
-        return Err(api_error(
-            ApiError::BadRequest,
-            &format!("kind must be one of {}", KINDS.join(", ")),
-        ));
-    }
-    if !BODY_FORMATS.contains(&content.body_format.as_str()) {
-        return Err(api_error(
-            ApiError::BadRequest,
-            &format!("body_format must be one of {}", BODY_FORMATS.join(", ")),
-        ));
-    }
-    if content.body.len() > ctx.limits.max_body_bytes {
-        return Err(api_error(
-            ApiError::PayloadTooLarge,
-            &format!("body exceeds {} bytes", ctx.limits.max_body_bytes),
-        ));
+        return Err(SendError::Invalid(format!(
+            "kind must be one of {}",
+            KINDS.join(", ")
+        )));
     }
     if content
         .subject
         .as_deref()
         .is_some_and(|s| s.chars().count() > MAX_SUBJECT_CHARS)
     {
-        return Err(api_error(
-            ApiError::BadRequest,
-            &format!("subject exceeds {MAX_SUBJECT_CHARS} characters"),
-        ));
+        return Err(SendError::Invalid(format!(
+            "subject exceeds {MAX_SUBJECT_CHARS} characters"
+        )));
     }
     if content.ttl_secs.is_some_and(|t| t < MIN_TTL_SECS) {
-        return Err(api_error(
-            ApiError::BadRequest,
-            &format!("ttl_secs must be at least {MIN_TTL_SECS}"),
-        ));
+        return Err(SendError::Invalid(format!(
+            "ttl_secs must be at least {MIN_TTL_SECS}"
+        )));
     }
     let key = content.idempotency_key.as_deref();
     if key.is_some_and(|k| k.is_empty() || k.chars().count() > MAX_KEY_CHARS) {
-        return Err(api_error(
-            ApiError::BadRequest,
-            &format!("idempotency_key must be 1-{MAX_KEY_CHARS} characters"),
-        ));
+        return Err(SendError::Invalid(format!(
+            "idempotency_key must be 1-{MAX_KEY_CHARS} characters"
+        )));
+    }
+    match (&content.body, &content.parts) {
+        (Some(body), None) => {
+            if !BODY_FORMATS.contains(&content.body_format.as_str()) {
+                return Err(SendError::Invalid(format!(
+                    "body_format must be one of {}",
+                    BODY_FORMATS.join(", ")
+                )));
+            }
+            if body.len() > ctx.limits.max_body_bytes {
+                return Err(SendError::TooLarge(format!(
+                    "body exceeds {} bytes",
+                    ctx.limits.max_body_bytes
+                )));
+            }
+            Ok(vec![Part::text(
+                body,
+                media_type_for_format(&content.body_format),
+            )])
+        }
+        (None, Some(values)) => {
+            parts::parse_all(values, &ctx.limits, ctx.base()).map_err(part_error)
+        }
+        _ => Err(SendError::Invalid(
+            "provide exactly one of body or parts".into(),
+        )),
+    }
+}
+
+/// Fill blob references from the blob record. Only the uploader may
+/// reference a blob; anything else is refused as if the id were wrong.
+pub(crate) async fn bind_blobs(
+    ctx: &MailCtx,
+    sender: &Principal,
+    parts: &mut [Part],
+) -> Result<(), SendError> {
+    for part in parts.iter_mut().filter(|p| p.blob_id.is_some()) {
+        let id = part.blob_id.clone().unwrap_or_default();
+        let blob = ctx
+            .store
+            .get_blob(&id, false)
+            .await
+            .map_err(|e| SendError::Internal(format!("load blob: {e}")))?
+            .filter(|b| b.uploader_did == sender.did)
+            .ok_or_else(|| SendError::Invalid("unknown blob reference".into()))?;
+        part.url = Some(format!("{}{}{}", ctx.base(), parts::BLOB_PATH, blob.id));
+        part.sha256 = Some(blob.sha256);
+        part.size_bytes = blob.size_bytes;
+        part.media_type = part.media_type.take().or(Some(blob.media_type));
+        part.filename = part.filename.take().or(blob.filename);
     }
     Ok(())
 }
 
-fn same_payload(existing: &Message, out: &Outgoing<'_>) -> bool {
-    let (content, subject) = (out.content, out.subject.as_str());
-    existing.recipient_did == out.recipient.did
-        && existing.in_reply_to.as_deref() == out.parent.map(|p| p.message.id.as_str())
-        && existing.kind == content.kind
-        && existing.subject == subject
-        && existing.body == content.body
-        && existing.body_format == content.body_format
+pub(crate) fn error_response(e: SendError) -> Box<Response> {
+    match e {
+        SendError::Invalid(why) => api_error(ApiError::BadRequest, &why),
+        SendError::NotFound(why) => api_error(ApiError::NotFound, why),
+        SendError::NotReachable => api_error(ApiError::Forbidden, "recipient not reachable"),
+        SendError::HopLimit { depth, cap } => api_error_code(
+            ApiError::Unprocessable,
+            "hop_limit_exceeded",
+            &format!("reply chain is already {depth} hops deep (cap {cap})"),
+        ),
+        SendError::RateLimited { retry_after } => rate_limited(retry_after),
+        SendError::TooLarge(why) => api_error(ApiError::PayloadTooLarge, &why),
+        SendError::IdempotencyReused => api_error_code(
+            ApiError::Conflict,
+            "idempotency_key_reused",
+            "this idempotency_key was already used for a different message",
+        ),
+        SendError::TaskClosed => api_error_code(
+            ApiError::Conflict,
+            "task_closed",
+            "the task is finished; start a new one",
+        ),
+        SendError::Internal(why) => internal(&why, &anyhow::anyhow!("send failed")),
+    }
 }
 
-async fn resolve_recipient(
+pub(crate) async fn resolve_recipient(
     ctx: &MailCtx,
     auth: &AuthCtx,
     sender: &Principal,
-    body: &SendBody,
+    to_did: Option<&str>,
+    to_name: Option<&str>,
 ) -> Result<Principal, Box<Response>> {
-    match (body.to_did.as_deref(), body.to_name.as_deref()) {
+    match (to_did, to_name) {
         (Some(did), None) => {
             let found = resolve_did(auth, did)
                 .await
@@ -141,7 +195,9 @@ async fn resolve_recipient(
             if parse_did(did).is_some_and(|(tenant, _)| tenant == sender.tenant_id) {
                 return Err(api_error(ApiError::NotFound, "recipient not found"));
             }
-            Err(deny(ctx, auth, sender, "(unresolved)").await)
+            Err(error_response(
+                deny(ctx, auth, sender, "(unresolved)").await,
+            ))
         }
         (None, Some(name)) => resolve_by_name(auth, sender, name).await,
         _ => Err(api_error(
@@ -180,200 +236,26 @@ async fn resolve_by_name(
     }
 }
 
-fn enforce_hop_cap(ctx: &MailCtx, out: &Outgoing<'_>) -> Result<(), Box<Response>> {
-    if let Some(parent) = out.parent
-        && parent.message.hop_count + 1 > ctx.limits.hop_cap
-    {
-        return Err(api_error_code(
-            ApiError::Unprocessable,
-            "hop_limit_exceeded",
-            &format!(
-                "reply chain is already {} hops deep (cap {})",
-                parent.message.hop_count, ctx.limits.hop_cap
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// The one refusal for "no such recipient" and "not granted", audited once
-/// per sender, recipient and window.
-async fn deny(
-    ctx: &MailCtx,
-    auth: &AuthCtx,
-    sender: &Principal,
-    recipient_did: &str,
-) -> Box<Response> {
-    let sender_did = sender.did.as_str();
-    tenant_audit(auth, sender, recipient_did, |e| {
-        e.denied().collapse(
-            &format!("mail:{sender_did}:{recipient_did}"),
-            ctx.limits.rate_window_secs as f64,
-        )
-    })
-    .await;
-    tracing::warn!(
-        sender = sender_did,
-        recipient = recipient_did,
-        "mail: send denied"
-    );
-    if let Err(e) = ctx
-        .store
-        .audit_denied(
-            sender_did,
-            recipient_did,
-            now_secs(),
-            ctx.limits.rate_window_secs,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "mail: could not audit a denied send");
-    }
-    api_error(ApiError::Forbidden, "recipient not reachable")
-}
-
-/// The sender's tenant feed: one row per message sent, one collapsed row
-/// per refused sender and recipient pair.
-async fn tenant_audit(
-    auth: &AuthCtx,
-    sender: &Principal,
-    recipient_did: &str,
-    shape: impl FnOnce(Event) -> Event,
-) {
-    let mut event =
-        Event::new(&sender.tenant_id, "message", "mail.send", &sender.did).subject(recipient_did);
-    if !sender.is_owner() {
-        event = event.agent(&sender.did);
-    }
-    record(auth, shape(event)).await;
-}
-
-fn build_message(ctx: &MailCtx, out: &Outgoing<'_>) -> Message {
-    let id = new_ulid();
-    let now = now_secs();
-    let default_ttl = ctx.limits.default_ttl_secs;
-    let ttl = out
-        .content
-        .ttl_secs
-        .map_or(default_ttl, |t| t.min(default_ttl));
-    Message {
-        thread_id: out
-            .parent
-            .map_or_else(|| id.clone(), |p| p.message.thread_id.clone()),
-        in_reply_to: out.parent.map(|p| p.message.id.clone()),
-        hop_count: out.parent.map_or(0, |p| p.message.hop_count + 1),
-        id,
-        tenant_id: out.sender.tenant_id.clone(),
-        sender_did: out.sender.did.clone(),
-        recipient_did: out.recipient.did.clone(),
-        recipient_tenant_id: out.recipient.tenant_id.clone(),
-        kind: out.content.kind.clone(),
-        subject: out.subject.clone(),
-        body: out.content.body.clone(),
-        body_format: out.content.body_format.clone(),
-        idempotency_key: out.idempotency_key.clone(),
-        expires_at: Some(now + ttl as f64),
-        created_at: now,
-    }
-}
-
-fn accepted(stored: &Stored, duplicate: bool) -> Response {
-    let status = if duplicate {
+pub(crate) fn accepted(a: &Accepted) -> Response {
+    let status = if a.duplicate {
         StatusCode::OK
     } else {
         StatusCode::CREATED
     };
-    let m = &stored.message;
+    let m = &a.stored.message;
     (
         status,
         Json(json!({
             "id": m.id,
             "thread_id": m.thread_id,
+            "task_id": m.task_id,
+            "task_state": a.stored.task.state,
             "recipient_did": m.recipient_did,
-            "state": stored.delivery.state,
-            "duplicate": duplicate,
+            "state": a.stored.delivery.state,
+            "duplicate": a.duplicate,
         })),
     )
         .into_response()
-}
-
-fn idempotency_conflict() -> Box<Response> {
-    api_error_code(
-        ApiError::Conflict,
-        "idempotency_key_reused",
-        "this idempotency_key was already used for a different message",
-    )
-}
-
-/// Authorise, limit, store and announce one outgoing message.
-async fn deliver(
-    ctx: &MailCtx,
-    auth: &AuthCtx,
-    out: Outgoing<'_>,
-) -> Result<Response, Box<Response>> {
-    if out.sender.did == out.recipient.did {
-        return Err(api_error(
-            ApiError::BadRequest,
-            "cannot send mail to yourself",
-        ));
-    }
-    let granted = authorize_send(auth, out.sender, out.recipient)
-        .await
-        .map_err(|e| internal("check message_send grant", &e))?;
-    if granted.is_none() {
-        return Err(deny(ctx, auth, out.sender, &out.recipient.did).await);
-    }
-    if let Some(key) = out.idempotency_key.as_deref()
-        && let Some(prior) = ctx
-            .store
-            .get_by_idempotency_key(&out.sender.did, key)
-            .await
-            .map_err(|e| internal("look up idempotency key", &e))?
-    {
-        return if same_payload(&prior.message, &out) {
-            Ok(accepted(&prior, true))
-        } else {
-            Err(idempotency_conflict())
-        };
-    }
-    enforce_hop_cap(ctx, &out)?;
-    let message = build_message(ctx, &out);
-    let rate = RateLimit {
-        since: now_secs() - ctx.limits.rate_window_secs as f64,
-        max: ctx.limits.rate_limit_per_pair,
-    };
-    match ctx
-        .store
-        .insert_message(&message, Some(rate))
-        .await
-        .map_err(|e| internal("store message", &e))?
-    {
-        InsertOutcome::RateLimited => Err(rate_limited(ctx.limits.rate_window_secs)),
-        InsertOutcome::Duplicate(prior) => {
-            if same_payload(&prior.message, &out) {
-                Ok(accepted(&prior, true))
-            } else {
-                Err(idempotency_conflict())
-            }
-        }
-        InsertOutcome::Created => {
-            publish(ctx, "mail.delivered", &message).await;
-            let id = message.id.clone();
-            tenant_audit(auth, out.sender, &message.recipient_did, |e| {
-                e.detail(json!({ "message_id": id }))
-            })
-            .await;
-            let stored = Stored {
-                message,
-                delivery: crate::types::Delivery {
-                    state: crate::types::STATE_UNREAD.to_string(),
-                    read_at: None,
-                    acked_at: None,
-                },
-            };
-            Ok(accepted(&stored, false))
-        }
-    }
 }
 
 pub(super) async fn send(
@@ -397,6 +279,28 @@ async fn send_inner(
     send_as(ctx, auth, &sender, body).await
 }
 
+fn outgoing<'a>(
+    sender: &'a Principal,
+    recipient: &'a Principal,
+    content: Content,
+    parts: Vec<Part>,
+    subject: String,
+    placement: Placement<'a>,
+) -> Outgoing<'a> {
+    Outgoing {
+        sender,
+        recipient,
+        kind: content.kind,
+        subject,
+        parts,
+        placement,
+        idempotency_key: content.idempotency_key,
+        message_ref: None,
+        ttl_secs: content.ttl_secs,
+        input_required: content.input_required,
+    }
+}
+
 /// Send as `sender`, an already-authenticated principal.
 pub(crate) async fn send_as(
     ctx: &MailCtx,
@@ -404,17 +308,31 @@ pub(crate) async fn send_as(
     sender: &Principal,
     body: SendBody,
 ) -> Result<Response, Box<Response>> {
-    validate(&body.content, ctx)?;
-    let recipient = resolve_recipient(ctx, auth, sender, &body).await?;
-    let out = Outgoing {
+    let mut parts = content_parts(&body.content, ctx).map_err(error_response)?;
+    let recipient = resolve_recipient(
+        ctx,
+        auth,
         sender,
-        recipient: &recipient,
-        content: &body.content,
-        subject: body.content.subject.clone().unwrap_or_default(),
-        parent: None,
-        idempotency_key: body.content.idempotency_key.clone(),
-    };
-    deliver(ctx, auth, out).await
+        body.to_did.as_deref(),
+        body.to_name.as_deref(),
+    )
+    .await?;
+    bind_blobs(ctx, sender, &mut parts)
+        .await
+        .map_err(error_response)?;
+    let subject = body.content.subject.clone().unwrap_or_default();
+    let out = outgoing(
+        sender,
+        &recipient,
+        body.content,
+        parts,
+        subject,
+        Placement::Fresh,
+    );
+    deliver(ctx, auth, out)
+        .await
+        .map(|a| accepted(&a))
+        .map_err(error_response)
 }
 
 pub(super) async fn reply(
@@ -448,7 +366,7 @@ pub(crate) async fn reply_as(
     id: &str,
     content: Content,
 ) -> Result<Response, Box<Response>> {
-    validate(&content, ctx)?;
+    let mut parts = content_parts(&content, ctx).map_err(error_response)?;
     let parent = super::read::visible_message(ctx, sender, id).await?;
     let other = if parent.message.sender_did == sender.did {
         &parent.message.recipient_did
@@ -459,22 +377,25 @@ pub(crate) async fn reply_as(
         .await
         .map_err(|e| internal("resolve reply recipient", &e))?
         .ok_or_else(|| api_error(ApiError::NotFound, "the other party no longer exists"))?;
+    bind_blobs(ctx, sender, &mut parts)
+        .await
+        .map_err(error_response)?;
     let subject = content
         .subject
         .clone()
         .unwrap_or_else(|| reply_subject(&parent.message.subject));
-    let out = Outgoing {
-        sender,
-        recipient: &recipient,
-        content: &content,
-        subject,
-        parent: Some(&parent),
-        idempotency_key: content.idempotency_key.clone(),
+    let placement = Placement::Reply {
+        parent: &parent,
+        strict: false,
     };
-    deliver(ctx, auth, out).await
+    let out = outgoing(sender, &recipient, content, parts, subject, placement);
+    deliver(ctx, auth, out)
+        .await
+        .map(|a| accepted(&a))
+        .map_err(error_response)
 }
 
-fn reply_subject(parent_subject: &str) -> String {
+pub(crate) fn reply_subject(parent_subject: &str) -> String {
     if parent_subject.is_empty() || parent_subject.starts_with("Re: ") {
         parent_subject.to_string()
     } else {

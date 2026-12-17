@@ -12,6 +12,7 @@ pub enum ApiError {
     Conflict,
     PayloadTooLarge,
     Unprocessable,
+    TooManyRequests,
     Internal,
 }
 
@@ -24,6 +25,7 @@ impl ApiError {
             ApiError::Conflict => StatusCode::CONFLICT,
             ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::Unprocessable => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -36,6 +38,7 @@ impl ApiError {
             ApiError::Conflict => "conflict",
             ApiError::PayloadTooLarge => "body_too_large",
             ApiError::Unprocessable => "unprocessable",
+            ApiError::TooManyRequests => "too_many_requests",
             ApiError::Internal => "server_error",
         }
     }

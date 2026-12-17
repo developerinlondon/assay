@@ -1,3 +1,4 @@
+pub mod agent_serve;
 pub mod agentid;
 pub mod install;
 pub mod lua;

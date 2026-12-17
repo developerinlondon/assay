@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
+pub mod a2a;
 pub mod mcp;
+pub mod receiver;
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use assay_auth::zanzibar::{
 use assay_domain::engine::SqliteEngineSchema;
 use assay_domain::events::{EngineEventBus, EventFilter, SqliteEngineEventBus};
 use assay_mail::store::SqliteMailStore;
-use assay_mail::{MailCtx, MailLimits};
+use assay_mail::{DeliveryCtx, MailCtx, MailLimits};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::FromRef;
@@ -29,7 +31,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use tower::ServiceExt;
 
 pub const ADMIN_KEY: &str = "test-admin-key";
-const BASE: &str = "/api/v1/engine/mail";
+const BASE: &str = "/api/v1/engine/messages";
 
 #[derive(Clone)]
 struct TestState {
@@ -76,6 +78,7 @@ pub struct Reply {
     pub headers: HeaderMap,
 }
 
+#[derive(Clone)]
 pub struct World {
     pub app: Router,
     pub pool: SqlitePool,
@@ -121,15 +124,20 @@ impl World {
     }
 
     pub async fn with_limits(limits: MailLimits) -> Self {
-        Self::build(limits, false).await
+        Self::build(limits, false, None).await
     }
 
     /// Also configures OAuth for MCP clients and mounts `/mcp`.
     pub async fn with_mcp(limits: MailLimits) -> Self {
-        Self::build(limits, true).await
+        Self::build(limits, true, None).await
     }
 
-    async fn build(limits: MailLimits, mcp: bool) -> Self {
+    /// With outbound delivery configured: endpoints, push, the worker's queue.
+    pub async fn with_delivery(limits: MailLimits, delivery: DeliveryCtx) -> Self {
+        Self::build(limits, true, Some(delivery)).await
+    }
+
+    async fn build(limits: MailLimits, mcp: bool, delivery: Option<DeliveryCtx>) -> Self {
         let pool = open_pool().await;
         SqliteEngineSchema::new(pool.clone())
             .migrate()
@@ -188,18 +196,30 @@ impl World {
         .expect("engine.events");
         let bus: Arc<dyn EngineEventBus> =
             Arc::new(SqliteEngineEventBus::new(pool.clone()).await.expect("bus"));
-        let mail = MailCtx::new(
+        let mut mail = MailCtx::new(
             Arc::new(SqliteMailStore::new(pool.clone())),
             bus.clone(),
             limits,
-        );
+        )
+        .with_auth(auth.clone())
+        .with_allowed_origins(&["https://console.example".to_string()]);
+        if let Some(delivery) = delivery {
+            mail = mail.with_delivery(delivery);
+        }
         let state = TestState {
             auth: auth.clone(),
             mail: mail.clone(),
             keys: AdminApiKeys::from_keys([ADMIN_KEY]),
         };
         let app = Router::new()
-            .nest(BASE, assay_mail::api::router::<TestState>())
+            .nest(
+                BASE,
+                assay_mail::api::router::<TestState>().layer(axum::middleware::from_fn_with_state(
+                    mail.clone(),
+                    assay_mail::api::origin_guard,
+                )),
+            )
+            .merge(assay_mail::a2a::router::<TestState>())
             .merge(assay_mail::mcp::router::<TestState>())
             .with_state(state);
         Self {
@@ -324,9 +344,23 @@ impl World {
     }
 
     pub async fn call(&self, who: Who<'_>, method: &str, path: &str, body: Option<Value>) -> Reply {
-        let mut req = Request::builder()
-            .method(method)
-            .uri(format!("{BASE}{path}"));
+        self.request(who, method, &format!("{BASE}{path}"), &[], body)
+            .await
+    }
+
+    /// A request to any path, with extra headers.
+    pub async fn request(
+        &self,
+        who: Who<'_>,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> Reply {
+        let mut req = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
         req = match who {
             Who::Token(did) => req.header("authorization", format!("Bearer {}", self.token(did))),
             Who::Session(user) => req.header(
@@ -346,7 +380,7 @@ impl World {
         let response = self.app.clone().oneshot(request).await.expect("response");
         let status = response.status();
         let headers = response.headers().clone();
-        let bytes = axum::body::to_bytes(response.into_body(), 4 << 20)
+        let bytes = axum::body::to_bytes(response.into_body(), 64 << 20)
             .await
             .expect("body");
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);

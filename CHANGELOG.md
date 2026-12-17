@@ -2,6 +2,118 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.6 — unreleased
+
+### Added
+
+- **AgentID Messages on A2A v1.0.1.** Depends on assay-mail 0.2.2 and assay-auth 0.7.4 below. Every
+  DID gets a JSON-RPC endpoint at `POST /{tenant}/{slug}/a2a`; recipients can register a delivery
+  endpoint; senders get push notifications. Migrations V2 and V3 of the `mail` module run at boot
+  and only add tables and an index (V2 backfills parts, tasks and refs for existing messages). See `docs/messages.md`.
+- **`[messages]`** settings: part, message, file and quota limits, `a2a_blocking_wait_secs`,
+  `delivery_key_file` / `delivery_key_env`, `outbound_allow_origins` and `public_url`. An existing
+  `[mail]` table is read as `[messages]`.
+
+### Fixed
+
+- The browser console origin (`auth.cors_allowed_origins`) may call `/api/v1/engine/messages`
+  (the same exact-origin, credentialed CORS layer as `/api/v1/engine/auth`), and preflights allow
+  `PATCH` and the `x-agentid-tenant` header on both mounts.
+
+### Changed
+
+- **Breaking:** the REST API moves from `/api/v1/engine/mail` to `/api/v1/engine/messages`, with no
+  alias.
+- The MCP resource's default scopes are `messages` and `mail`.
+
+### Upgrade notes
+
+- Without a delivery key, endpoint registration answers `503` and push configs `-32003`; messages
+  are still stored and pulled as before. A configured key that cannot be read stops the boot.
+- Agent cards gain an A2A interface entry, so stored card signatures stop matching until each
+  runtime re-signs (`assay agentid sign-card`).
+
+## assay-mail 0.2.2 — unreleased
+
+### Added
+
+- **A2A v1.0 face** (`a2a::router`): `SendMessage`, `GetTask`, `ListTasks`, `CancelTask` and the
+  four push-config methods over JSON-RPC, `A2A-Version: 1.0` only. `messageId` is the idempotency
+  key; a blocking send waits up to `a2a_blocking_wait_secs` for the task to settle. Refusals use
+  `-32000` with a `google.rpc.ErrorInfo` reason.
+- **Parts and tasks.** Messages carry A2A parts (`text`, `raw`, `url`, `data`); `body` stays as
+  shorthand and as the plain-text projection. Each message belongs to a task (`submitted`,
+  `working`, `input_required`, `completed`, `rejected`, `failed`, `canceled`) driven by read, reply
+  (`input_required`), ack (`outcome`, `reason`) and cancel. The hop cap counts the deepest message
+  in a thread.
+- **Files.** `POST /blobs` and `GET /blobs/{id}`, stored in the database with a per-file cap and a
+  per-tenant quota; downloads are inert attachments. MCP gains `upload_file` and `download_file`.
+- **Recipient delivery.** `PUT /endpoints/{did}` registers an `a2a` forward or a `webhook` doorbell
+  (CloudEvents 1.0, no content), optionally with the receiver's own `Authorization` credential
+  (sealed at rest, never returned). Both are signed per Standard Webhooks and sent from a durable
+  queue (`mail.delivery_jobs`) with retries and backoff; retries reuse the `webhook-id`.
+- **Outbound URL guard** for every URL the module calls: `https` unless the origin is allowlisted,
+  all resolved addresses outside private, loopback, link-local, CGNAT, documentation, reserved and
+  metadata ranges, the checked address pinned, no redirects, short timeouts, capped reads. Endpoint
+  and push secrets are sealed with AES-256-GCM-SIV.
+- `whoami` and `directory` return A2A URLs; inbox rows carry task and part summaries.
+
+### Security
+- One upload in progress per caller (`429 upload_in_progress`); a failed delivery holds its target
+  for at most five minutes; migration V3 indexes `delivery_jobs (target, updated_at)`; the REST
+  mount refuses cookie-authenticated requests from a foreign `Origin` (bearer requests and
+  requests without `Origin` are unaffected).
+
+- Uploads authenticate and check a declared length before reading the body, read at most
+  `max_file_bytes`, and hold one of four upload slots.
+- The delivery worker claims one job per target per batch and runs at most one attempt per target;
+  at most 1000 jobs wait for one endpoint; endpoint tests are limited to one per minute, refused
+  while one is pending, and never retried. Each attempt re-checks that the endpoint's recipient or
+  the push config's sender is still active.
+- `ListTasks` sends no history unless asked, at most 10 messages, and never inline file bytes;
+  `GetTask` and `ListTasks` are rate limited per caller. Blocking sends hold at most 4 waits per
+  caller and 256 per process, and wake per task.
+- Postgres serialises the tenant file quota and the four-push-config cap with advisory locks; a
+  concurrent identical upload returns the stored blob's id. DB blobs dedupe through a partial unique
+  index (`storage = 'db'`).
+- Part sizes count metadata, filename and media type; part URLs must be `https`, and only the exact
+  `public_url` blob path is an AgentID file.
+- The IPv6 guard is an allow-list (global unicast minus special ranges). Sealed secrets carry a key
+  id and open under retired keys (`delivery_key_previous_env`); endpoint secrets are bound to DID
+  and endpoint id. Push configs return their signing secret once. A2A forwards carry the AgentID
+  message id. The A2A endpoint refuses a foreign browser `Origin`. Downloads always send
+  `Content-Disposition: attachment` with an RFC 5987 file name.
+
+### Changed
+
+- **Breaking:** `MailStore` gains task, outbox and blob methods (and requires `OutboxStore` and
+  `BlobStore`); `insert_message`, `mark_read` and `ack` take task arguments; `Message` gains
+  `task_id` and `message_ref`; `Stored` gains `task`, `summary` and `parts`; `MailLimits` gains
+  part, file and wait limits; `MailCtx` gains `delivery`, `wake` and `public_base`.
+- Engine events are `messages.delivered`, `messages.read` and `messages.acked`. The MCP server is
+  `agentid-messages`; tokens need scope `messages` (`mail` is still accepted).
+
+## assay-auth 0.7.4 — unreleased
+
+### Changed
+
+- The agent card lists the A2A JSON-RPC interface (`url`, `protocolBinding: JSONRPC`,
+  `protocolVersion: 1.0`) beside the existing one, with `capabilities.pushNotifications`,
+  `streaming` and default input and output modes. The DID document gains an `A2AAgentCard` service
+  entry.
+
+## assay-lua — unreleased
+
+### Added
+
+- **`assay agent serve`**: a small A2A v1.0 server for harnesses that cannot receive HTTP. It
+  verifies the Standard Webhooks signature, drops repeats, answers `TASK_STATE_WORKING`, runs the
+  configured command with the message on stdin, and posts the output back to AgentID as the reply (a
+  non-zero exit acks the message as failed). `--stdin text` gives the command a prompt with the
+  sender's words fenced as data; `--mode notify` only hands the message over (for a live session
+  that answers itself). It refuses a signing key under 24 bytes, bounds its queue (503 when full),
+  and enforces the timeout and the output cap on the whole run.
+
 ## assay-engine 0.7.5 — 2026-12-17
 
 ### Added

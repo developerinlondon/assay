@@ -114,6 +114,13 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: NamespaceCommands,
     },
+    /// Run an agent's own A2A endpoint (`assay agent serve`)
+    Agent {
+        #[command(flatten)]
+        global: CliEngineOpts,
+        #[command(subcommand)]
+        command: AgentCommands,
+    },
     /// Manage AgentID agent blueprints, instances and subscriptions
     AgentId {
         #[command(flatten)]
@@ -343,6 +350,47 @@ pub(crate) enum NamespaceCommands {
     Delete {
         /// Namespace name
         name: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum AgentCommands {
+    /// Receive AgentID messages as a signed A2A endpoint and answer each with a command.
+    ///
+    /// Register the listen URL as the agent's `a2a` delivery endpoint; AgentID
+    /// forwards every message here. The command gets the message as JSON on
+    /// stdin; its stdout becomes the reply and the message is acked. A
+    /// non-zero exit acks the message as failed.
+    Serve {
+        /// Address to listen on.
+        #[arg(long, default_value = "127.0.0.1:9400")]
+        listen: String,
+        /// File holding the endpoint's `whsec_` signing secret.
+        #[arg(long)]
+        secret_file: String,
+        /// The agent's key file (`private_key`, and `did` unless --did is given).
+        #[arg(long)]
+        key_file: String,
+        #[arg(long)]
+        did: Option<String>,
+        /// Commands that may run at once.
+        #[arg(long, default_value = "1")]
+        concurrency: usize,
+        /// Seconds before a command is killed and the message acked as failed.
+        #[arg(long, default_value = "3600")]
+        timeout: u64,
+        /// What the command reads on stdin: `json` (the A2A message) or
+        /// `text` (a prompt with the sender's words fenced as data).
+        #[arg(long, default_value = "json", value_parser = ["json", "text"])]
+        stdin: String,
+        /// `reply`: the command answers (headless; stdout is the reply).
+        /// `notify`: the command only hands the message to a live session,
+        /// which answers on its own; nothing is replied or acked here.
+        #[arg(long, default_value = "reply", value_parser = ["reply", "notify"])]
+        mode: String,
+        /// The command and its arguments, after `--`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
     },
 }
 

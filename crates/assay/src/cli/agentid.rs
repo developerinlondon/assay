@@ -225,3 +225,62 @@ pub async fn install(
 pub async fn subscriptions(opts: &GlobalOpts) -> ExitCode {
     emit_result(opts, client(opts).subscriptions().await).await
 }
+
+pub struct ServeArgs {
+    pub listen: String,
+    pub secret_file: String,
+    pub key_file: String,
+    pub did: Option<String>,
+    pub concurrency: usize,
+    pub timeout: u64,
+    pub text_input: bool,
+    pub notify: bool,
+    pub command: Vec<String>,
+}
+
+fn serve_config(
+    opts: &GlobalOpts,
+    args: ServeArgs,
+) -> Result<assay::agent_serve::ServeConfig, String> {
+    let secret = std::fs::read_to_string(&args.secret_file)
+        .map_err(|e| format!("reading secret file {}: {e}", args.secret_file))?
+        .trim()
+        .to_string();
+    let key_text = std::fs::read_to_string(&args.key_file)
+        .map_err(|e| format!("reading key file {}: {e}", args.key_file))?;
+    let did = match args.did {
+        Some(did) => did,
+        None => serde_json::from_str::<Value>(&key_text)
+            .ok()
+            .and_then(|v| v.get("did").and_then(Value::as_str).map(str::to_string))
+            .ok_or("the key file has no did; pass --did")?,
+    };
+    Ok(assay::agent_serve::ServeConfig {
+        secret,
+        engine_url: opts.engine_url.trim_end_matches('/').to_string(),
+        did,
+        private_key: resolve_key(None, Some(&args.key_file))?,
+        command: args.command,
+        concurrency: args.concurrency,
+        timeout: std::time::Duration::from_secs(args.timeout),
+        text_input: args.text_input,
+        mode: if args.notify {
+            assay::agent_serve::Mode::Notify
+        } else {
+            assay::agent_serve::Mode::Reply
+        },
+    })
+}
+
+pub async fn serve(opts: &GlobalOpts, args: ServeArgs) -> ExitCode {
+    let listen = args.listen.clone();
+    let cfg = match serve_config(opts, args) {
+        Ok(cfg) => cfg,
+        Err(message) => return fail(message),
+    };
+    eprintln!("assay agent serve: {} listening on {listen}", cfg.did);
+    match assay::agent_serve::serve(&listen, cfg).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => fail(message),
+    }
+}

@@ -67,12 +67,6 @@ impl World {
     /// and mint it an access token for the resource.
     pub async fn connect_mcp_agent(&self, tenant: &str, name: &str) -> McpAgent {
         let store = self.auth.agent_identity.as_ref().expect("identity store");
-        let clients = &self
-            .auth
-            .oidc_provider
-            .as_ref()
-            .expect("oidc provider")
-            .clients;
         let mcp = self
             .auth
             .oidc_provider

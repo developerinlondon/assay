@@ -1,0 +1,68 @@
+# Mutation run 2026-12-17T12:47Z at head ad1e9ac7, runner as committed beside this file.
+# R2 lock mutants need Postgres: CI builds 345 (quota) and 349 (push cap) on discarded PR #118 failed concurrent_uploads_and_push_configs_respect_quota_cap_and_identity_pg.
+KILLED   drop range ([0, 0, 0, 0], 8),
+KILLED   drop range ([10, 0, 0, 0], 8),
+KILLED   drop range ([100, 64, 0, 0], 10),
+KILLED   drop range ([127, 0, 0, 0], 8),
+KILLED   drop range ([169, 254, 0, 0], 16),
+KILLED   drop range ([172, 16, 0, 0], 12),
+KILLED   drop range ([192, 0, 0, 0], 24),
+KILLED   drop range ([192, 0, 2, 0], 24),
+KILLED   drop range ([192, 168, 0, 0], 16),
+KILLED   drop range ([198, 18, 0, 0], 15),
+KILLED   drop range ([198, 51, 100, 0], 24),
+KILLED   drop range ([203, 0, 113, 0], 24),
+KILLED   drop range ([224, 0, 0, 0], 4),
+KILLED   drop range ([240, 0, 0, 0], 4),
+KILLED   drop range ([168, 63, 129, 16], 32),
+KILLED   drop range (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23),
+KILLED   drop range (Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0), 32),
+KILLED   drop range (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
+KILLED   v6 global-unicast allow-list removed
+KILLED   6to4 not unwrapped
+KILLED   mapped v4 not unwrapped
+KILLED   is_blocked always false
+KILLED   only first resolved address checked
+KILLED   http allowed without allowlist
+KILLED   redirects followed
+KILLED   address not pinned
+KILLED   grant: owner rule allows everyone
+KILLED   F1 read body before auth
+KILLED   F1 no declared-length check
+KILLED   F1 unbounded read
+KILLED   F1 no upload gate
+KILLED   F2 test while pending allowed
+KILLED   F2 test interval ignored
+KILLED   F2 test retried
+KILLED   F2 batch by job not target
+KILLED   F2 no pending cap
+KILLED   F3 history by default
+KILLED   F3 no history cap
+KILLED   F2 in-flight target not excluded (due query and claim)
+KILLED   F3 raw in listings
+KILLED   F3 reads not limited
+KILLED   R3 short key accepted
+KILLED   N1 subject outside the fence
+KILLED   N1 predictable fence
+KILLED   N2 no wait limit on upload slots
+KILLED   N2 no read timeout on uploads
+KILLED   N3 oldest-first instead of round robin
+KILLED   N3 no target backoff
+KILLED   suspended tenant still resolves
+SKIPPED  R2 no blob quota lock (Postgres)
+SKIPPED  R2 no push-config lock (Postgres)
+exit=0
+
+# CORS mutants, run 2026-12-17T13:06Z at head abd36ef9
+KILLED   CORS no PATCH on auth
+KILLED   CORS no tenant header
+KILLED   CORS messages mount without layer
+exit=0
+
+# Round-4 lows, run 2026-12-17T13:17Z at head 0924c0d1
+KILLED   L1 several uploads per caller
+KILLED   L2 no claim index
+KILLED   L3 target hold uncapped
+KILLED   L4 REST origin unchecked
+KILLED   L4 bearer requests refused too
+exit=0

@@ -5,7 +5,8 @@
 //! - `/api/v1/engine/core/*`     engine-core admin (admin-bearer-gated)
 //! - `/api/v1/engine/workflow/*` workflow API (admin-bearer-gated)
 //! - `/api/v1/engine/auth/*`     engine-internal auth + admin
-//! - `/api/v1/engine/mail/*`     mail module (principal-authenticated)
+//! - `/api/v1/engine/messages/*` messages module (principal-authenticated)
+//! - `/{tenant}/{slug}/a2a`      A2A JSON-RPC per DID (messages module)
 //! - `/api/v1/vault/*`           vault module (admin-bearer-gated)
 //! - `/v1/*`                     Vault/OpenBao KV2 read facade (opt-in)
 //! - `/healthz`                  redirect to `/api/v1/engine/core/health`
@@ -60,25 +61,41 @@ fn cors_layer(origins: &[String]) -> tower_http::cors::CorsLayer {
             Method::GET,
             Method::POST,
             Method::PUT,
+            Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static(assay_auth::console::tenancy::TENANT_HEADER),
+        ])
 }
 
-/// Mail REST and the hosted MCP endpoint. Both authenticate every call as an
-/// AgentID principal inside their handlers (machine JWT or session for REST,
-/// an MCP-audience OAuth token for `/mcp`), so neither is wrapped in the
-/// admin-bearer gate the other module routers use. `/mcp` answers 404 until
-/// `[auth.oidc_provider.mcp]` is configured.
+/// Messages REST, the per-DID A2A endpoint and the hosted MCP endpoint. Each
+/// authenticates every call as an AgentID principal inside its handlers, so
+/// none is wrapped in the admin-bearer gate the other module routers use.
+/// `/mcp` answers 404 until `[auth.oidc_provider.mcp]` is configured.
 #[cfg(feature = "mail")]
 fn mount_mail<S: WorkflowStore + Clone + 'static>(app: Router, state: &EngineState<S>) -> Router {
-    if state.mail.is_none() || state.auth.is_none() {
+    let (Some(mail_ctx), Some(_)) = (state.mail.clone(), state.auth.as_ref()) else {
         return app;
+    };
+    let mut messages = assay_mail::api::router::<EngineState<S>>()
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            mail_ctx,
+            assay_mail::api::origin_guard,
+        ));
+    let origins = &state.engine_config.auth.cors_allowed_origins;
+    if !origins.is_empty() {
+        messages = messages.layer(cors_layer(origins));
     }
-    let mail = assay_mail::api::router::<EngineState<S>>().with_state(state.clone());
+    let a2a = assay_mail::a2a::router::<EngineState<S>>().with_state(state.clone());
     let mcp = assay_mail::mcp::router::<EngineState<S>>().with_state(state.clone());
-    app.nest("/api/v1/engine/mail", mail).merge(mcp)
+    app.nest("/api/v1/engine/messages", messages)
+        .merge(a2a)
+        .merge(mcp)
 }
 
 pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> Router {

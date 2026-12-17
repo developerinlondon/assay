@@ -204,7 +204,7 @@ async fn cross_tenant_send_without_a_tuple_is_denied_and_stores_nothing() {
         .await;
     assert_eq!(denied.status, StatusCode::FORBIDDEN);
     assert_eq!(ids(&l.world.inbox(Who::Token(&l.paul)).await.body).len(), 0);
-    assert!(l.world.events("mail.delivered").await.is_empty());
+    assert!(l.world.events("messages.delivered").await.is_empty());
     assert_eq!(
         l.world.audit_actions().await,
         ["send_denied"],
@@ -321,7 +321,7 @@ async fn the_same_idempotency_key_never_creates_a_second_message() {
         1
     );
     assert_eq!(
-        l.world.events("mail.delivered").await.len(),
+        l.world.events("messages.delivered").await.len(),
         1,
         "a retry must not re-announce"
     );
@@ -671,12 +671,12 @@ async fn every_state_change_lands_in_the_engine_event_outbox() {
         )
         .await;
 
-    let delivered = l.world.events("mail.delivered").await;
+    let delivered = l.world.events("messages.delivered").await;
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0].payload["recipient_did"], l.owner.as_str());
     assert_eq!(delivered[0].payload["message_id"], id.as_str());
-    assert_eq!(l.world.events("mail.read").await.len(), 1);
-    assert_eq!(l.world.events("mail.acked").await.len(), 1);
+    assert_eq!(l.world.events("messages.read").await.len(), 1);
+    assert_eq!(l.world.events("messages.acked").await.len(), 1);
 }
 
 #[tokio::test]
@@ -968,4 +968,53 @@ async fn the_maintenance_task_purges_what_the_store_says_is_expired() {
     }
     task.abort();
     assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_cookie_from_a_foreign_origin_is_refused_but_bearer_tokens_are_not() {
+    let l = lab().await;
+    let inbox = "/api/v1/engine/messages/inbox";
+    let with = |origin: &'static str| [("origin", origin)];
+    let foreign = l
+        .world
+        .request(
+            Who::Session("usr_a"),
+            "GET",
+            inbox,
+            &with("https://evil.example"),
+            None,
+        )
+        .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+    for origin in ["https://agentid.rs", "https://console.example"] {
+        let ok = l
+            .world
+            .request(Who::Session("usr_a"), "GET", inbox, &with(origin), None)
+            .await;
+        assert_eq!(ok.status, StatusCode::OK, "{origin}");
+    }
+    let bearer = l
+        .world
+        .request(
+            Who::Token(&l.paul),
+            "GET",
+            inbox,
+            &with("https://evil.example"),
+            None,
+        )
+        .await;
+    assert_eq!(
+        bearer.status,
+        StatusCode::OK,
+        "a bearer token is not a cookie"
+    );
+    let none = l
+        .world
+        .request(Who::Session("usr_a"), "GET", inbox, &[], None)
+        .await;
+    assert_eq!(
+        none.status,
+        StatusCode::OK,
+        "no Origin is a non-browser client"
+    );
 }

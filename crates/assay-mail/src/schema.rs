@@ -4,16 +4,17 @@
 //! before [`migrate_sqlite`] runs. Every CREATE is `IF NOT EXISTS`, so
 //! re-running on a migrated database is a no-op.
 //!
-//! Tables:
-//! - `mail.messages`   one row per sent message (immutable after insert)
-//! - `mail.deliveries` per-recipient state: unread, read, acked
-//! - `mail.audit`      who did what, including denied sends
+//! V1: `messages` (immutable after insert), `deliveries` (the recipient's
+//! read state), `audit`. V2 adds A2A content and delivery: `parts`, `blobs`,
+//! `tasks`, `message_refs`, `endpoints`, `push_configs`, `delivery_jobs`,
+//! and backfills parts, tasks and refs for V1 messages. No V1 table is
+//! altered: SQLite cannot widen a CHECK without rebuilding the table.
 
 pub const MODULE_NAME: &str = "mail";
 
-pub const MIGRATION_VERSION: i32 = 1;
+pub const MIGRATION_VERSION: i32 = 3;
 
-pub const PG_DDL_PACKS: &[&str] = &[PG_DDL_V1];
+pub const PG_DDL_PACKS: &[&str] = &[PG_DDL_V1, PG_DDL_V2, PG_DDL_V3];
 
 pub const PG_DDL_V1: &str = r#"
 CREATE SCHEMA IF NOT EXISTS mail;
@@ -69,6 +70,137 @@ CREATE INDEX IF NOT EXISTS idx_mail_audit_ts
     ON mail.audit (ts);
 CREATE INDEX IF NOT EXISTS idx_mail_messages_expiry
     ON mail.messages (expires_at);
+"#;
+
+pub const PG_DDL_V2: &str = r#"
+CREATE TABLE IF NOT EXISTS mail.parts (
+    message_id    TEXT NOT NULL REFERENCES mail.messages (id) ON DELETE CASCADE,
+    idx           INTEGER NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('text', 'raw', 'url', 'data')),
+    text          TEXT,
+    data_json     TEXT,
+    raw           BYTEA,
+    url           TEXT,
+    blob_id       TEXT,
+    media_type    TEXT,
+    filename      TEXT,
+    size_bytes    BIGINT NOT NULL DEFAULT 0,
+    sha256        TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (message_id, idx)
+);
+CREATE INDEX IF NOT EXISTS idx_mail_parts_blob ON mail.parts (blob_id);
+
+CREATE TABLE IF NOT EXISTS mail.blobs (
+    id           TEXT PRIMARY KEY,
+    tenant_id    TEXT NOT NULL,
+    uploader_did TEXT NOT NULL,
+    sha256       TEXT NOT NULL,
+    size_bytes   BIGINT NOT NULL,
+    media_type   TEXT NOT NULL,
+    filename     TEXT,
+    content      BYTEA NOT NULL,
+    created_at   DOUBLE PRECISION NOT NULL,
+    expires_at   DOUBLE PRECISION NOT NULL,
+    storage      TEXT NOT NULL DEFAULT 'db'
+);
+CREATE INDEX IF NOT EXISTS idx_mail_blobs_tenant ON mail.blobs (tenant_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_mail_blobs_dedupe ON mail.blobs (uploader_did, sha256)
+    WHERE storage = 'db';
+
+CREATE TABLE IF NOT EXISTS mail.tasks (
+    id             TEXT PRIMARY KEY REFERENCES mail.messages (id) ON DELETE CASCADE,
+    state          TEXT NOT NULL CHECK (state IN ('submitted', 'working', 'completed', 'failed',
+                       'canceled', 'input_required', 'rejected', 'auth_required')),
+    status_message TEXT,
+    status_reason  TEXT,
+    updated_at     DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mail.message_refs (
+    message_id  TEXT PRIMARY KEY REFERENCES mail.messages (id) ON DELETE CASCADE,
+    sender_did  TEXT NOT NULL,
+    message_ref TEXT NOT NULL,
+    task_id     TEXT NOT NULL,
+    UNIQUE (sender_did, message_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_mail_message_refs_task ON mail.message_refs (task_id);
+
+CREATE TABLE IF NOT EXISTS mail.endpoints (
+    id            TEXT PRIMARY KEY,
+    did           TEXT NOT NULL UNIQUE,
+    tenant_id     TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('a2a', 'webhook')),
+    url           TEXT NOT NULL,
+    secret_enc    TEXT NOT NULL,
+    auth_scheme   TEXT,
+    auth_enc      TEXT,
+    created_by    TEXT NOT NULL,
+    created_at    DOUBLE PRECISION NOT NULL,
+    updated_at    DOUBLE PRECISION NOT NULL,
+    last_ok_at    DOUBLE PRECISION,
+    last_error_at DOUBLE PRECISION,
+    last_error    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS mail.push_configs (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL REFERENCES mail.messages (id) ON DELETE CASCADE,
+    owner_did   TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    token_enc   TEXT,
+    auth_scheme TEXT,
+    auth_enc    TEXT,
+    secret_enc  TEXT NOT NULL,
+    created_at  DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mail_push_configs_task ON mail.push_configs (task_id);
+
+CREATE TABLE IF NOT EXISTS mail.delivery_jobs (
+    id              TEXT PRIMARY KEY,
+    seq             INTEGER NOT NULL DEFAULT 1,
+    target          TEXT NOT NULL,
+    event           TEXT NOT NULL,
+    message_id      TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'dead')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at DOUBLE PRECISION NOT NULL,
+    locked_until    DOUBLE PRECISION,
+    last_status     INTEGER,
+    last_error      TEXT,
+    created_at      DOUBLE PRECISION NOT NULL,
+    updated_at      DOUBLE PRECISION NOT NULL,
+    UNIQUE (target, message_id, event)
+);
+CREATE INDEX IF NOT EXISTS idx_mail_delivery_jobs_due ON mail.delivery_jobs (state, next_attempt_at);
+
+INSERT INTO mail.parts (message_id, idx, kind, text, media_type, size_bytes, metadata_json)
+SELECT m.id, 0, 'text', m.body,
+       CASE m.body_format WHEN 'markdown' THEN 'text/markdown'
+                          WHEN 'json' THEN 'application/json' ELSE 'text/plain' END,
+       octet_length(m.body), '{}'
+FROM mail.messages m
+WHERE NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.message_id = m.id);
+
+INSERT INTO mail.message_refs (message_id, sender_did, message_ref, task_id)
+SELECT m.id, m.sender_did, m.id, m.thread_id
+FROM mail.messages m
+WHERE NOT EXISTS (SELECT 1 FROM mail.message_refs r WHERE r.message_id = m.id);
+
+INSERT INTO mail.tasks (id, state, updated_at)
+SELECT m.id,
+       CASE d.state WHEN 'acked' THEN 'completed' WHEN 'read' THEN 'working' ELSE 'submitted' END,
+       m.created_at
+FROM mail.messages m
+JOIN mail.deliveries d ON d.message_id = m.id AND d.recipient_did = m.recipient_did
+WHERE m.in_reply_to IS NULL
+  AND NOT EXISTS (SELECT 1 FROM mail.tasks t WHERE t.id = m.id);
+"#;
+
+/// V3: the delivery claim reads each target's latest attempt.
+pub const PG_DDL_V3: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_mail_delivery_jobs_target_updated
+    ON mail.delivery_jobs (target, updated_at);
 "#;
 
 /// SQLite statements, applied in order. Index names carry the attached
@@ -149,6 +281,181 @@ pub const SQLITE_DDL_V1: &[(&str, &str)] = &[
     ),
 ];
 
+/// SQLite V2, applied after V1; same tables and backfill as [`PG_DDL_V2`].
+pub const SQLITE_DDL_V2: &[(&str, &str)] = &[
+    (
+        "parts",
+        "CREATE TABLE IF NOT EXISTS mail.parts (
+    message_id    TEXT NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    idx           INTEGER NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('text', 'raw', 'url', 'data')),
+    text          TEXT,
+    data_json     TEXT,
+    raw           BLOB,
+    url           TEXT,
+    blob_id       TEXT,
+    media_type    TEXT,
+    filename      TEXT,
+    size_bytes    INTEGER NOT NULL DEFAULT 0,
+    sha256        TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (message_id, idx)
+)",
+    ),
+    (
+        "idx_parts_blob",
+        "CREATE INDEX IF NOT EXISTS mail.idx_mail_parts_blob ON parts (blob_id)",
+    ),
+    (
+        "blobs",
+        "CREATE TABLE IF NOT EXISTS mail.blobs (
+    id           TEXT PRIMARY KEY,
+    tenant_id    TEXT NOT NULL,
+    uploader_did TEXT NOT NULL,
+    sha256       TEXT NOT NULL,
+    size_bytes   INTEGER NOT NULL,
+    media_type   TEXT NOT NULL,
+    filename     TEXT,
+    content      BLOB NOT NULL,
+    created_at   REAL NOT NULL,
+    expires_at   REAL NOT NULL,
+    storage      TEXT NOT NULL DEFAULT 'db'
+)",
+    ),
+    (
+        "idx_blobs_tenant",
+        "CREATE INDEX IF NOT EXISTS mail.idx_mail_blobs_tenant ON blobs (tenant_id)",
+    ),
+    (
+        "idx_blobs_dedupe",
+        "CREATE UNIQUE INDEX IF NOT EXISTS mail.idx_mail_blobs_dedupe ON blobs (uploader_did, sha256) \
+         WHERE storage = 'db'",
+    ),
+    (
+        "tasks",
+        "CREATE TABLE IF NOT EXISTS mail.tasks (
+    id             TEXT PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+    state          TEXT NOT NULL CHECK (state IN ('submitted', 'working', 'completed', 'failed',
+                       'canceled', 'input_required', 'rejected', 'auth_required')),
+    status_message TEXT,
+    status_reason  TEXT,
+    updated_at     REAL NOT NULL
+)",
+    ),
+    (
+        "message_refs",
+        "CREATE TABLE IF NOT EXISTS mail.message_refs (
+    message_id  TEXT PRIMARY KEY REFERENCES messages (id) ON DELETE CASCADE,
+    sender_did  TEXT NOT NULL,
+    message_ref TEXT NOT NULL,
+    task_id     TEXT NOT NULL,
+    UNIQUE (sender_did, message_ref)
+)",
+    ),
+    (
+        "idx_message_refs_task",
+        "CREATE INDEX IF NOT EXISTS mail.idx_mail_message_refs_task ON message_refs (task_id)",
+    ),
+    (
+        "endpoints",
+        "CREATE TABLE IF NOT EXISTS mail.endpoints (
+    id            TEXT PRIMARY KEY,
+    did           TEXT NOT NULL UNIQUE,
+    tenant_id     TEXT NOT NULL,
+    kind          TEXT NOT NULL CHECK (kind IN ('a2a', 'webhook')),
+    url           TEXT NOT NULL,
+    secret_enc    TEXT NOT NULL,
+    auth_scheme   TEXT,
+    auth_enc      TEXT,
+    created_by    TEXT NOT NULL,
+    created_at    REAL NOT NULL,
+    updated_at    REAL NOT NULL,
+    last_ok_at    REAL,
+    last_error_at REAL,
+    last_error    TEXT
+)",
+    ),
+    (
+        "push_configs",
+        "CREATE TABLE IF NOT EXISTS mail.push_configs (
+    id          TEXT PRIMARY KEY,
+    task_id     TEXT NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    owner_did   TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    token_enc   TEXT,
+    auth_scheme TEXT,
+    auth_enc    TEXT,
+    secret_enc  TEXT NOT NULL,
+    created_at  REAL NOT NULL
+)",
+    ),
+    (
+        "idx_push_configs_task",
+        "CREATE INDEX IF NOT EXISTS mail.idx_mail_push_configs_task ON push_configs (task_id)",
+    ),
+    (
+        "delivery_jobs",
+        "CREATE TABLE IF NOT EXISTS mail.delivery_jobs (
+    id              TEXT PRIMARY KEY,
+    seq             INTEGER NOT NULL DEFAULT 1,
+    target          TEXT NOT NULL,
+    event           TEXT NOT NULL,
+    message_id      TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'dead')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at REAL NOT NULL,
+    locked_until    REAL,
+    last_status     INTEGER,
+    last_error      TEXT,
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL,
+    UNIQUE (target, message_id, event)
+)",
+    ),
+    (
+        "idx_delivery_jobs_due",
+        "CREATE INDEX IF NOT EXISTS mail.idx_mail_delivery_jobs_due ON delivery_jobs (state, next_attempt_at)",
+    ),
+    (
+        "backfill_parts",
+        "INSERT INTO mail.parts (message_id, idx, kind, text, media_type, size_bytes, metadata_json)
+SELECT m.id, 0, 'text', m.body,
+       CASE m.body_format WHEN 'markdown' THEN 'text/markdown'
+                          WHEN 'json' THEN 'application/json' ELSE 'text/plain' END,
+       LENGTH(CAST(m.body AS BLOB)), '{}'
+FROM mail.messages m
+WHERE NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.message_id = m.id)",
+    ),
+    (
+        "backfill_message_refs",
+        "INSERT INTO mail.message_refs (message_id, sender_did, message_ref, task_id)
+SELECT m.id, m.sender_did, m.id, m.thread_id
+FROM mail.messages m
+WHERE NOT EXISTS (SELECT 1 FROM mail.message_refs r WHERE r.message_id = m.id)",
+    ),
+    (
+        "backfill_tasks",
+        "INSERT INTO mail.tasks (id, state, updated_at)
+SELECT m.id,
+       CASE d.state WHEN 'acked' THEN 'completed' WHEN 'read' THEN 'working' ELSE 'submitted' END,
+       m.created_at
+FROM mail.messages m
+JOIN mail.deliveries d ON d.message_id = m.id AND d.recipient_did = m.recipient_did
+WHERE m.in_reply_to IS NULL
+  AND NOT EXISTS (SELECT 1 FROM mail.tasks t WHERE t.id = m.id)",
+    ),
+];
+
+/// SQLite packs in order; the index is the version minus one.
+/// SQLite V3, as [`PG_DDL_V3`].
+pub const SQLITE_DDL_V3: &[(&str, &str)] = &[(
+    "idx_delivery_jobs_target_updated",
+    "CREATE INDEX IF NOT EXISTS mail.idx_mail_delivery_jobs_target_updated \
+     ON delivery_jobs (target, updated_at)",
+)];
+
+pub const SQLITE_DDL_PACKS: &[&[(&str, &str)]] = &[SQLITE_DDL_V1, SQLITE_DDL_V2, SQLITE_DDL_V3];
+
 #[cfg(feature = "backend-postgres")]
 pub async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     use anyhow::Context;
@@ -180,7 +487,7 @@ pub async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 #[cfg(feature = "backend-sqlite")]
 pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     use anyhow::Context;
-    for (label, stmt) in SQLITE_DDL_V1 {
+    for (label, stmt) in SQLITE_DDL_PACKS.iter().flat_map(|pack| pack.iter()) {
         sqlx::query(stmt)
             .execute(pool)
             .await
@@ -289,5 +596,45 @@ mod tests {
                 .expect("table name");
             assert!(PG_DDL_V1.contains(table), "PG DDL is missing {table}");
         }
+    }
+
+    #[test]
+    fn v2_declares_the_same_tables_on_both_backends() {
+        let sqlite_tables: Vec<&str> = SQLITE_DDL_V2
+            .iter()
+            .filter(|(_, stmt)| stmt.starts_with("CREATE TABLE"))
+            .map(|(label, _)| *label)
+            .collect();
+        assert_eq!(
+            sqlite_tables,
+            [
+                "parts",
+                "blobs",
+                "tasks",
+                "message_refs",
+                "endpoints",
+                "push_configs",
+                "delivery_jobs"
+            ]
+        );
+        for table in sqlite_tables {
+            assert!(
+                PG_DDL_V2.contains(&format!("CREATE TABLE IF NOT EXISTS mail.{table} (")),
+                "PG V2 is missing {table}"
+            );
+        }
+        assert_eq!(SQLITE_DDL_PACKS.len() as i32, MIGRATION_VERSION);
+        assert_eq!(PG_DDL_PACKS.len() as i32, MIGRATION_VERSION);
+    }
+
+    #[test]
+    fn v3_only_adds_the_claim_index() {
+        let stmts = split_pg_statements(PG_DDL_V3);
+        assert_eq!(stmts.len(), 1);
+        assert!(
+            stmts[0]
+                .starts_with("CREATE INDEX IF NOT EXISTS idx_mail_delivery_jobs_target_updated")
+        );
+        assert!(SQLITE_DDL_V3[0].1.contains("(target, updated_at)"));
     }
 }
