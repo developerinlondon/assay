@@ -2,6 +2,18 @@
 
 All notable changes to Assay are documented here.
 
+## assay-sigv4 0.1.0 and assay-vault 0.6.6 — 2026-12-17
+
+### Added
+
+- **`assay-sigv4`**, a new crate for AWS Signature Version 4 against AWS and S3-compatible stores. It signs requests with an `Authorization` header and presigns query-string URLs (`X-Amz-Algorithm`, `-Credential`, `-Date`, `-Expires`, `-SignedHeaders`, `-Signature`), with signed headers such as `content-length` so a presigned part URL refuses a body of any other length, and `UNSIGNED-PAYLOAD`. It never reads or buffers a body: callers pass a SHA-256 they computed while streaming. Every malformed input is an error, never a panic. URI encoding follows SigV4 exactly: `+` is `%2B`, a space is `%20`, hex is uppercase, query parameters sort by encoded name, S3 paths are encoded once and other services' paths twice. Secrets are a `SecretKey` whose `Debug` prints `[redacted]` and whose memory is zeroized on drop; presigned URLs redact their signature, credential and session token in `Debug`. Tested against the AWS SigV4 test suite (75 vectors: 37 cases in both header and query form, plus one double-encoding case), AWS's published S3 presigned-URL example byte for byte, property tests, and live round-trips (presigned PUT, presigned multipart `UploadPart` with a signed length, presigned GET) against MinIO in CI and iDrive e2 by hand.
+- Design document for large message files sent straight to object storage: `docs/designs/agentid-large-files.md`.
+
+### Changed
+
+- **assay-vault 0.6.6** signs its KMS, STS, IAM and S3 audit calls through `assay-sigv4`. Signatures for those calls are unchanged (a regression test pins the previous signer's output). New `cloud::sigv4::try_sign` returns `Result` instead of panicking on a bad URL or date, and the vault's own callers use it. `cloud::sigv4::sign` and `SignedRequest::body` are kept with their old behaviour and marked deprecated: `sign` still panics on bad input and still returns a copy of the body. `SigV4Input`'s `Debug` no longer prints the secret or session token.
+- **Endpoints on a non-default port are signed as `host:port`**, matching the `Host` header the client sends. The previous signer signed the host without the port, so the signed value differed from the header actually sent to such an endpoint (for example a local S3-compatible store on `:9000`).
+
 ## assay-engine 0.7.6 — unreleased
 
 ### Added

@@ -311,7 +311,7 @@ pub mod aws_provider {
     //! call is overkill.
 
     use super::*;
-    use crate::cloud::sigv4::{SigV4Input, now_amz_date, sign};
+    use crate::cloud::sigv4::{SigV4Input, now_amz_date, try_sign};
     use crate::sealing::kms_aws::AwsCredentials;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -576,7 +576,7 @@ pub mod aws_provider {
             } else {
                 &self.region
             };
-            let signed = sign(SigV4Input {
+            let signed = try_sign(SigV4Input {
                 access_key_id: &self.creds.access_key_id,
                 secret_access_key: &self.creds.secret_access_key,
                 session_token: self.creds.session_token.as_deref(),
@@ -587,8 +587,11 @@ pub mod aws_provider {
                 headers: &[("content-type", "application/x-www-form-urlencoded")],
                 body: body.as_bytes(),
                 amz_date: &amz_date,
-            });
-            let mut req = self.client.post(&signed.url).body(signed.body.clone());
+            })
+            .map_err(|e| {
+                crate::error::VaultError::Backend(anyhow::anyhow!("aws {service} sigv4: {e}"))
+            })?;
+            let mut req = self.client.post(&signed.url).body(body.as_bytes().to_vec());
             for (k, v) in &signed.headers {
                 req = req.header(k, v);
             }

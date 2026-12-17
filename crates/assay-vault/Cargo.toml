@@ -1,6 +1,6 @@
 [package]
 name = "assay-vault"
-version = "0.6.5"
+version = "0.6.6"
 categories = ["cryptography", "asynchronous", "database"]
 edition = "2024"
 keywords = ["vault", "secrets", "kv", "transit", "biscuit"]
@@ -44,7 +44,7 @@ vault-transit = []
 vault-collections = []
 vault-share = ["dep:biscuit-auth"]
 vault-sealing-shamir = ["dep:sharks"]
-vault-sealing-kms = ["dep:reqwest", "dep:hmac", "dep:jsonwebtoken"]
+vault-sealing-kms = ["dep:reqwest", "dep:assay-sigv4", "dep:jsonwebtoken"]
 # Opt-in: requires a PKCS#11 device and the `cryptoki` dep. Phase 2
 # wires the actual implementation; Phase 0 just reserves the flag.
 vault-sealing-hsm = []
@@ -54,7 +54,7 @@ vault-sealing-hsm = []
 # source is a plain hash of the supplied string, so this is the one
 # that needs a memory-hard KDF — and the one dep it costs.
 vault-sealing-passphrase = ["dep:argon2"]
-vault-audit-forwarding = ["dep:reqwest", "dep:syslog", "dep:hmac"]
+vault-audit-forwarding = ["dep:reqwest", "dep:syslog", "dep:assay-sigv4"]
 # BW-compat shim requires assay-auth's password + JWT surfaces — the
 # `/identity/connect/token` route delegates to assay-auth's password
 # verifier and JWT issuer.
@@ -68,7 +68,7 @@ vault-bitwarden-compat = [
 # a Vault token is an assay token.
 vault-hashicorp-compat = ["vault-kv"]
 vault-dynamic-postgres = []
-vault-dynamic-aws = ["dep:reqwest", "dep:hmac"]
+vault-dynamic-aws = ["dep:reqwest", "dep:assay-sigv4"]
 vault-dynamic-gcp = ["dep:reqwest", "dep:jsonwebtoken"]
 vault-dynamic-kubernetes = ["dep:reqwest"]
 
@@ -148,10 +148,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 # AWS SigV4 signing — used by KMS auto-unseal (AwsKmsSeal), the AWS
 # dynamic-creds provider (sts:AssumeRole + iam:CreateAccessKey), and
-# the S3 audit sink. Implemented inline against `hmac` rather than
-# pulling the full aws-sigv4 crate to keep the binary delta minimal
-# (plan 17 §"Cost estimate" budgets ~150 KB for the AWS surface).
-hmac = { version = "0.12", optional = true }
+# the S3 audit sink.
+assay-sigv4 = { path = "../assay-sigv4", version = "0.1", optional = true }
 
 # JWT signing — used by GCP KMS auto-unseal + GCP dynamic-creds
 # (service account impersonation). Already in tree via assay-auth.

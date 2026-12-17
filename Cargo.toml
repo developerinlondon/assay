@@ -8,6 +8,7 @@ members = [
   "crates/assay-domain",
   "crates/assay-engine",
   "crates/assay-mail",
+  "crates/assay-sigv4",
   "crates/assay-vault",
   "crates/assay-workflow",
 ]

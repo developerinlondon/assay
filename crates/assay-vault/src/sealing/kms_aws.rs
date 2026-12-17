@@ -17,7 +17,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::cloud::sigv4::{SigV4Input, now_amz_date, sign};
+use crate::cloud::sigv4::{SigV4Input, now_amz_date, try_sign};
 use crate::crypto::sealing::KmsSeal;
 use crate::error::{Result, VaultError};
 
@@ -100,7 +100,7 @@ impl AwsKmsSeal {
     async fn call(&self, target: &str, body: &[u8]) -> Result<Vec<u8>> {
         let amz_date = now_amz_date();
         let url = self.endpoint();
-        let signed = sign(SigV4Input {
+        let signed = try_sign(SigV4Input {
             access_key_id: &self.creds.access_key_id,
             secret_access_key: &self.creds.secret_access_key,
             session_token: self.creds.session_token.as_deref(),
@@ -114,9 +114,10 @@ impl AwsKmsSeal {
             ],
             body,
             amz_date: &amz_date,
-        });
+        })
+        .map_err(|e| VaultError::Backend(anyhow::anyhow!("aws kms sigv4: {e}")))?;
 
-        let mut req = self.client.post(&signed.url).body(signed.body.clone());
+        let mut req = self.client.post(&signed.url).body(body.to_vec());
         for (k, v) in &signed.headers {
             req = req.header(k, v);
         }

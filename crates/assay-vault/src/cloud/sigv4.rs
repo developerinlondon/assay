@@ -1,34 +1,48 @@
-//! AWS Signature Version 4 — minimal implementation.
-//!
-//! Implements just the canonical-request + string-to-sign + signing-key
-//! flow from the AWS docs ("Examples of the complete Version 4 signing
-//! process"). Header signing only (not query-string presigning); that
-//! covers KMS, STS, IAM, S3 — every cloud surface the vault needs.
-//!
-//! Plan 17 §"Cost estimate" budgets ~150 KB for the AWS surface. The
-//! full `aws-sigv4` crate is ~1 MB plus its smithy dep tree; this
-//! module is ~250 LOC and the only crypto primitives it pulls are
-//! `sha2` + `hmac`, both already in the dep tree.
+//! AWS Signature Version 4 header signing for the vault's cloud calls
+//! (KMS, STS, IAM, S3 audit). A thin adapter over `assay-sigv4`.
 
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::fmt;
 
-type HmacSha256 = Hmac<Sha256>;
+pub use assay_sigv4::SigV4Error;
+use assay_sigv4::{Credentials, HeaderRequest, Payload, SigningParams, sign_headers};
 
 /// One signed request — all the fields the caller needs to construct an
 /// `http::Request` against the target service.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct SignedRequest {
     pub url: String,
     pub method: String,
     pub headers: Vec<(String, String)>,
+    /// A copy of the request body. Only the deprecated [`sign`] fills
+    /// it; [`try_sign`] leaves it empty, so send the body you passed in.
+    #[deprecated(since = "0.6.6", note = "send the body you passed to `try_sign`")]
     pub body: Vec<u8>,
 }
 
+impl fmt::Debug for SignedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| match k.as_str() {
+                "authorization" | "x-amz-security-token" => (k.as_str(), "[redacted]"),
+                _ => (k.as_str(), v.as_str()),
+            })
+            .collect();
+        #[allow(deprecated)]
+        let body_len = self.body.len();
+        f.debug_struct("SignedRequest")
+            .field("url", &assay_sigv4::redact_url(&self.url))
+            .field("method", &self.method)
+            .field("headers", &headers)
+            .field("body_len", &body_len)
+            .finish()
+    }
+}
+
 /// Inputs to [`sign`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct SigV4Input<'a> {
     /// IAM access key ID.
@@ -42,9 +56,10 @@ pub struct SigV4Input<'a> {
     pub method: &'a str,
     /// e.g. "https://kms.us-east-1.amazonaws.com/"
     pub url: &'a str,
-    /// Caller-supplied headers; `host` and `x-amz-date` are added
-    /// automatically and don't need to be in this list.
+    /// Caller-supplied headers; `host`, `x-amz-date` and
+    /// `x-amz-content-sha256` are added by the signer.
     pub headers: &'a [(&'a str, &'a str)],
+    /// Hashed for `x-amz-content-sha256`; the caller sends it.
     pub body: &'a [u8],
     /// UTC timestamp formatted as `YYYYMMDDTHHMMSSZ`. Caller passes
     /// it explicitly so tests can pin it; production callers use
@@ -52,156 +67,89 @@ pub struct SigV4Input<'a> {
     pub amz_date: &'a str,
 }
 
+impl fmt::Debug for SigV4Input<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SigV4Input")
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[redacted]")
+            .field("session_token", &self.session_token.map(|_| "[redacted]"))
+            .field("region", &self.region)
+            .field("service", &self.service)
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
 /// Build a `YYYYMMDDTHHMMSSZ` AMZ-date string for the current time.
 pub fn now_amz_date() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format_amz_date(now)
+    assay_sigv4::now_amz_date()
 }
 
-fn format_amz_date(epoch_secs: u64) -> String {
-    let dt: chrono::DateTime<chrono::Utc> =
-        chrono::DateTime::from_timestamp(epoch_secs as i64, 0).unwrap_or_default();
-    dt.format("%Y%m%dT%H%M%SZ").to_string()
-}
-
-/// Sign a request and return the URL + final headers + body.
-pub fn sign(input: SigV4Input<'_>) -> SignedRequest {
-    let date_only = &input.amz_date[..8]; // YYYYMMDD
-    let credential_scope = format!(
-        "{date_only}/{}/{}/aws4_request",
-        input.region, input.service
-    );
-
-    let parsed = url::Url::parse(input.url).expect("sigv4 input.url must parse");
-    let host = parsed
-        .host_str()
-        .expect("sigv4 input.url must have a host")
-        .to_string();
-    let canonical_uri = if parsed.path().is_empty() {
-        "/".to_string()
-    } else {
-        parsed.path().to_string()
-    };
-    let canonical_query = canonicalize_query(&parsed);
-
-    // Canonical headers — sorted lowercase. Always include host +
-    // x-amz-date + x-amz-content-sha256; merge any caller-supplied
-    // headers in.
-    let body_sha = hex(&Sha256::digest(input.body));
-    let mut header_map: BTreeMap<String, String> = BTreeMap::new();
-    header_map.insert("host".into(), host.clone());
-    header_map.insert("x-amz-date".into(), input.amz_date.into());
-    header_map.insert("x-amz-content-sha256".into(), body_sha.clone());
-    if let Some(t) = input.session_token {
-        header_map.insert("x-amz-security-token".into(), t.into());
+/// Sign a request; the result carries the URL and the headers to send.
+/// Malformed input (URL, date, region, service, header) is an error.
+pub fn try_sign(input: SigV4Input<'_>) -> Result<SignedRequest, SigV4Error> {
+    let mut creds = Credentials::new(input.access_key_id, input.secret_access_key);
+    if let Some(token) = input.session_token {
+        creds = creds.with_session_token(token);
     }
-    for (k, v) in input.headers {
-        header_map.insert(k.to_ascii_lowercase(), (*v).trim().to_string());
-    }
-    let mut canonical_headers = String::new();
-    let mut signed_headers_parts: Vec<&str> = Vec::new();
-    for (k, v) in &header_map {
-        canonical_headers.push_str(k);
-        canonical_headers.push(':');
-        canonical_headers.push_str(v);
-        canonical_headers.push('\n');
-        signed_headers_parts.push(k);
-    }
-    let signed_headers = signed_headers_parts.join(";");
-
-    let canonical_request = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
-        input.method.to_ascii_uppercase(),
-        canonical_uri,
-        canonical_query,
-        canonical_headers,
-        signed_headers,
-        body_sha,
-    );
-    let canonical_request_hash = hex(&Sha256::digest(canonical_request.as_bytes()));
-
-    let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{}\n{}\n{}",
-        input.amz_date, credential_scope, canonical_request_hash
-    );
-
-    // Derive signing key: kSecret → kDate → kRegion → kService → kSigning.
-    let k_date = hmac(
-        format!("AWS4{}", input.secret_access_key).as_bytes(),
-        date_only.as_bytes(),
-    );
-    let k_region = hmac(&k_date, input.region.as_bytes());
-    let k_service = hmac(&k_region, input.service.as_bytes());
-    let k_signing = hmac(&k_service, b"aws4_request");
-    let signature = hex(&hmac(&k_signing, string_to_sign.as_bytes()));
-
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={}, Signature={}",
-        input.access_key_id, credential_scope, signed_headers, signature
-    );
-
-    let mut out_headers: Vec<(String, String)> = header_map.into_iter().collect();
-    out_headers.push(("authorization".into(), authorization));
-
-    SignedRequest {
-        url: input.url.to_string(),
+    let params = SigningParams::new(&creds, input.region, input.service, input.amz_date);
+    let signed = sign_headers(
+        &params,
+        &HeaderRequest {
+            method: input.method,
+            url: input.url,
+            headers: input.headers,
+            payload: Payload::Bytes(input.body),
+            content_sha256_header: true,
+        },
+    )?;
+    #[allow(deprecated)]
+    Ok(SignedRequest {
+        url: signed.url,
         method: input.method.to_string(),
-        headers: out_headers,
-        body: input.body.to_vec(),
+        headers: signed.headers,
+        body: Vec::new(),
+    })
+}
+
+/// Sign a request and return the URL, headers and a copy of the body.
+///
+/// # Panics
+///
+/// On malformed input, as this function always has: a URL that does not
+/// parse or has no host, or a date shorter than `YYYYMMDD`. It now also
+/// panics on anything else [`try_sign`] rejects, such as a region or
+/// service with characters outside `[A-Za-z0-9_-]`.
+#[deprecated(
+    since = "0.6.6",
+    note = "use `try_sign`, which returns an error instead of panicking"
+)]
+pub fn sign(input: SigV4Input<'_>) -> SignedRequest {
+    let mut signed = try_sign(input).unwrap_or_else(|e| panic!("sigv4: {e}"));
+    #[allow(deprecated)]
+    {
+        signed.body = input.body.to_vec();
     }
-}
-
-fn canonicalize_query(url: &url::Url) -> String {
-    let mut pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .map(|(k, v)| (uri_encode(&k, true), uri_encode(&v, true)))
-        .collect();
-    pairs.sort();
-    pairs
-        .into_iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-/// Per AWS sigv4 spec — encode every byte except A-Za-z0-9-._~.
-/// `encode_slash = true` for query strings; for paths AWS leaves `/`
-/// unencoded (handled in canonical_uri above).
-fn uri_encode(input: &str, encode_slash: bool) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.as_bytes() {
-        let c = *b as char;
-        let unreserved = matches!(c, 'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~');
-        if unreserved || (!encode_slash && c == '/') {
-            out.push(c);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-fn hmac(key: &[u8], msg: &[u8]) -> Vec<u8> {
-    let mut m = HmacSha256::new_from_slice(key).expect("hmac key");
-    m.update(msg);
-    m.finalize().into_bytes().to_vec()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    data_encoding::HEXLOWER.encode(bytes)
+    signed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn authorization(signed: &SignedRequest) -> &str {
+        signed
+            .headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.as_str())
+            .unwrap()
+    }
+
     /// Deterministic self-test — same inputs produce same signature
-    /// twice, and the credential scope is well-formed. End-to-end
-    /// validation against real AWS happens against localstack per
-    /// plan §"Test plan".
+    /// twice, and the credential scope is well-formed.
     #[test]
     fn signature_is_deterministic() {
         let inputs = SigV4Input {
@@ -216,52 +164,19 @@ mod tests {
             body: b"",
             amz_date: "20150830T123600Z",
         };
-        let a = sign(inputs);
-        let b = sign(inputs);
-        let auth_a = a
-            .headers
-            .iter()
-            .find(|(k, _)| k == "authorization")
-            .map(|(_, v)| v.as_str())
-            .unwrap();
-        let auth_b = b
-            .headers
-            .iter()
-            .find(|(k, _)| k == "authorization")
-            .map(|(_, v)| v.as_str())
-            .unwrap();
+        let a = try_sign(inputs).unwrap();
+        let b = try_sign(inputs).unwrap();
+        let auth_a = authorization(&a);
+        let auth_b = authorization(&b);
         assert_eq!(auth_a, auth_b);
         assert!(auth_a.starts_with(
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request"
         ));
     }
 
-    /// Signing-key derivation matches the AWS-published kSigning bytes
-    /// for the canonical example (known good independent of canonical-
-    /// request shape).
-    #[test]
-    fn signing_key_derivation_matches_aws_example() {
-        // From https://docs.aws.amazon.com/general/latest/gr/signature-v4-examples.html
-        // Inputs: secret=wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY
-        //         date=20120215
-        //         region=us-east-1
-        //         service=iam
-        // Expected kSigning hex:
-        //   f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d
-        let secret = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
-        let k_date = hmac(format!("AWS4{secret}").as_bytes(), b"20120215");
-        let k_region = hmac(&k_date, b"us-east-1");
-        let k_service = hmac(&k_region, b"iam");
-        let k_signing = hmac(&k_service, b"aws4_request");
-        assert_eq!(
-            hex(&k_signing),
-            "f4780e2d9f65fa895f9c67b32ce1baf0b0d8a43505a000a1a9e090d414db404d"
-        );
-    }
-
     #[test]
     fn body_hash_round_trips() {
-        let signed = sign(SigV4Input {
+        let signed = try_sign(SigV4Input {
             access_key_id: "AK",
             secret_access_key: "secret",
             session_token: None,
@@ -272,7 +187,8 @@ mod tests {
             headers: &[],
             body: b"hello",
             amz_date: "20240101T000000Z",
-        });
+        })
+        .unwrap();
         let body_hash = signed
             .headers
             .iter()
@@ -288,7 +204,7 @@ mod tests {
 
     #[test]
     fn session_token_included_in_signed_headers() {
-        let signed = sign(SigV4Input {
+        let signed = try_sign(SigV4Input {
             access_key_id: "AK",
             secret_access_key: "secret",
             session_token: Some("session-token-value"),
@@ -299,22 +215,182 @@ mod tests {
             headers: &[("content-type", "application/x-amz-json-1.1")],
             body: b"{}",
             amz_date: "20240101T000000Z",
-        });
+        })
+        .unwrap();
         assert!(
             signed
                 .headers
                 .iter()
                 .any(|(k, v)| k == "x-amz-security-token" && v == "session-token-value")
         );
-        let auth = signed
-            .headers
-            .iter()
-            .find(|(k, _)| k == "authorization")
-            .map(|(_, v)| v.as_str())
-            .unwrap();
         // SignedHeaders must include x-amz-security-token alphabetically.
-        assert!(auth.contains(
+        assert!(authorization(&signed).contains(
             "SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token"
         ));
+    }
+
+    /// Output of the previous in-crate signer for the request shapes the
+    /// vault sends (KMS, STS with a session token, IAM, S3 audit PUT).
+    /// The switch to `assay-sigv4` must reproduce it header for header.
+    #[test]
+    fn matches_previous_signer_output() {
+        type Case<'a> = (
+            &'a str,
+            Option<&'a str>,
+            &'a str,
+            &'a str,
+            &'a [(&'a str, &'a str)],
+            &'a [u8],
+            &'a str,
+        );
+        let cases: [Case<'_>; 4] = [
+            (
+                "kms",
+                None,
+                "https://kms.eu-west-1.amazonaws.com/",
+                "eu-west-1",
+                &[
+                    ("content-type", "application/x-amz-json-1.1"),
+                    ("x-amz-target", "TrentService.Decrypt"),
+                ],
+                b"{\"CiphertextBlob\":\"AAAA\"}",
+                "7390b10a00cb94e4aa3fb858d67e5e8e74c03b595c98642e7399d7e1ee4c5ae0",
+            ),
+            (
+                "sts",
+                Some("FwoGZXIvYXdzEXAMPLE+/=="),
+                "https://sts.us-east-1.amazonaws.com/",
+                "us-east-1",
+                &[("content-type", "application/x-www-form-urlencoded")],
+                b"Action=AssumeRole&Version=2011-06-15",
+                "c85bc9447b243d891395a9818ce9026da3a0d27ad4895bf68f4e84945ebacecd",
+            ),
+            (
+                "iam",
+                None,
+                "https://iam.amazonaws.com/",
+                "us-east-1",
+                &[("content-type", "application/x-www-form-urlencoded")],
+                b"Action=CreateAccessKey&UserName=u",
+                "df4ebbc13d89560dd82738e38101464f9c7a5e0facba5b47e0a21aff2f0b44b6",
+            ),
+            (
+                "s3",
+                None,
+                "https://audit-bucket.s3.eu-central-1.amazonaws.com/vault/audit/1734400000000-kv.read.json",
+                "eu-central-1",
+                &[("content-type", "application/json")],
+                b"{\"event\":\"kv.read\"}",
+                "efeb62521275017dea60a5ed40006580aaf20419756e266f81a1f45f2e7a30fa",
+            ),
+        ];
+        for (service, token, url, region, headers, body, signature) in cases {
+            let signed = try_sign(SigV4Input {
+                access_key_id: "AKIDEXAMPLE",
+                secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+                session_token: token,
+                region,
+                service,
+                method: if service == "s3" { "PUT" } else { "POST" },
+                url,
+                headers,
+                body,
+                amz_date: "20261217T101500Z",
+            })
+            .unwrap();
+            assert_eq!(signed.url, url, "{service}");
+            let names: Vec<&str> = signed.headers.iter().map(|(k, _)| k.as_str()).collect();
+            let mut want: Vec<&str> = headers.iter().map(|(k, _)| *k).collect();
+            want.extend(["host", "x-amz-content-sha256", "x-amz-date"]);
+            if token.is_some() {
+                want.push("x-amz-security-token");
+            }
+            want.sort();
+            want.push("authorization");
+            assert_eq!(names, want, "{service}");
+            assert!(
+                authorization(&signed).ends_with(&format!("Signature={signature}")),
+                "{service}"
+            );
+        }
+    }
+
+    #[test]
+    fn bad_input_is_an_error_not_a_panic() {
+        let input = SigV4Input {
+            access_key_id: "AK",
+            secret_access_key: "secret",
+            session_token: None,
+            region: "us-east-1",
+            service: "kms",
+            method: "POST",
+            url: "not a url",
+            headers: &[],
+            body: b"",
+            amz_date: "2024",
+        };
+        assert!(try_sign(input).is_err());
+        assert!(
+            try_sign(SigV4Input {
+                url: "https://kms.us-east-1.amazonaws.com/",
+                ..input
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn debug_redacts_secrets() {
+        let input = SigV4Input {
+            access_key_id: "AK",
+            secret_access_key: "very-secret-key",
+            session_token: Some("very-secret-token"),
+            region: "us-east-1",
+            service: "kms",
+            method: "POST",
+            url: "https://kms.us-east-1.amazonaws.com/",
+            headers: &[],
+            body: b"",
+            amz_date: "20240101T000000Z",
+        };
+        let signed = try_sign(input).unwrap();
+        let sig = authorization(&signed)
+            .rsplit_once("Signature=")
+            .unwrap()
+            .1
+            .to_string();
+        let dbg = format!("{input:?} {signed:?}");
+        assert!(!dbg.contains("very-secret"), "{dbg}");
+        assert!(!dbg.contains(&sig), "{dbg}");
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn deprecated_sign_keeps_the_old_contract() {
+        let input = SigV4Input {
+            access_key_id: "AK",
+            secret_access_key: "secret",
+            session_token: None,
+            region: "us-east-1",
+            service: "s3",
+            method: "PUT",
+            url: "https://bucket.s3.us-east-1.amazonaws.com/key",
+            headers: &[],
+            body: b"hello",
+            amz_date: "20240101T000000Z",
+        };
+        let old = sign(input);
+        let new = try_sign(input).unwrap();
+        assert_eq!(old.body, b"hello");
+        assert!(new.body.is_empty());
+        assert_eq!(old.headers, new.headers);
+        assert_eq!(old.url, new.url);
+        let bad_url = std::panic::catch_unwind(|| {
+            sign(SigV4Input {
+                url: "not a url",
+                ..input
+            })
+        });
+        assert!(bad_url.is_err(), "a bad URL still panics, as before");
     }
 }

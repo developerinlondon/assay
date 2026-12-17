@@ -293,7 +293,7 @@ mod s3_sink {
     //! body is the JSON-serialised AuditEvent.
 
     use super::*;
-    use crate::cloud::sigv4::{SigV4Input, now_amz_date, sign};
+    use crate::cloud::sigv4::{SigV4Input, now_amz_date, try_sign};
     use crate::sealing::kms_aws::AwsCredentials;
 
     pub struct S3Sink {
@@ -360,7 +360,7 @@ mod s3_sink {
             let url = self.url(&key);
             let body = serde_json::to_vec(event).unwrap_or_else(|_| b"{}".to_vec());
             let amz_date = now_amz_date();
-            let signed = sign(SigV4Input {
+            let signed = try_sign(SigV4Input {
                 access_key_id: &self.creds.access_key_id,
                 secret_access_key: &self.creds.secret_access_key,
                 session_token: self.creds.session_token.as_deref(),
@@ -371,8 +371,9 @@ mod s3_sink {
                 headers: &[("content-type", "application/json")],
                 body: &body,
                 amz_date: &amz_date,
-            });
-            let mut req = self.client.put(&signed.url).body(signed.body.clone());
+            })
+            .map_err(|e| crate::error::VaultError::Backend(anyhow::anyhow!("s3 sigv4: {e}")))?;
+            let mut req = self.client.put(&signed.url).body(body);
             for (k, v) in &signed.headers {
                 req = req.header(k, v);
             }

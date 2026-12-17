@@ -71,6 +71,29 @@ jobs:
     maxRetries: 0
     retryDelay: 30
     timeout: 5400
+  - name: sigv4-live
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: live S3 round-trip
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            sh scripts/sigv4-live-minio.sh
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger {}
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 3600
   - name: mirror
     steps:
       - !CheckoutStep
