@@ -81,7 +81,12 @@ pub const MODULE_NAME: &str = "auth";
 /// V15: `did_slug` column on `auth.users` (human DID slug, minted at creation).
 /// V16: MCP client registrations, device-authorization codes, and the
 ///      `custody` column on `auth.agent_instances`.
-pub const MIGRATION_VERSION: i32 = 16;
+/// V17: `auth.agent_profiles`, `auth.agent_keys`, `auth.agent_reenrol_codes`,
+///      `auth.agent_identity_events`; each client-custody instance's key is
+///      copied into `auth.agent_keys` as `key-1`, and an instance whose
+///      `public_key` no active key matches loses its active keys (an older
+///      binary replaced the key). `approved` on `auth.subscriptions`.
+pub const MIGRATION_VERSION: i32 = 17;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -983,6 +988,174 @@ pub const SQLITE_DDL_V16_COLUMNS: &[(&str, &str)] = &[(
     "ALTER TABLE auth.agent_instances ADD COLUMN custody TEXT NOT NULL DEFAULT 'client'",
 )];
 
+pub const PG_DDL_V17: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.agent_profiles (
+    instance_id       TEXT PRIMARY KEY REFERENCES auth.agent_instances(id) ON DELETE CASCADE,
+    tenant_id         TEXT NOT NULL,
+    runtime           TEXT,
+    transport         TEXT,
+    description       TEXT,
+    kind              TEXT,
+    model_backends    JSONB NOT NULL DEFAULT '[]',
+    service_endpoints JSONB NOT NULL DEFAULT '[]',
+    updated_at        DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_profiles_tenant
+    ON auth.agent_profiles (tenant_id);
+CREATE TABLE IF NOT EXISTS auth.agent_keys (
+    instance_id TEXT NOT NULL REFERENCES auth.agent_instances(id) ON DELETE CASCADE,
+    key_id      TEXT NOT NULL,
+    tenant_id   TEXT NOT NULL,
+    public_key  TEXT NOT NULL,
+    runtime     TEXT,
+    status      TEXT NOT NULL,
+    created_at  DOUBLE PRECISION NOT NULL,
+    revoked_at  DOUBLE PRECISION,
+    PRIMARY KEY (instance_id, key_id)
+);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_keys_tenant
+    ON auth.agent_keys (tenant_id);
+CREATE TABLE IF NOT EXISTS auth.agent_reenrol_codes (
+    code_hash          TEXT PRIMARY KEY,
+    instance_id        TEXT NOT NULL REFERENCES auth.agent_instances(id) ON DELETE CASCADE,
+    tenant_id          TEXT NOT NULL,
+    runtime            TEXT,
+    keep_existing_keys BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at         DOUBLE PRECISION NOT NULL,
+    expires_at         DOUBLE PRECISION NOT NULL,
+    used_at            DOUBLE PRECISION
+);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_reenrol_codes_instance
+    ON auth.agent_reenrol_codes (instance_id);
+CREATE TABLE IF NOT EXISTS auth.agent_identity_events (
+    id          TEXT PRIMARY KEY,
+    tenant_id   TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    did         TEXT NOT NULL,
+    event       TEXT NOT NULL,
+    actor       TEXT NOT NULL,
+    detail      JSONB NOT NULL DEFAULT '{}',
+    created_at  DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_agent_identity_events_instance
+    ON auth.agent_identity_events (tenant_id, instance_id, created_at);
+INSERT INTO auth.agent_keys
+    (instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at)
+SELECT i.id, 'key-1', i.tenant_id, i.public_key, NULL, 'active', i.created_at, NULL
+FROM auth.agent_instances i
+WHERE i.custody = 'client'
+  AND NOT EXISTS (SELECT 1 FROM auth.agent_keys k WHERE k.instance_id = i.id);
+UPDATE auth.agent_keys SET status = 'revoked', revoked_at = EXTRACT(EPOCH FROM now())::double precision
+WHERE status = 'active' AND instance_id IN (
+    SELECT i.id FROM auth.agent_instances i
+    WHERE NOT EXISTS (
+        SELECT 1 FROM auth.agent_keys k
+        WHERE k.instance_id = i.id AND k.status = 'active' AND k.public_key = i.public_key));
+ALTER TABLE auth.subscriptions ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT FALSE;
+"#;
+
+pub const SQLITE_DDL_V17: &[(&str, &str)] = &[
+    (
+        "agent_profiles",
+        "CREATE TABLE IF NOT EXISTS auth.agent_profiles (
+        instance_id       TEXT PRIMARY KEY REFERENCES agent_instances(id) ON DELETE CASCADE,
+        tenant_id         TEXT NOT NULL,
+        runtime           TEXT,
+        transport         TEXT,
+        description       TEXT,
+        kind              TEXT,
+        model_backends    TEXT NOT NULL DEFAULT '[]',
+        service_endpoints TEXT NOT NULL DEFAULT '[]',
+        updated_at        REAL NOT NULL
+    )",
+    ),
+    (
+        "idx_agent_profiles_tenant",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_profiles_tenant \
+         ON agent_profiles (tenant_id)",
+    ),
+    (
+        "agent_keys",
+        "CREATE TABLE IF NOT EXISTS auth.agent_keys (
+        instance_id TEXT NOT NULL REFERENCES agent_instances(id) ON DELETE CASCADE,
+        key_id      TEXT NOT NULL,
+        tenant_id   TEXT NOT NULL,
+        public_key  TEXT NOT NULL,
+        runtime     TEXT,
+        status      TEXT NOT NULL,
+        created_at  REAL NOT NULL,
+        revoked_at  REAL,
+        PRIMARY KEY (instance_id, key_id)
+    )",
+    ),
+    (
+        "idx_agent_keys_tenant",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_keys_tenant \
+         ON agent_keys (tenant_id)",
+    ),
+    (
+        "agent_reenrol_codes",
+        "CREATE TABLE IF NOT EXISTS auth.agent_reenrol_codes (
+        code_hash          TEXT PRIMARY KEY,
+        instance_id        TEXT NOT NULL REFERENCES agent_instances(id) ON DELETE CASCADE,
+        tenant_id          TEXT NOT NULL,
+        runtime            TEXT,
+        keep_existing_keys INTEGER NOT NULL DEFAULT 0,
+        created_at         REAL NOT NULL,
+        expires_at         REAL NOT NULL,
+        used_at            REAL
+    )",
+    ),
+    (
+        "idx_agent_reenrol_codes_instance",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_reenrol_codes_instance \
+         ON agent_reenrol_codes (instance_id)",
+    ),
+    (
+        "agent_identity_events",
+        "CREATE TABLE IF NOT EXISTS auth.agent_identity_events (
+        id          TEXT PRIMARY KEY,
+        tenant_id   TEXT NOT NULL,
+        instance_id TEXT NOT NULL,
+        did         TEXT NOT NULL,
+        event       TEXT NOT NULL,
+        actor       TEXT NOT NULL,
+        detail      TEXT NOT NULL DEFAULT '{}',
+        created_at  REAL NOT NULL
+    )",
+    ),
+    (
+        "idx_agent_identity_events_instance",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_identity_events_instance \
+         ON agent_identity_events (tenant_id, instance_id, created_at)",
+    ),
+    (
+        "agent_keys_backfill",
+        "INSERT INTO auth.agent_keys
+            (instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at)
+         SELECT i.id, 'key-1', i.tenant_id, i.public_key, NULL, 'active', i.created_at, NULL
+         FROM auth.agent_instances i
+         WHERE i.custody = 'client'
+           AND NOT EXISTS (SELECT 1 FROM auth.agent_keys k WHERE k.instance_id = i.id)",
+    ),
+    (
+        "agent_keys_mirror_mismatch",
+        "UPDATE auth.agent_keys SET status = 'revoked',
+             revoked_at = (julianday('now') - 2440587.5) * 86400.0
+         WHERE status = 'active' AND instance_id IN (
+             SELECT i.id FROM auth.agent_instances i
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM auth.agent_keys k
+                 WHERE k.instance_id = i.id AND k.status = 'active'
+                   AND k.public_key = i.public_key))",
+    ),
+];
+
+pub const SQLITE_DDL_V17_COLUMNS: &[(&str, &str)] = &[(
+    "subscriptions_approved",
+    "ALTER TABLE auth.subscriptions ADD COLUMN approved INTEGER NOT NULL DEFAULT 0",
+)];
+
 pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
     (
         "subscriptions",
@@ -1013,9 +1186,10 @@ pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 16] = [
+pub(crate) const PG_DDL_PACKS: [&str; 17] = [
     PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
     PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15, PG_DDL_V16,
+    PG_DDL_V17,
 ];
 
 /// Postgres migration runner.
@@ -1125,6 +1299,20 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
+    }
+    for (label, stmt) in SQLITE_DDL_V17_COLUMNS {
+        if let Err(e) = sqlx::query(stmt).execute(pool).await
+            && !format!("{e}").contains("duplicate column name")
+        {
+            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
+        }
+    }
+    // After V16_COLUMNS: the key backfill reads `custody`.
+    for (label, stmt) in SQLITE_DDL_V17 {
+        sqlx::query(stmt)
+            .execute(pool)
+            .await
+            .with_context(|| format!("auth sqlite migrate: {label}"))?;
     }
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)

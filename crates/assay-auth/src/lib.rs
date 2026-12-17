@@ -94,6 +94,7 @@ pub mod error;
 
 pub mod admin;
 pub mod agent_identity;
+pub mod agent_lifecycle;
 pub mod authz;
 pub mod biscuit;
 pub mod ctx;

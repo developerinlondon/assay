@@ -54,6 +54,8 @@ mod folders;
 mod identity;
 mod profile;
 mod sync;
+#[cfg(all(test, feature = "backend-sqlite"))]
+mod tests;
 mod types;
 
 /// Compose the BW-compat router. Generic over a parent state from
@@ -95,14 +97,14 @@ pub(super) async fn extract_user_id(
         Some(j) => j,
         None => return Err(unauthorized("JWT verifier not configured")),
     };
-    #[derive(serde::Deserialize)]
-    struct SubClaim {
-        sub: String,
+    let Ok(data) = jwt.verify::<assay_auth::agent_lifecycle::proof::AgentTokenClaims>(token) else {
+        return Err(unauthorized("invalid token"));
+    };
+    // A rotated key or revoked agent loses access at once, as on every other engine route.
+    if let Err(refused) = assay_auth::agent_lifecycle::proof::live_agent(auth, &data.claims).await {
+        return Err(*refused);
     }
-    match jwt.verify::<SubClaim>(token) {
-        Ok(data) => Ok(data.claims.sub),
-        Err(_) => Err(unauthorized("invalid token")),
-    }
+    Ok(data.claims.sub)
 }
 
 pub(super) fn unauthorized(reason: &'static str) -> Response {

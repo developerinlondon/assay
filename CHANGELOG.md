@@ -2,6 +2,42 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.3 — 2026-12-17
+
+### Added
+
+- **Agent profiles and key rotation on a stable DID.** Depends on assay-auth 0.7.1 below. Schema V17 runs at boot and only adds tables. See `docs/agent-lifecycle.md`.
+
+## assay-auth 0.7.1 — 2026-12-17
+
+### Added
+
+- **Mutable agent profile.** Runtime (the software holding the agent's key, still reported as `harness`), transport, description, kind (`agent` or `service`), model backends (metadata only) and private service endpoints live per instance in `auth.agent_profiles`; the blueprint's harness and transport are defaults. The agent updates its own profile with `PATCH /agent-self` (machine token; `kind` is owner only); the owner uses `PATCH /agent-instances/{id}`.
+- **Key rotation that keeps the DID.** Keys move to `auth.agent_keys` (existing keys backfilled as `key-1`). `POST /agent-key-rotation` needs signatures from both the old and the new key; `POST /agent-instances/{id}/reenrol-code` issues a hashed, single-use, expiring code that a new machine redeems at `POST /agent-reenrol`; `POST /agent-instances/{id}/keys/{key_id}/revoke` revokes one key. Up to four active keys per agent, for overlap during a move or two live runtimes.
+- **Immediate revocation of machine tokens.** Tokens from `POST /agent-token` carry `agent_key`; `extract_caller`, `require_admin_or_jwt`, `whoami` and `/agent-self` check on each request that the agent is active and the key still active. A revoked agent's token gets `403`, a rotated or revoked key's token `401`. Tokens without the claim die once any key of the agent is revoked after their `iat`.
+- **`GET /whoami` accepts an agent machine token** and returns the agent identity, its runtime and the key the token was minted with.
+- **Private service endpoints** at `GET /services/{tenant}/{slug}/endpoints`, served only for `kind = service` and only to the service's own tenant or to a subscriber the service owner approved (`POST /service-subscriptions/{id}/approval`; `auth.subscriptions` gains `approved`, default false). Only the owner sets them. They never appear in the card or DID document.
+- **Identity audit trail** `auth.agent_identity_events`, read with `GET /agent-instances/{id}/events` (`before` cursor, `event` filter). Updates that change nothing write no event.
+- **Re-enrol codes die with any owner key or status change**, in the same transaction, and `DELETE /agent-instances/{id}/reenrol-code` withdraws them.
+- Model backend names and descriptions that contain a URL or credential-shaped text are refused: both are published in the card. Profile updates are column-wise.
+
+### Upgrade notes
+
+- The V17 key backfill fails closed. An agent whose key was replaced by a binary older than this release (rollback, or an old replica during a rolling deploy) has `agent_instances.public_key` matching none of its active keys; V17 revokes those keys, so the agent has no active key and cannot exchange tokens until its owner sets one with `POST /agent-instances/{id}/rotate-key` (or issues a re-enrol code).
+
+### Changed
+
+- The DID document lists every active key as `#<key_id>` and names the runtime (`agentRuntime`). The A2A card's description is the profile description, else a valid runtime, else the display name; blueprint free text is no longer published. The card gains `extensions.kind`, `runtime` and `model_backends`.
+- `GET /agent-instances` and `GET /agent-instances/{id}` return the composed record: instance fields plus `harness`, `runtime`, `transport`, `description`, `kind`, `model_backends`, `service_endpoints` and `keys`.
+- **Breaking:** `AgentIdentityStore` now requires `AgentLifecycleStore`. `create_instance` also writes the first key, and `update_instance` with a public key revokes every active key and adds the new one.
+- The `auth-jwt` feature pulls in `sha2`.
+
+## assay-vault 0.6.5 — 2026-12-17
+
+### Changed
+
+- The Bitwarden-compatible API runs assay-auth 0.7.1's per-request agent check, so a rotated key's or revoked agent's token stops working there too.
+
 ## assay-engine 0.7.2 — 2026-12-17
 
 ### Added

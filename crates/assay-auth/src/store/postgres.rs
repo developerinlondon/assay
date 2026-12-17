@@ -556,6 +556,10 @@ impl PostgresAgentIdentityStore {
     pub fn into_dyn(self) -> Arc<dyn super::AgentIdentityStore> {
         Arc::new(self)
     }
+
+    pub(super) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
 }
 
 fn strings_value(values: &[String]) -> serde_json::Value {
@@ -616,6 +620,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
     }
 
     async fn create_instance(&self, inst: &super::AgentInstance) -> Result<()> {
+        let mut tx = self.pool.begin().await.context("begin instance insert")?;
         sqlx::query(
             "INSERT INTO auth.agent_instances
                  (id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at, custody)
@@ -631,9 +636,11 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         .bind(&inst.status)
         .bind(inst.created_at)
         .bind(&inst.custody)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("auth.agent_instances insert")?;
+        super::postgres_lifecycle::insert_initial_key(&mut tx, inst).await?;
+        tx.commit().await.context("commit instance insert")?;
         Ok(())
     }
 
@@ -673,6 +680,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         public_key: Option<&str>,
         status: Option<&str>,
     ) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin instance update")?;
         let res = sqlx::query(
             "UPDATE auth.agent_instances
              SET public_key = COALESCE($1, public_key), status = COALESCE($2, status),
@@ -684,10 +692,22 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
         .bind(status)
         .bind(tenant_id)
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("auth.agent_instances update")?;
-        Ok(res.rows_affected() > 0)
+        if res.rows_affected() == 0 {
+            return Ok(false);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        if let Some(key) = public_key {
+            super::postgres_lifecycle::replace_all_keys(&mut tx, tenant_id, id, key, now).await?;
+        }
+        super::postgres_lifecycle::void_codes_in(&mut tx, id, now).await?;
+        tx.commit().await.context("commit instance update")?;
+        Ok(true)
     }
 
     async fn get_instance_by_slug(

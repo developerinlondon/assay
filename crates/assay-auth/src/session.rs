@@ -457,6 +457,20 @@ fn reject_foreign_user_id(claimed: Option<&str>, user: &crate::store::User) -> O
 }
 
 async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response {
+    #[cfg(feature = "auth-jwt")]
+    if parse_cookie(&headers, SESSION_COOKIE).is_none()
+        && let Some(found) = crate::agent_lifecycle::bearer_identity(&ctx, &headers).await
+    {
+        use crate::agent_lifecycle::BearerIdentity;
+        return match found {
+            Ok(BearerIdentity::Agent(identity)) => (StatusCode::OK, Json(identity)).into_response(),
+            Ok(BearerIdentity::User(id)) => match ctx.users.get_user_by_id(&id).await {
+                Ok(Some(user)) => whoami_response(&ctx, &user).await,
+                _ => unauthorized("user unknown"),
+            },
+            Err(resp) => *resp,
+        };
+    }
     let user = match session_user(&ctx, &headers).await {
         Ok(u) => u,
         Err(resp) => return resp,

@@ -124,8 +124,9 @@ pub async fn extract_caller(
         //     dependency. Engine-issued sessions / OIDC-provider tokens
         //     fall here.
         if let Some(jwt) = ctx.jwt.as_ref()
-            && let Ok(td) = jwt.verify::<SubClaim>(token)
+            && let Ok(td) = jwt.verify::<crate::agent_lifecycle::proof::AgentTokenClaims>(token)
         {
+            crate::agent_lifecycle::proof::live_agent(ctx, &td.claims).await?;
             return Ok(Caller {
                 user_id: td.claims.sub,
                 source: CallerSource::Jwt,
@@ -275,8 +276,9 @@ pub async fn require_admin_or_jwt(
 
         // Internal issuer first (assay-auth's own JWTs) — fastest path.
         if let Some(jwt) = ctx.jwt.as_ref()
-            && let Ok(td) = jwt.verify::<SubClaim>(token)
+            && let Ok(td) = jwt.verify::<crate::agent_lifecycle::proof::AgentTokenClaims>(token)
         {
+            crate::agent_lifecycle::proof::live_agent(ctx, &td.claims).await?;
             return Ok(Some(td.claims.sub));
         }
 
@@ -296,7 +298,7 @@ pub async fn require_admin_or_jwt(
 //   helpers
 // =====================================================================
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

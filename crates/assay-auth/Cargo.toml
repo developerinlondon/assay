@@ -1,6 +1,6 @@
 [package]
 name = "assay-auth"
-version = "0.7.0"
+version = "0.7.1"
 categories = ["authentication", "cryptography", "asynchronous"]
 edition = "2024"
 keywords = ["oidc", "zanzibar", "passkey", "biscuit", "auth"]
@@ -46,7 +46,7 @@ auth-oidc-provider = [
 auth-passkey = ["dep:webauthn-rs", "dep:sha2", "auth-session"]
 auth-password = ["dep:argon2", "dep:password-hash"]
 auth-recovery = ["auth-password", "auth-session", "dep:lettre", "dep:sha2"]
-auth-jwt = ["dep:jsonwebtoken", "dep:ed25519-dalek", "dep:rand_core_06"]
+auth-jwt = ["dep:jsonwebtoken", "dep:ed25519-dalek", "dep:rand_core_06", "dep:sha2"]
 auth-session = []
 auth-zanzibar = []
 

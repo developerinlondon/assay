@@ -11,13 +11,21 @@
 //! already been migrated by [`crate::schema`]. Engine boot runs the
 //! migration before constructing the stores.
 
+pub mod lifecycle;
 pub mod types;
 
 #[cfg(feature = "backend-postgres")]
 pub mod postgres;
+#[cfg(feature = "backend-postgres")]
+mod postgres_lifecycle;
 #[cfg(feature = "backend-sqlite")]
 pub mod sqlite;
+#[cfg(feature = "backend-sqlite")]
+mod sqlite_lifecycle;
 
+pub use lifecycle::{
+    AgentEvent, AgentKey, AgentLifecycleStore, AgentProfile, ModelBackend, ServiceEndpoint,
+};
 pub use types::*;
 
 #[cfg(feature = "backend-postgres")]
@@ -169,7 +177,7 @@ pub trait RecoveryProfileReader: Send + Sync + 'static {
 }
 
 #[async_trait::async_trait]
-pub trait AgentIdentityStore: Send + Sync + 'static {
+pub trait AgentIdentityStore: AgentLifecycleStore + Send + Sync + 'static {
     async fn create_blueprint(&self, blueprint: &Blueprint) -> anyhow::Result<()>;
     async fn get_blueprint(&self, tenant_id: &str, id: &str) -> anyhow::Result<Option<Blueprint>>;
     async fn list_blueprints(&self, tenant_id: &str) -> anyhow::Result<Vec<Blueprint>>;
@@ -193,8 +201,9 @@ pub trait AgentIdentityStore: Send + Sync + 'static {
         slug: &str,
     ) -> anyhow::Result<Option<AgentInstance>>;
     /// Rotate the instance key and/or flip its status, tenant-scoped.
-    /// `None` leaves that column unchanged. Returns false when no
-    /// row matched (unknown id or another tenant's instance).
+    /// `None` leaves that column unchanged. A new key revokes every
+    /// active key in `auth.agent_keys` and becomes the only one. Returns
+    /// false when no row matched (unknown id or another tenant's instance).
     async fn update_instance(
         &self,
         tenant_id: &str,

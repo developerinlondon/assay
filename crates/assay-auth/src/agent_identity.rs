@@ -28,7 +28,7 @@ pub use crate::store::types::AGENT_DID_DOMAIN;
 const SLUG_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 const SLUG_LEN: usize = 12;
 
-fn random_bytes<const N: usize>() -> [u8; N] {
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     use rand::RngCore;
     let mut buf = [0u8; N];
     rand::rng().fill_bytes(&mut buf);
@@ -46,18 +46,18 @@ fn agent_did(tenant_id: &str, slug: &str) -> String {
     format!("did:web:{AGENT_DID_DOMAIN}:{tenant_id}:{slug}")
 }
 
-fn valid_public_key(key: &str) -> bool {
+pub(crate) fn valid_public_key(key: &str) -> bool {
     matches!(data_encoding::BASE64URL_NOPAD.decode(key.as_bytes()), Ok(bytes) if bytes.len() == 32)
 }
 
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0)
 }
 
-fn err(status: StatusCode, message: &str) -> Box<Response> {
+pub(crate) fn err(status: StatusCode, message: &str) -> Box<Response> {
     Box::new((status, Json(json!({ "error": message }))).into_response())
 }
 
@@ -85,7 +85,7 @@ async fn tenant_id(
     }
 }
 
-fn identity_store(ctx: &AuthCtx) -> Result<Arc<dyn AgentIdentityStore>, Box<Response>> {
+pub(crate) fn identity_store(ctx: &AuthCtx) -> Result<Arc<dyn AgentIdentityStore>, Box<Response>> {
     ctx.agent_identity.clone().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -94,7 +94,7 @@ fn identity_store(ctx: &AuthCtx) -> Result<Arc<dyn AgentIdentityStore>, Box<Resp
     })
 }
 
-async fn resolve(
+pub(crate) async fn resolve(
     headers: &HeaderMap,
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
@@ -317,11 +317,21 @@ async fn list_instances(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match store
+    let rows = match store
         .list_instances(&tenant, query.blueprint_id.as_deref())
         .await
     {
-        Ok(rows) => Json(rows).into_response(),
+        Ok(rows) => rows,
+        Err(e) => {
+            return *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("list instances: {e}"),
+            );
+        }
+    };
+    match crate::agent_lifecycle::profile::records_for_tenant(store.as_ref(), &tenant, &rows).await
+    {
+        Ok(records) => Json(records).into_response(),
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("list instances: {e}"),
@@ -339,9 +349,18 @@ async fn get_instance(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match store.get_instance(&tenant, &id).await {
-        Ok(Some(row)) => Json(row).into_response(),
-        Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
+    let row = match store.get_instance(&tenant, &id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return *err(StatusCode::NOT_FOUND, "instance not found"),
+        Err(e) => {
+            return *err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("get instance: {e}"),
+            );
+        }
+    };
+    match crate::agent_lifecycle::profile::record_for(store.as_ref(), &row).await {
+        Ok(record) => Json(record).into_response(),
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("get instance: {e}"),
@@ -458,34 +477,61 @@ async fn recovery_bundle(
     }
 }
 
+#[cfg(test)]
 fn did_document(instance: &AgentInstance) -> Value {
-    let key_id = format!("{}#key-1", instance.did);
-    let jwk = json!({
-        "kty": "OKP",
-        "crv": "Ed25519",
-        "x": instance.public_key,
+    let key = crate::store::AgentKey {
+        instance_id: instance.id.clone(),
+        key_id: crate::store::lifecycle::INITIAL_KEY_ID.to_string(),
+        tenant_id: instance.tenant_id.clone(),
+        public_key: instance.public_key.clone(),
+        runtime: None,
+        status: crate::store::lifecycle::KEY_ACTIVE.to_string(),
+        created_at: instance.created_at,
+        revoked_at: None,
+    };
+    did_document_for(instance, &[key], None)
+}
+
+/// Every active key is a verification method `<did>#<key_id>`; the
+/// service entry names the runtime when it is a publishable label.
+fn did_document_for(
+    instance: &AgentInstance,
+    keys: &[crate::store::AgentKey],
+    runtime: Option<String>,
+) -> Value {
+    let methods: Vec<Value> = keys
+        .iter()
+        .filter(|k| k.is_active())
+        .map(|k| {
+            json!({
+                "id": format!("{}#{}", instance.did, k.key_id),
+                "type": "Ed25519VerificationKey2020",
+                "controller": instance.did,
+                "publicKeyJwk": { "kty": "OKP", "crv": "Ed25519", "x": k.public_key },
+            })
+        })
+        .collect();
+    let ids: Vec<Value> = methods.iter().map(|m| m["id"].clone()).collect();
+    let mut service = json!({
+        "id": format!("{}#agentid", instance.did),
+        "type": "AgentIDService",
+        "serviceEndpoint": format!(
+            "https://{AGENT_DID_DOMAIN}/{}/{}/did.json",
+            instance.tenant_id, instance.slug
+        ),
     });
+    if let Some(runtime) = runtime {
+        service["agentRuntime"] = json!(runtime);
+    }
     json!({
         "@context": [
             "https://www.w3.org/ns/did/v1",
             "https://w3id.org/security/suites/ed25519-2020/v1"
         ],
         "id": instance.did,
-        "assertionMethod": [{
-            "id": key_id,
-            "type": "Ed25519VerificationKey2020",
-            "controller": instance.did,
-            "publicKeyJwk": jwk,
-        }],
-        "authentication": [key_id],
-        "service": [{
-            "id": format!("{}#agentid", instance.did),
-            "type": "AgentIDService",
-            "serviceEndpoint": format!(
-                "https://{AGENT_DID_DOMAIN}/{}/{}/did.json",
-                instance.tenant_id, instance.slug
-            ),
-        }],
+        "assertionMethod": methods,
+        "authentication": ids,
+        "service": [service],
     })
 }
 
@@ -503,10 +549,22 @@ async fn resolve_did_document(
                 &format!("get instance: {e}"),
             )
         })?;
-    match instance {
-        Some(inst) if inst.status == "active" => Ok(did_document(&inst)),
-        _ => Err(err(StatusCode::NOT_FOUND, "agent not found")),
-    }
+    let inst = match instance {
+        Some(inst) if inst.status == "active" => inst,
+        _ => return Err(err(StatusCode::NOT_FOUND, "agent not found")),
+    };
+    let (blueprint, profile, keys) = crate::agent_lifecycle::profile::load_parts(store, &inst)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("load agent: {e}"),
+            )
+        })?;
+    let runtime = crate::agent_lifecycle::profile::public_label(
+        crate::agent_lifecycle::profile::effective_runtime(blueprint.as_ref(), profile.as_ref()),
+    );
+    Ok(did_document_for(&inst, &keys, runtime))
 }
 
 async fn did_document_handler(
@@ -584,7 +642,20 @@ async fn tenant_did_document_handler(
     }
 }
 
+#[cfg(test)]
 fn agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
+    agent_card_for(instance, blueprint, None)
+}
+
+/// The public A2A card. Blueprint free text is never published: the
+/// description is the profile's, else a publishable runtime, else the
+/// display name. Private service endpoints never appear here.
+fn agent_card_for(
+    instance: &AgentInstance,
+    blueprint: &Blueprint,
+    profile: Option<&crate::store::AgentProfile>,
+) -> Value {
+    use crate::agent_lifecycle::profile as p;
     let skills: Vec<Value> = if !blueprint.skills_manifest.is_empty() {
         blueprint
             .skills_manifest
@@ -598,14 +669,28 @@ fn agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
             .map(|s| json!({ "id": s, "name": s }))
             .collect()
     };
+    let runtime = p::public_label(p::effective_runtime(Some(blueprint), profile));
+    let transport = p::public_label(p::effective_transport(Some(blueprint), profile))
+        .unwrap_or_else(|| "unspecified".to_string());
+    let description = profile
+        .and_then(|pr| pr.description.clone())
+        .or_else(|| runtime.clone())
+        .unwrap_or_else(|| instance.display_name.clone());
+    let mut extensions = json!({ "did": instance.did, "kind": p::effective_kind(profile) });
+    if let Some(runtime) = runtime {
+        extensions["runtime"] = json!(runtime);
+    }
+    if let Some(pr) = profile.filter(|pr| !pr.model_backends.is_empty()) {
+        extensions["model_backends"] = json!(pr.model_backends);
+    }
     json!({
         "name": instance.display_name,
-        "description": blueprint.harness,
+        "description": description,
         "version": "1.0.0",
         "skills": skills,
-        "capabilities": { "dispatchable": true, "transport": blueprint.transport },
-        "supportedInterfaces": [{ "type": blueprint.transport }],
-        "extensions": { "did": instance.did },
+        "capabilities": { "dispatchable": true, "transport": transport },
+        "supportedInterfaces": [{ "type": transport }],
+        "extensions": extensions,
     })
 }
 
@@ -625,33 +710,79 @@ fn card_statement_card_json(statement: &str) -> Option<&str> {
     Some(card_json)
 }
 
+/// The stored card signature with the active key that made it, if it
+/// still covers exactly this card.
 #[cfg(feature = "auth-jwt")]
-fn attached_card_signature(instance: &AgentInstance, card: &Value) -> Option<String> {
+fn attached_card_signature(
+    instance: &AgentInstance,
+    card: &Value,
+    keys: &[crate::store::AgentKey],
+) -> Option<(String, String)> {
     let signature = instance.card_signature.as_ref()?;
     let statement = instance.card_statement.as_ref()?;
     let embedded = card_statement_card_json(statement)?;
     if embedded != serde_json::to_string(card).ok().as_deref().unwrap_or("") {
         return None;
     }
-    verify_instance_proof(&instance.public_key, statement, signature).ok()?;
-    Some(signature.clone())
+    let key =
+        crate::agent_lifecycle::proof::verifying_key(keys, None, statement, signature).ok()?;
+    Some((signature.clone(), key.key_id.clone()))
 }
 
 #[cfg(not(feature = "auth-jwt"))]
-fn attached_card_signature(_instance: &AgentInstance, _card: &Value) -> Option<String> {
+fn attached_card_signature(
+    _instance: &AgentInstance,
+    _card: &Value,
+    _keys: &[crate::store::AgentKey],
+) -> Option<(String, String)> {
     None
 }
 
-fn signed_agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
-    let mut card = agent_card(instance, blueprint);
-    if let Some(signature) = attached_card_signature(instance, &card) {
+fn signed_agent_card(
+    instance: &AgentInstance,
+    blueprint: &Blueprint,
+    profile: Option<&crate::store::AgentProfile>,
+    keys: &[crate::store::AgentKey],
+) -> Value {
+    let mut card = agent_card_for(instance, blueprint, profile);
+    if let Some((signature, key_id)) = attached_card_signature(instance, &card, keys) {
         card["signatures"] = json!([{
             "algorithm": "ed25519",
-            "key_id": format!("{}#key-1", instance.did),
+            "key_id": format!("{}#{key_id}", instance.did),
             "signature": signature,
         }]);
     }
     card
+}
+
+/// Blueprint, profile and keys for the public card; a missing blueprint is
+/// a server fault.
+async fn card_parts(
+    store: &dyn AgentIdentityStore,
+    instance: &AgentInstance,
+) -> Result<
+    (
+        Blueprint,
+        Option<crate::store::AgentProfile>,
+        Vec<crate::store::AgentKey>,
+    ),
+    Box<Response>,
+> {
+    let (blueprint, profile, keys) = crate::agent_lifecycle::profile::load_parts(store, instance)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup blueprint: {e}"),
+            )
+        })?;
+    let blueprint = blueprint.ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "blueprint missing for instance",
+        )
+    })?;
+    Ok((blueprint, profile, keys))
 }
 
 async fn resolve_agent_card(
@@ -672,22 +803,13 @@ async fn resolve_agent_card(
         Some(inst) if inst.status == "active" => inst,
         _ => return Err(err(StatusCode::NOT_FOUND, "agent not found")),
     };
-    let blueprint = store
-        .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
-        .await
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("lookup blueprint: {e}"),
-            )
-        })?
-        .ok_or_else(|| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "blueprint missing for instance",
-            )
-        })?;
-    Ok(signed_agent_card(&instance, &blueprint))
+    let (blueprint, profile, keys) = card_parts(store, &instance).await?;
+    Ok(signed_agent_card(
+        &instance,
+        &blueprint,
+        profile.as_ref(),
+        &keys,
+    ))
 }
 
 async fn agent_card_handler(
@@ -761,7 +883,18 @@ async fn rotate_instance_key(
         .await
     {
         Ok(true) => match store.get_instance(&tenant, &id).await {
-            Ok(Some(row)) => Json(row).into_response(),
+            Ok(Some(row)) => {
+                #[cfg(feature = "auth-jwt")]
+                crate::agent_lifecycle::record_event(
+                    store.as_ref(),
+                    &row,
+                    "key.replaced_by_owner",
+                    &tenant,
+                    json!({ "revoked": "all active keys" }),
+                )
+                .await;
+                Json(row).into_response()
+            }
             Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
             Err(e) => *err(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -849,6 +982,9 @@ pub struct MachineTokenBody {
     pub statement: String,
     /// Ed25519 signature over the statement, base64url(no-pad).
     pub signature: String,
+    /// Which active key signed; without it every active key is tried.
+    #[serde(default)]
+    pub key_id: Option<String>,
 }
 
 #[cfg(feature = "auth-jwt")]
@@ -862,6 +998,10 @@ struct MachineTokenClaims {
     instance_id: String,
     blueprint_id: String,
     grants: Vec<String>,
+    /// The key that proved possession; checked on every request so a
+    /// rotated or revoked key's tokens stop working at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_key: Option<String>,
     iat: u64,
     exp: u64,
 }
@@ -888,7 +1028,7 @@ struct ExchangeOutcome {
 }
 
 #[cfg(feature = "auth-jwt")]
-fn verify_instance_proof(
+pub(crate) fn verify_instance_proof(
     public_key_b64: &str,
     statement: &str,
     signature_b64: &str,
@@ -918,13 +1058,26 @@ fn verify_instance_proof(
         .map_err(|_| proof_failed())
 }
 
-#[cfg(feature = "auth-jwt")]
+#[cfg(all(test, feature = "auth-jwt"))]
 async fn exchange_machine_token(
     store: &dyn AgentIdentityStore,
     jwt: &crate::jwt::JwtConfig,
     did: &str,
     statement: &str,
     signature_b64: &str,
+    now: i64,
+) -> Result<ExchangeOutcome, Box<Response>> {
+    exchange_with_key(store, jwt, did, statement, signature_b64, None, now).await
+}
+
+#[cfg(feature = "auth-jwt")]
+async fn exchange_with_key(
+    store: &dyn AgentIdentityStore,
+    jwt: &crate::jwt::JwtConfig,
+    did: &str,
+    statement: &str,
+    signature_b64: &str,
+    key_id: Option<&str>,
     now: i64,
 ) -> Result<ExchangeOutcome, Box<Response>> {
     parse_statement(statement, did, now)?;
@@ -947,7 +1100,16 @@ async fn exchange_machine_token(
             "engine-custodied agent: obtain tokens through OAuth",
         ));
     }
-    verify_instance_proof(&instance.public_key, statement, signature_b64)?;
+    let keys = store.list_keys(&instance.id).await.map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("lookup keys: {e}"),
+        )
+    })?;
+    let key_id =
+        crate::agent_lifecycle::proof::verifying_key(&keys, key_id, statement, signature_b64)?
+            .key_id
+            .clone();
 
     let blueprint = store
         .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
@@ -974,6 +1136,7 @@ async fn exchange_machine_token(
         instance_id: instance.id.clone(),
         blueprint_id: instance.blueprint_id.clone(),
         grants: blueprint.grants.clone(),
+        agent_key: Some(key_id),
         iat: now_u,
         exp: now_u + MACHINE_TOKEN_TTL_SECS as u64,
     };
@@ -1003,12 +1166,13 @@ async fn exchange_token(
         None => return *err(StatusCode::SERVICE_UNAVAILABLE, "jwt issuer not configured"),
     };
     let now = now_secs() as i64;
-    match exchange_machine_token(
+    match exchange_with_key(
         store.as_ref(),
         jwt,
         &body.did,
         &body.statement,
         &body.signature,
+        body.key_id.as_deref(),
         now,
     )
     .await
@@ -1081,22 +1245,8 @@ async fn submit_card_signature(
     if instance.status != "active" {
         return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
     }
-    let blueprint = store
-        .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
-        .await
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("lookup blueprint: {e}"),
-            )
-        })?
-        .ok_or_else(|| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "blueprint missing for instance",
-            )
-        })?;
-    let current = serde_json::to_string(&agent_card(&instance, &blueprint))
+    let (blueprint, profile, keys) = card_parts(store, &instance).await?;
+    let current = serde_json::to_string(&agent_card_for(&instance, &blueprint, profile.as_ref()))
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "card unavailable"))?;
     if current != embedded {
         return Err(err(
@@ -1104,7 +1254,7 @@ async fn submit_card_signature(
             "card changed since signing; refetch and re-sign",
         ));
     }
-    verify_instance_proof(&instance.public_key, statement, signature_b64)?;
+    crate::agent_lifecycle::proof::verifying_key(&keys, None, statement, signature_b64)?;
     store
         .set_card_signature(
             &instance.tenant_id,
@@ -1129,7 +1279,12 @@ async fn submit_card_signature(
             )
         })?
         .ok_or_else(|| err(StatusCode::NOT_FOUND, "agent not found"))?;
-    Ok(signed_agent_card(&stored, &blueprint))
+    Ok(signed_agent_card(
+        &stored,
+        &blueprint,
+        profile.as_ref(),
+        &keys,
+    ))
 }
 
 #[cfg(feature = "auth-jwt")]
@@ -1451,6 +1606,7 @@ where
     {
         r = r.route("/agent-token", post(exchange_token));
         r = r.route("/agent-card-signature", post(post_card_signature));
+        r = r.merge(crate::agent_lifecycle::router());
     }
     r
 }
