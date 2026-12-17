@@ -878,6 +878,12 @@ async fn rotate_instance_key(
             "instance is not active; reactivate it before rotating its key",
         );
     }
+    if current.custody == crate::store::CUSTODY_ENGINE {
+        return *err(
+            StatusCode::FORBIDDEN,
+            "engine-custodied agent has no client key",
+        );
+    }
     match store
         .update_instance(&tenant, &id, Some(&body.public_key), None)
         .await

@@ -26,6 +26,7 @@ pub mod consent;
 pub mod device;
 pub mod grant;
 pub mod metadata;
+pub mod pages;
 pub mod redirect;
 pub mod registration;
 pub mod store;

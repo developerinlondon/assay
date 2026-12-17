@@ -694,7 +694,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
              SET public_key = COALESCE(?, public_key), status = COALESCE(?, status),
                  card_signature = CASE WHEN ? IS NULL THEN card_signature ELSE NULL END,
                  card_statement = CASE WHEN ? IS NULL THEN card_statement ELSE NULL END
-             WHERE tenant_id = ? AND id = ?",
+             WHERE tenant_id = ? AND id = ? AND (? IS NULL OR custody = 'client')",
         )
         .bind(public_key)
         .bind(status)
@@ -702,6 +702,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         .bind(public_key)
         .bind(tenant_id)
         .bind(id)
+        .bind(public_key)
         .execute(&mut *tx)
         .await
         .context("auth.agent_instances update")?;

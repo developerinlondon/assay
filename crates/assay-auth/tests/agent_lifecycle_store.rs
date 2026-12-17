@@ -6,7 +6,8 @@
 mod common;
 
 use assay_auth::store::lifecycle::{
-    KEY_ACTIVE, KeyChange, KeyChangeOutcome, ReenrolCode, RevokeKeys,
+    AgentEvent, EventQuery, KEY_ACTIVE, KeyChange, KeyChangeOutcome, ProfileUpdate, ReenrolCode,
+    RevokeKeys,
 };
 use assay_auth::store::{AgentIdentityStore, AgentInstance, AgentKey, Blueprint, User, UserStore};
 use serde_json::json;
@@ -96,7 +97,12 @@ async fn seed(users: &dyn UserStore, store: &dyn AgentIdentityStore) {
         })
         .await
         .unwrap();
-    for (id, slug) in [("inst_a", "aaaaaaaaaaaa"), ("inst_b", "bbbbbbbbbbbb")] {
+    for (id, slug) in [
+        ("inst_a", "aaaaaaaaaaaa"),
+        ("inst_b", "bbbbbbbbbbbb"),
+        ("inst_c", "cccccccccccc"),
+        ("inst_s", "ssssssssssss"),
+    ] {
         store.create_instance(&instance(id, slug)).await.unwrap();
     }
 }
@@ -193,6 +199,144 @@ async fn guards_hold(store: &dyn AgentIdentityStore) {
     );
 }
 
+fn transfer_event(tenant: &str, instance_id: &str) -> AgentEvent {
+    AgentEvent {
+        id: format!("evt_{instance_id}_{tenant}"),
+        tenant_id: tenant.to_string(),
+        instance_id: instance_id.to_string(),
+        did: format!("did:web:agentid.rs:{TENANT}:{instance_id}"),
+        event: "custody.transferred".to_string(),
+        actor: tenant.to_string(),
+        detail: json!({ "old_custody": "client", "new_custody": "engine", "client_id": "dcr_x" }),
+        created_at: 50.0,
+    }
+}
+
+/// A custody transfer is all-or-nothing and only for the owner's own,
+/// active, non-service, client-custodied agent.
+async fn custody_transfer_holds(store: &dyn AgentIdentityStore) {
+    store
+        .create_reenrol_code(&code("h-c", "inst_c", 1e12))
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .transfer_to_engine_custody(&transfer_event("usr_other", "inst_c"))
+            .await
+            .unwrap(),
+        "another tenant cannot move the agent"
+    );
+    store
+        .patch_profile(
+            "inst_s",
+            TENANT,
+            &ProfileUpdate {
+                kind: Some("service".to_string()),
+                ..Default::default()
+            },
+            1.0,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .transfer_to_engine_custody(&transfer_event(TENANT, "inst_s"))
+            .await
+            .unwrap(),
+        "a service is never moved"
+    );
+    for id in ["inst_c", "inst_s"] {
+        let inst = store.get_instance(TENANT, id).await.unwrap().unwrap();
+        assert_eq!(inst.custody, "client", "{id} unchanged");
+        assert!(
+            store
+                .list_keys(id)
+                .await
+                .unwrap()
+                .iter()
+                .any(|k| k.is_active())
+        );
+        let events = store
+            .list_events(
+                TENANT,
+                id,
+                &EventQuery {
+                    limit: 10,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(events.is_empty(), "a refused transfer records nothing");
+    }
+
+    let moved = transfer_event(TENANT, "inst_c");
+    assert!(store.transfer_to_engine_custody(&moved).await.unwrap());
+    let inst = store.get_instance(TENANT, "inst_c").await.unwrap().unwrap();
+    assert_eq!(inst.custody, "engine");
+    assert_eq!(inst.did, "did:web:agentid.rs:usr_store01:cccccccccccc");
+    assert!(
+        store
+            .list_keys("inst_c")
+            .await
+            .unwrap()
+            .iter()
+            .all(|k| !k.is_active())
+    );
+    assert!(
+        store
+            .get_reenrol_code("h-c")
+            .await
+            .unwrap()
+            .unwrap()
+            .used_at
+            .is_some(),
+        "an outstanding re-enrol code cannot bring a client key back"
+    );
+    let events = store
+        .list_events(
+            TENANT,
+            "inst_c",
+            &EventQuery {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(events, vec![moved.clone()]);
+    assert!(
+        !store
+            .transfer_to_engine_custody(&transfer_event(TENANT, "inst_c"))
+            .await
+            .unwrap(),
+        "already engine-custodied"
+    );
+    assert_eq!(
+        store
+            .apply_key_change(&change("inst_c", RevokeKeys::None, "key-back"))
+            .await
+            .unwrap(),
+        KeyChangeOutcome::EngineCustody,
+        "no client key can be added to an engine-custodied agent"
+    );
+    assert!(
+        !store
+            .update_instance(TENANT, "inst_c", Some("pk-owner-late"), None)
+            .await
+            .unwrap(),
+        "an owner key set racing the transfer finds no client-custodied row"
+    );
+    assert!(
+        store
+            .list_keys("inst_c")
+            .await
+            .unwrap()
+            .iter()
+            .all(|k| !k.is_active())
+    );
+}
+
 #[cfg(feature = "backend-sqlite")]
 #[tokio::test]
 async fn store_guards_hold_sqlite() {
@@ -201,6 +345,7 @@ async fn store_guards_hold_sqlite() {
     let store = assay_auth::store::SqliteAgentIdentityStore::new(pool);
     seed(&users, &store).await;
     guards_hold(&store).await;
+    custody_transfer_holds(&store).await;
 }
 
 #[cfg(feature = "backend-postgres")]
@@ -244,6 +389,7 @@ async fn store_guards_hold_pg() {
     let store = assay_auth::store::PostgresAgentIdentityStore::new(pool.clone());
     seed(&users, &store).await;
     guards_hold(&store).await;
+    custody_transfer_holds(&store).await;
     pool.close().await;
     sqlx::query(&format!("DROP DATABASE IF EXISTS {name}"))
         .execute(&admin)

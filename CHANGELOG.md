@@ -2,6 +2,32 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.4 — 2026-12-17
+
+### Fixed
+
+- **MCP clients can act as an existing agent that holds its own key.** Depends on assay-auth 0.7.2 and assay-dashboard 0.6.3 below. Auth schema V18 runs at boot and only adds a nullable column.
+
+## assay-auth 0.7.2 — 2026-12-17
+
+### Fixed
+
+- **The MCP consent picker offers the owner's agents that hold their own keys**, not only engine-custodied ones. Picking one is a custody transfer, available only in the browser authorization-code flow; the device flow shows such agents as unavailable and refuses them. The approval must carry `confirm_transfer=<the chosen agent's id>` (the field may repeat); without it the page is shown again and nothing changes. The approved transfer is stored on the authorization code (schema V18 adds `custody_transfer` to `auth.oidc_authorization_codes`) and runs only when the code is redeemed with a valid PKCE verifier: in one transaction the agent becomes engine-custodied, every key it held is revoked, unused re-enrol codes are voided and a `custody.transferred` event records the old and new custody, the OAuth `client_id` and the approving user. Its DID, slug, profile and grants do not change. Service agents and other owners' agents are never offered or accepted. Rebinding an engine-custodied agent works as before, and the token endpoint refuses a client-custodied agent without a pending transfer.
+- Key changes re-check custody under the instance row lock, and the owner `rotate-key` route refuses an engine-custodied agent (`KeyChangeOutcome::EngineCustody`). `update_instance` sets a new key only on a client-custodied row, in the same statement, so a key set racing a transfer changes nothing.
+- If token issuance fails after a custody transfer ran, the token error says the agent was moved and to connect again.
+- A machine token without the `agent_key` claim now dies once any key of the agent is revoked in or after the second of its `iat`, for engine-custodied agents too, so a transferred agent's old tokens stop working.
+
+### Changed
+
+- Consent, device-code, device outcome and OAuth error pages share one stylesheet in the AgentID console look, with light and dark themes and no script. The picker shows each agent's name, runtime, a short DID and a generated icon. These pages now send `Content-Security-Policy: default-src 'none'; style-src 'sha256-…'; base-uri 'none'; frame-ancestors 'none'`, pinning the one inline stylesheet by hash. There is deliberately no `form-action`, which would block the redirect to loopback and custom-scheme clients.
+- **Breaking:** `AgentLifecycleStore` requires `transfer_to_engine_custody`; `AuthorizationCode` gains `custody_transfer`; `KeyChangeOutcome` gains `EngineCustody`; `mcp::grant::stamp_or_reuse` takes `transfers_allowed` and returns a `Binding`. `mcp::consent::AgentConsentForm` no longer implements `Deserialize` (parse bodies with `AgentConsentForm::parse`), and `mcp::device::DeviceForm` is removed.
+
+## assay-dashboard 0.6.3 — 2026-12-17
+
+### Changed
+
+- Sign-in, signup and recovery pages: cooler neutral palette, system sans field labels, primary buttons in the whitelabel accent (`ASSAY_WHITELABEL_ACCENT`), a larger title and a lifted card. Markup, scripts and the sign-in flows are unchanged.
+
 ## assay-engine 0.7.3 — 2026-12-17
 
 ### Added

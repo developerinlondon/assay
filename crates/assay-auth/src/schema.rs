@@ -86,7 +86,9 @@ pub const MODULE_NAME: &str = "auth";
 ///      copied into `auth.agent_keys` as `key-1`, and an instance whose
 ///      `public_key` no active key matches loses its active keys (an older
 ///      binary replaced the key). `approved` on `auth.subscriptions`.
-pub const MIGRATION_VERSION: i32 = 17;
+/// V18: `custody_transfer` on `auth.oidc_authorization_codes`: a custody
+///      transfer the owner approved, applied only when the code is redeemed.
+pub const MIGRATION_VERSION: i32 = 18;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1151,6 +1153,14 @@ pub const SQLITE_DDL_V17: &[(&str, &str)] = &[
     ),
 ];
 
+pub const PG_DDL_V18: &str = "ALTER TABLE auth.oidc_authorization_codes \
+     ADD COLUMN IF NOT EXISTS custody_transfer TEXT;";
+
+pub const SQLITE_DDL_V18_COLUMNS: &[(&str, &str)] = &[(
+    "oidc_authorization_codes_custody_transfer",
+    "ALTER TABLE auth.oidc_authorization_codes ADD COLUMN custody_transfer TEXT",
+)];
+
 pub const SQLITE_DDL_V17_COLUMNS: &[(&str, &str)] = &[(
     "subscriptions_approved",
     "ALTER TABLE auth.subscriptions ADD COLUMN approved INTEGER NOT NULL DEFAULT 0",
@@ -1186,10 +1196,10 @@ pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 17] = [
+pub(crate) const PG_DDL_PACKS: [&str; 18] = [
     PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
     PG_DDL_V9, PG_DDL_V10, PG_DDL_V11, PG_DDL_V12, PG_DDL_V13, PG_DDL_V14, PG_DDL_V15, PG_DDL_V16,
-    PG_DDL_V17,
+    PG_DDL_V17, PG_DDL_V18,
 ];
 
 /// Postgres migration runner.
@@ -1300,7 +1310,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
-    for (label, stmt) in SQLITE_DDL_V17_COLUMNS {
+    for (label, stmt) in SQLITE_DDL_V17_COLUMNS.iter().chain(SQLITE_DDL_V18_COLUMNS) {
         if let Err(e) = sqlx::query(stmt).execute(pool).await
             && !format!("{e}").contains("duplicate column name")
         {

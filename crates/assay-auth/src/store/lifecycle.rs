@@ -171,6 +171,8 @@ pub enum KeyChangeOutcome {
     TooManyKeys,
     /// The instance is missing, not active, or in another tenant.
     InstanceNotActive,
+    /// The engine holds the instance's key; it takes no client key.
+    EngineCustody,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,6 +236,12 @@ pub trait AgentLifecycleStore: Send + Sync + 'static {
     ) -> anyhow::Result<bool>;
     async fn get_reenrol_code(&self, code_hash: &str) -> anyhow::Result<Option<ReenrolCode>>;
     async fn record_event(&self, event: &AgentEvent) -> anyhow::Result<()>;
+    /// Move a client-custodied agent of `event.tenant_id` to engine
+    /// custody in one transaction: every key is revoked, unused re-enrol
+    /// codes are voided and `event` is recorded. False, with nothing
+    /// changed, when the instance is missing, not active, already
+    /// engine-custodied or a service.
+    async fn transfer_to_engine_custody(&self, event: &AgentEvent) -> anyhow::Result<bool>;
     async fn list_events(
         &self,
         tenant_id: &str,

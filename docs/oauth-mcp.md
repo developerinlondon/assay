@@ -95,12 +95,30 @@ proxies it.
 When a request names the resource (or comes from a dynamically registered client), the signed-in
 owner sees the client name and what vouches for it: the domain of a metadata-document client, or
 "self-registered; the name is unverified" plus the redirect host. The owner names a new agent or
-picks one of their existing engine-custodied agents, then approves. The page is server-rendered on
-the issuer origin, protected by the session's CSRF token, and cannot be framed.
+picks one of their own active agents (never a `kind = service` agent), then approves. The page is
+server-rendered on the issuer origin, protected by the session's CSRF token, and cannot be framed.
 
-Approval stamps an instance in the owner's tenant under one blueprint per client and tenant
-(`bp_mcp_<hash of tenant and client_id>`, harness and transport `mcp`). The instance has `custody = "engine"`:
-there is no client key, and the Ed25519 token exchange refuses it.
+Approving a new agent stamps an instance in the owner's tenant under one blueprint per client and
+tenant (`bp_mcp_<hash of tenant and client_id>`, harness and transport `mcp`). The instance has
+`custody = "engine"`: there is no client key, and the Ed25519 token exchange refuses it. Picking an
+existing engine-custodied agent binds the client to it unchanged.
+
+Picking an agent that holds its own key (`custody = "client"`) is a custody transfer, offered only
+in the browser authorization-code flow. The device flow lists such agents as unavailable and refuses
+them, so a phished device code cannot move an agent. The page warns that the transfer cannot be
+undone, and the approval must carry `confirm_transfer=<that agent's id>` from the confirmation
+checkbox (the field may repeat; one must name the chosen agent). Without it the page is shown again
+and nothing changes.
+
+Approval changes nothing yet: the authorization code records the pending transfer (agent, tenant,
+approving user). Only when the client redeems the code with a valid PKCE verifier does the transfer
+run, in one transaction: the agent becomes engine-custodied, every key it held is revoked, unused
+re-enrol codes are voided and a `custody.transferred` event (old and new custody, `client_id`, the
+approving user) is written to the agent's audit trail. A code that is never redeemed leaves the
+agent as it was; a code redeemed after the agent changed (revoked, made a service, already moved)
+is refused with `invalid_grant`. Machine tokens minted before the transfer stop working, and the
+old key can no longer exchange or rotate. The DID, slug, profile and grants stay the same. The
+token endpoint never mints a token for a client-custodied agent without a pending transfer.
 
 ## Tokens
 

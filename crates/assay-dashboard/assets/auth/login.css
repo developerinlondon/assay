@@ -10,40 +10,42 @@
    of the split, not from ambient light. */
 
 :root {
-  --login-bg: #050608;
-  --login-panel: #101318;
-  --login-card: #101318;
-  --login-surface: #161a20;
-  --login-text: #e8eaed;
-  --login-dim: #9aa2ad;
-  --login-muted: #79818d;
-  --login-faint: #59606b;
+  --login-bg: #0b0f1d;
+  --login-panel: #121829;
+  --login-card: #121829;
+  --login-surface: #0f1424;
+  --login-text: #e8ebf4;
+  --login-dim: #b4bccd;
+  --login-muted: #98a2b8;
+  --login-faint: #6b7590;
   --login-accent: #e6662a;
   --login-accent-ink: #fff;
-  --login-border: #1c212a;
-  --login-border-strong: #262c36;
+  --login-border: #1e2740;
+  --login-border-strong: #2b3550;
+  --login-lift: rgba(0, 0, 0, 0.55);
   --login-button-hover-bg: rgba(255, 255, 255, 0.03);
   --login-active: #4a9d5f;
 
-  --login-sans: "Inter", "Helvetica Neue", -apple-system, BlinkMacSystemFont,
-    "Segoe UI", Arial, sans-serif;
+  --login-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
   --login-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Menlo",
     "Cascadia Mono", "Roboto Mono", monospace;
 }
 
 [data-theme="light"] {
-  --login-bg: #f4f5f7;
+  --login-bg: #f4f5f9;
   --login-panel: #ffffff;
   --login-card: #ffffff;
-  --login-surface: #f7f8f9;
-  --login-text: #14171c;
-  --login-dim: #4a525d;
-  --login-muted: #656d79;
-  --login-faint: #8a929d;
+  --login-surface: #ffffff;
+  --login-text: #0f172a;
+  --login-dim: #334155;
+  --login-muted: #5b6a80;
+  --login-faint: #8793a6;
   --login-accent: #cf5d27;
   --login-accent-ink: #fff;
-  --login-border: #e3e6ea;
-  --login-border-strong: #d2d7dd;
+  --login-border: #e2e8f0;
+  --login-border-strong: #cbd5e1;
+  --login-lift: rgba(55, 48, 163, 0.28);
   --login-button-hover-bg: rgba(0, 0, 0, 0.02);
   --login-active: #2f7d45;
 }
@@ -264,7 +266,8 @@ body {
 .login-card {
   background: var(--login-card);
   border: 1px solid var(--login-border);
-  border-radius: 10px;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px -16px var(--login-lift);
   padding: 2rem 1.75rem;
   width: 100%;
   max-width: 25rem;
@@ -315,9 +318,9 @@ body {
 
 .login-title {
   margin: 0;
-  font-size: 1.25rem;
-  font-weight: 500;
-  letter-spacing: -0.024em;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
 }
 
 .login-subtitle {
@@ -360,15 +363,10 @@ body {
   justify-self: end;
 }
 
-/* Field labels are instrument labels, set in the same voice and at the
-   same size as the duty-board statuses across the rule. */
 .login-label {
-  color: var(--login-muted);
-  font-family: var(--login-mono);
-  font-size: 0.6875rem;
-  font-weight: 500;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  color: var(--login-text);
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 .login-input-wrap {
@@ -402,7 +400,8 @@ body {
 }
 
 .login-input:focus-visible {
-  border-color: var(--login-text);
+  border-color: var(--login-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--login-accent) 22%, transparent);
   outline: none;
 }
 
@@ -442,14 +441,14 @@ body {
    instead, which is the loudest a control can be without borrowing. */
 .login-submit {
   margin-top: 0.25rem;
-  border: 1px solid var(--login-text);
+  border: 1px solid var(--login-accent);
   border-radius: 8px;
-  background: var(--login-text);
-  color: var(--login-bg);
+  background: var(--login-accent);
+  color: var(--login-accent-ink);
   cursor: pointer;
   font: inherit;
   font-size: 0.9375rem;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: -0.008em;
   padding: 0.75rem 1rem;
   transition: filter 120ms ease;
@@ -530,6 +529,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
+  margin-top: 0.75rem;
   min-height: 3rem;
 }
 

@@ -166,6 +166,7 @@ pub fn build_code(user_id: &str, req: &AuthorizeRequest, scopes: Vec<String>) ->
         issued_at: now,
         expires_at: now + CODE_LIFETIME_SECS,
         consumed: false,
+        custody_transfer: None,
     }
 }
 

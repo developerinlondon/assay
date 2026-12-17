@@ -193,7 +193,7 @@ mod sqlite_tests {
         SqliteOidcConsentStore, SqliteOidcRefreshStore, SqliteOidcSessionStore,
         SqliteOidcUpstreamStateStore, SqliteOidcUpstreamStore,
     };
-    use assay_auth::oidc_provider::types::AuthorizationCode;
+    use assay_auth::oidc_provider::types::{AuthorizationCode, CustodyTransfer};
     use sqlx::SqlitePool;
 
     pub async fn setup_sqlite() -> SqlitePool {
@@ -289,6 +289,11 @@ mod sqlite_tests {
             issued_at: 1.0,
             expires_at: 61.0,
             consumed: false,
+            custody_transfer: Some(CustodyTransfer {
+                instance_id: "inst_1".to_string(),
+                tenant_id: "usr_t".to_string(),
+                actor: "usr_t".to_string(),
+            }),
         };
         store.create(&code).await.expect("create");
         let consumed = store
@@ -297,6 +302,10 @@ mod sqlite_tests {
             .expect("consume")
             .expect("present");
         assert_eq!(consumed.code, "oac_abc");
+        assert_eq!(
+            consumed.custody_transfer, code.custody_transfer,
+            "pending transfer survives the store"
+        );
         // Second consume returns None — single-use.
         assert!(store.consume("oac_abc").await.expect("consume2").is_none());
     }
@@ -427,7 +436,7 @@ mod pg_tests {
         PostgresOidcClientStore, PostgresOidcCodeStore, PostgresOidcRefreshStore,
         PostgresOidcUpstreamStateStore,
     };
-    use assay_auth::oidc_provider::types::AuthorizationCode;
+    use assay_auth::oidc_provider::types::{AuthorizationCode, CustodyTransfer};
     use sqlx::PgPool;
 
     async fn setup_pg() -> Option<PgPool> {
@@ -505,6 +514,11 @@ mod pg_tests {
             issued_at: 1.0,
             expires_at: 61.0,
             consumed: false,
+            custody_transfer: Some(CustodyTransfer {
+                instance_id: "inst_1".to_string(),
+                tenant_id: "usr_t".to_string(),
+                actor: "usr_t".to_string(),
+            }),
         };
         store.create(&code).await.expect("create");
         let consumed = store
@@ -513,6 +527,10 @@ mod pg_tests {
             .expect("consume")
             .expect("present");
         assert_eq!(consumed.code, "oac_pg");
+        assert_eq!(
+            consumed.custody_transfer, code.custody_transfer,
+            "pending transfer survives the store"
+        );
         assert!(store.consume("oac_pg").await.expect("consume2").is_none());
     }
 

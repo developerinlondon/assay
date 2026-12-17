@@ -26,9 +26,21 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use super::types::{
-    AuthorizationCode, ConsentGrant, OidcClient, OidcSession, RefreshToken, TokenAuthMethod,
-    UpstreamLoginState, UpstreamProvider,
+    AuthorizationCode, ConsentGrant, CustodyTransfer, OidcClient, OidcSession, RefreshToken,
+    TokenAuthMethod, UpstreamLoginState, UpstreamProvider,
 };
+
+/// An unreadable pending transfer is dropped, so the code redeems as a
+/// plain bind and the token endpoint refuses the client-custodied agent.
+#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
+fn decode_transfer(raw: Option<String>) -> Option<CustodyTransfer> {
+    raw.and_then(|s| serde_json::from_str(&s).ok())
+}
+
+#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
+fn encode_transfer(t: Option<&CustodyTransfer>) -> Option<String> {
+    t.and_then(|t| serde_json::to_string(t).ok())
+}
 
 #[async_trait]
 pub trait OidcClientStore: Send + Sync + 'static {
@@ -366,6 +378,7 @@ mod pg {
             issued_at: row.get("issued_at"),
             expires_at: row.get("expires_at"),
             consumed: row.get("consumed"),
+            custody_transfer: decode_transfer(row.get("custody_transfer")),
         }
     }
 
@@ -389,8 +402,8 @@ mod pg {
                 "INSERT INTO auth.oidc_authorization_codes
                     (code, client_id, user_id, redirect_uri, scopes,
                      code_challenge, code_challenge_method, nonce, state,
-                     issued_at, expires_at, consumed)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                     issued_at, expires_at, consumed, custody_transfer)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             )
             .bind(&c.code)
             .bind(&c.client_id)
@@ -404,6 +417,7 @@ mod pg {
             .bind(c.issued_at)
             .bind(c.expires_at)
             .bind(c.consumed)
+            .bind(encode_transfer(c.custody_transfer.as_ref()))
             .execute(&self.pool)
             .await
             .context("auth.oidc_authorization_codes insert")?;
@@ -995,6 +1009,7 @@ mod sqlite_impl {
             issued_at: row.get("issued_at"),
             expires_at: row.get("expires_at"),
             consumed: ub(row.get("consumed")),
+            custody_transfer: decode_transfer(row.get("custody_transfer")),
         }
     }
 
@@ -1018,8 +1033,8 @@ mod sqlite_impl {
                 "INSERT INTO auth.oidc_authorization_codes
                     (code, client_id, user_id, redirect_uri, scopes,
                      code_challenge, code_challenge_method, nonce, state,
-                     issued_at, expires_at, consumed)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     issued_at, expires_at, consumed, custody_transfer)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&c.code)
             .bind(&c.client_id)
@@ -1033,6 +1048,7 @@ mod sqlite_impl {
             .bind(c.issued_at)
             .bind(c.expires_at)
             .bind(b(c.consumed))
+            .bind(encode_transfer(c.custody_transfer.as_ref()))
             .execute(&self.pool)
             .await
             .context("auth.oidc_authorization_codes insert")?;

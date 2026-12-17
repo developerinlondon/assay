@@ -9,11 +9,12 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::{McpProvider, OFFLINE_ACCESS, audit, mcp, metadata, now_secs};
-use crate::agent_identity::create_instance_with_fresh_slug;
+use crate::agent_identity::{create_instance_with_fresh_slug, random_bytes};
+use crate::agent_lifecycle::profile::{KIND_SERVICE, effective_kind, effective_runtime};
 use crate::ctx::AuthCtx;
 use crate::oidc_provider::token as tok;
-use crate::oidc_provider::types::OidcClient;
-use crate::store::{AgentIdentityStore, AgentInstance, Blueprint, CUSTODY_ENGINE};
+use crate::oidc_provider::types::{CustodyTransfer, OidcClient};
+use crate::store::{AgentEvent, AgentIdentityStore, AgentInstance, Blueprint, CUSTODY_ENGINE};
 
 pub const TOKEN_USE_ACCESS: &str = "access";
 const MAX_AGENT_NAME_CHARS: usize = 80;
@@ -67,8 +68,57 @@ pub fn resolve_scopes(requested: &str, mcp: &McpProvider) -> Result<Vec<String>,
 }
 
 pub enum AgentChoice {
-    New { name: String },
-    Existing { instance_id: String },
+    New {
+        name: String,
+    },
+    Existing {
+        instance_id: String,
+        /// The owner ticked the custody-transfer confirmation. Required to
+        /// bind a client-custodied agent.
+        transfer_custody: bool,
+    },
+}
+
+/// Why binding an agent was refused.
+#[derive(Debug, PartialEq)]
+pub enum BindError {
+    /// A client-custodied agent was picked without confirming the
+    /// custody transfer; nothing changed.
+    Unconfirmed {
+        instance_id: String,
+    },
+    Refused(String),
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unconfirmed { .. } => f.write_str(
+                "connecting this agent moves its key to AgentID and revokes the keys it holds \
+                 today; tick the confirmation to continue",
+            ),
+            Self::Refused(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<String> for BindError {
+    fn from(m: String) -> Self {
+        Self::Refused(m)
+    }
+}
+
+/// An agent the owner may bind a client to, with what the picker shows.
+pub struct ConnectableAgent {
+    pub instance: AgentInstance,
+    pub runtime: String,
+}
+
+impl ConnectableAgent {
+    /// Binding it moves the key to the engine and revokes the old ones.
+    pub fn needs_transfer(&self) -> bool {
+        self.instance.custody != CUSTODY_ENGINE
+    }
 }
 
 /// Blueprint ids are a global key, so the tenant is part of the hash: every
@@ -110,31 +160,58 @@ async fn ensure_blueprint(
     Ok(id)
 }
 
-/// Stamp a new engine-custodied instance for `client`, or bind to one of
-/// the owner's existing engine-custodied instances.
+/// The agent a consent approval names, and whether binding it still needs
+/// the custody transfer the owner confirmed.
+pub struct Binding {
+    pub instance: AgentInstance,
+    pub pending_transfer: bool,
+}
+
+/// Device-flow refusal for an agent that holds its own key.
+pub const BROWSER_ONLY_TRANSFER: &str = "connect from a browser to move this agent";
+
+/// Stamp a new engine-custodied instance for `client`, or name one of the
+/// owner's existing agents. A client-custodied agent needs the owner's
+/// confirmation and `transfers_allowed`; nothing about it changes here.
+/// The transfer itself runs only when the code is redeemed
+/// ([`complete_transfer`]).
 pub async fn stamp_or_reuse(
     store: &dyn AgentIdentityStore,
     tenant: &str,
     client: &OidcClient,
     choice: AgentChoice,
     grants: &[String],
-) -> Result<AgentInstance, String> {
+    transfers_allowed: bool,
+) -> Result<Binding, BindError> {
     match choice {
-        AgentChoice::Existing { instance_id } => {
-            let inst = store
-                .get_instance(tenant, &instance_id)
-                .await
-                .map_err(|e| internal("lookup instance", e))?
-                .ok_or_else(|| "that agent does not exist".to_string())?;
-            if inst.status != "active" || inst.custody != CUSTODY_ENGINE {
-                return Err("that agent cannot be connected through OAuth".to_string());
+        AgentChoice::Existing {
+            instance_id,
+            transfer_custody,
+        } => {
+            let instance = bind_existing(store, tenant, &instance_id).await?;
+            if instance.custody == CUSTODY_ENGINE {
+                return Ok(Binding {
+                    instance,
+                    pending_transfer: false,
+                });
             }
-            Ok(inst)
+            if !transfers_allowed {
+                return Err(BROWSER_ONLY_TRANSFER.to_string().into());
+            }
+            if !transfer_custody {
+                return Err(BindError::Unconfirmed {
+                    instance_id: instance.id,
+                });
+            }
+            Ok(Binding {
+                instance,
+                pending_transfer: true,
+            })
         }
         AgentChoice::New { name } => {
             let name = name.trim();
             if name.is_empty() || name.chars().count() > MAX_AGENT_NAME_CHARS {
-                return Err("name the agent (1 to 80 characters)".to_string());
+                return Err("name the agent (1 to 80 characters)".to_string().into());
             }
             let bp = ensure_blueprint(store, tenant, client, grants)
                 .await
@@ -151,22 +228,126 @@ pub async fn stamp_or_reuse(
                     ("client_id", &client.client_id),
                 ],
             );
-            Ok(inst)
+            Ok(Binding {
+                instance: inst,
+                pending_transfer: false,
+            })
         }
     }
 }
 
-/// Engine-custodied instances the owner may bind a new client to.
+const CANNOT_CONNECT: &str = "that agent cannot be connected through OAuth";
+
+async fn bind_existing(
+    store: &dyn AgentIdentityStore,
+    tenant: &str,
+    instance_id: &str,
+) -> Result<AgentInstance, BindError> {
+    let inst = store
+        .get_instance(tenant, instance_id)
+        .await
+        .map_err(|e| internal("lookup instance", e))?
+        .ok_or_else(|| "that agent does not exist".to_string())?;
+    let profile = store
+        .get_profile(&inst.id)
+        .await
+        .map_err(|e| internal("lookup profile", e))?;
+    if inst.status != "active" || effective_kind(profile.as_ref()) == KIND_SERVICE {
+        return Err(CANNOT_CONNECT.to_string().into());
+    }
+    Ok(inst)
+}
+
+/// The audit record of a custody transfer `actor` approved for `client_id`.
+pub fn transfer_event(
+    instance: &AgentInstance,
+    transfer: &CustodyTransfer,
+    client_id: &str,
+) -> AgentEvent {
+    AgentEvent {
+        id: format!(
+            "evt_{}",
+            data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<12>())
+        ),
+        tenant_id: transfer.tenant_id.clone(),
+        instance_id: instance.id.clone(),
+        did: instance.did.clone(),
+        event: "custody.transferred".to_string(),
+        actor: transfer.actor.clone(),
+        detail: json!({
+            "old_custody": instance.custody,
+            "new_custody": CUSTODY_ENGINE,
+            "client_id": client_id,
+        }),
+        created_at: now_secs(),
+    }
+}
+
+/// Run the transfer a redeemed code carries, for the code's subject `did`.
+/// Refused when the agent changed since the owner approved (revoked,
+/// already moved, made a service, or not the subject).
+pub async fn complete_transfer(
+    store: &dyn AgentIdentityStore,
+    transfer: &CustodyTransfer,
+    did: &str,
+    client_id: &str,
+) -> Result<(), &'static str> {
+    let refused = "the agent can no longer be transferred";
+    let instance = match store
+        .get_instance(&transfer.tenant_id, &transfer.instance_id)
+        .await
+    {
+        Ok(Some(i)) if i.did == did => i,
+        Ok(_) => return Err(refused),
+        Err(e) => {
+            tracing::error!(error = %e, "lookup instance for transfer");
+            return Err("token issuance failed");
+        }
+    };
+    let event = transfer_event(&instance, transfer, client_id);
+    match store.transfer_to_engine_custody(&event).await {
+        Ok(true) => {
+            audit(
+                "oauth.agent.custody_transferred",
+                &[
+                    ("did", did),
+                    ("tenant", &transfer.tenant_id),
+                    ("actor", &transfer.actor),
+                    ("client_id", client_id),
+                ],
+            );
+            Ok(())
+        }
+        Ok(false) => Err(refused),
+        Err(e) => {
+            tracing::error!(error = %e, "transfer custody");
+            Err("token issuance failed")
+        }
+    }
+}
+
+/// The owner's active agents a client may be bound to: engine-custodied
+/// ones, and client-custodied ones by custody transfer. Services are never
+/// offered.
 pub async fn connectable_instances(
     store: &dyn AgentIdentityStore,
     tenant: &str,
-) -> Vec<AgentInstance> {
-    store
-        .list_instances(tenant, None)
-        .await
-        .unwrap_or_default()
+) -> Vec<ConnectableAgent> {
+    let instances = store.list_instances(tenant, None).await.unwrap_or_default();
+    let profiles = store.list_profiles(tenant).await.unwrap_or_default();
+    let blueprints = store.list_blueprints(tenant).await.unwrap_or_default();
+    instances
         .into_iter()
-        .filter(|i| i.status == "active" && i.custody == CUSTODY_ENGINE)
+        .filter(|i| i.status == "active")
+        .filter_map(|instance| {
+            let profile = profiles.iter().find(|p| p.instance_id == instance.id);
+            if effective_kind(profile) == KIND_SERVICE {
+                return None;
+            }
+            let blueprint = blueprints.iter().find(|b| b.id == instance.blueprint_id);
+            let runtime = effective_runtime(blueprint, profile);
+            Some(ConnectableAgent { instance, runtime })
+        })
         .collect()
 }
 
@@ -220,7 +401,14 @@ pub async fn issue_tokens(
         );
     };
     let instance = match store.get_instance_by_did(did).await {
-        Ok(Some(i)) if i.status == "active" => i,
+        Ok(Some(i)) if i.status == "active" && i.custody == CUSTODY_ENGINE => i,
+        Ok(Some(i)) if i.status == "active" => {
+            return token_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                "the agent holds its own key",
+            );
+        }
         Ok(_) => {
             let _ = provider.refresh.revoke_for_user(did).await;
             return token_error(
@@ -378,6 +566,34 @@ mod tests {
         );
         assert_eq!(resolve_scopes("mail mail", &p).unwrap(), vec!["mail"]);
         assert!(resolve_scopes("admin", &p).is_err());
+    }
+
+    #[test]
+    fn transfer_event_names_the_acting_user_not_the_tenant() {
+        let inst = AgentInstance {
+            id: "inst_a".into(),
+            blueprint_id: "bp".into(),
+            tenant_id: "usr_t".into(),
+            slug: "s".into(),
+            display_name: "A".into(),
+            did: "did:web:agentid.rs:usr_t:s".into(),
+            public_key: String::new(),
+            status: "active".into(),
+            card_signature: None,
+            card_statement: None,
+            custody: "client".into(),
+            created_at: 0.0,
+        };
+        let t = CustodyTransfer {
+            instance_id: "inst_a".into(),
+            tenant_id: "usr_t".into(),
+            actor: "usr_member".into(),
+        };
+        let e = transfer_event(&inst, &t, "dcr_x");
+        assert_eq!(e.actor, "usr_member");
+        assert_eq!(e.tenant_id, "usr_t");
+        assert_eq!(e.detail["old_custody"], "client");
+        assert_eq!(e.detail["client_id"], "dcr_x");
     }
 
     #[test]

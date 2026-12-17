@@ -3,14 +3,15 @@
 //! and approves. Served from the issuer origin so the session cookie and
 //! its per-session CSRF token protect the POST.
 
-use axum::Form;
-use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{Html, IntoResponse, Redirect, Response};
-use serde::Deserialize;
+use axum::extract::{RawForm, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
 use subtle::ConstantTimeEq;
 
-use super::grant::{AgentChoice, connectable_instances, resolve_scopes, stamp_or_reuse};
+use super::grant::{
+    AgentChoice, BindError, ConnectableAgent, connectable_instances, resolve_scopes, stamp_or_reuse,
+};
+use super::pages::{Icon, document, icon, identicon, short_did};
 use super::{audit, lookup_client, mcp};
 use crate::ctx::AuthCtx;
 use crate::oidc_provider::OidcProviderConfig;
@@ -19,8 +20,8 @@ use crate::oidc_provider::handlers::{
     agent_flow_target, decode_resume, error_html, html_escape_simple as esc, parse_cookie,
     resume_cookie,
 };
-use crate::oidc_provider::types::OidcClient;
-use crate::store::{AgentInstance, Session};
+use crate::oidc_provider::types::{CustodyTransfer, OidcClient};
+use crate::store::Session;
 
 pub struct ConsentView<'a> {
     pub issuer: &'a str,
@@ -29,11 +30,17 @@ pub struct ConsentView<'a> {
     pub redirect_uri: Option<&'a str>,
     pub scopes: &'a [String],
     pub resource: &'a str,
+    pub resource_name: Option<&'a str>,
     pub csrf_token: &'a str,
     pub hidden: &'a [(&'a str, &'a str)],
-    pub instances: &'a [AgentInstance],
+    pub instances: &'a [ConnectableAgent],
     /// Device flow: the code the owner must match against their device.
     pub user_code: Option<&'a str>,
+    /// The signed-in owner, as shown in the page header.
+    pub owner: Option<&'a str>,
+    /// Re-render after a refused approval: preselect this agent and say
+    /// the custody transfer was not confirmed.
+    pub unconfirmed_transfer: Option<&'a str>,
 }
 
 /// Binds an approval to the exact request the page showed: the form
@@ -56,11 +63,15 @@ fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok()?.host_str().map(str::to_string)
 }
 
+fn verified(client: &OidcClient) -> bool {
+    client.client_id.starts_with("https://")
+}
+
 /// Who the owner is trusting, stated by what the server verified: a
 /// metadata-document client is vouched for by its domain; a self-registered
 /// one only by where it sends the code.
 fn provenance(client: &OidcClient, redirect_uri: Option<&str>) -> String {
-    if client.client_id.starts_with("https://") {
+    if verified(client) {
         let host = host_of(&client.client_id).unwrap_or_default();
         return format!("Published by <strong>{}</strong>.", esc(&host));
     }
@@ -73,12 +84,255 @@ fn provenance(client: &OidcClient, redirect_uri: Option<&str>) -> String {
     }
 }
 
-pub fn render(view: &ConsentView<'_>) -> String {
-    let scopes = view
-        .scopes
+fn verify_tag(client: &OidcClient) -> String {
+    if verified(client) {
+        format!(
+            r#"<span class="tag tag-live">{}Verified</span>"#,
+            icon(Icon::Check)
+        )
+    } else {
+        format!(
+            r#"<span class="tag tag-warn">{}Unverified</span>"#,
+            icon(Icon::Warn)
+        )
+    }
+}
+
+fn header(view: &ConsentView<'_>) -> String {
+    let name = esc(&view.client.name);
+    let initial = esc(&view
+        .client
+        .name
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .unwrap_or('?')
+        .to_uppercase()
+        .to_string());
+    let (tile, badge) = if verified(view.client) {
+        (
+            "tile app ok",
+            format!(r#"<span class="bdg g">{}</span>"#, icon(Icon::Check)),
+        )
+    } else {
+        (
+            "tile app",
+            format!(r#"<span class="bdg w">{}</span>"#, icon(Icon::Warn)),
+        )
+    };
+    let (eyebrow, lede) = if view.user_code.is_some() {
+        (
+            "Device connection request",
+            format!(
+                "A device running <strong>{name}</strong> is asking to act as an agent on your account."
+            ),
+        )
+    } else {
+        (
+            "App connection request",
+            format!("<strong>{name}</strong> wants to act as an agent on your account."),
+        )
+    };
+    format!(
+        r#"<div class="pad pb22"><div class="hs"><span class="{tile}" aria-hidden="true">{initial}{badge}</span><span class="wire"></span><span class="tile id" aria-hidden="true">{shield}</span></div>
+<p class="eyebrow">{eyebrow} {tag}</p><h1 class="md">Connect {name}?</h1>
+<p class="lede">{lede} Check who is asking, then choose which agent it becomes.</p></div>"#,
+        shield = icon(Icon::Shield),
+        tag = verify_tag(view.client),
+    )
+}
+
+fn device_code_section(code: &str) -> String {
+    format!(
+        r#"<div class="sec"><h2>Match this code</h2><div class="code">{}</div>
+<div class="warnbox">{}<span><b>Only approve if you started this on your own device.</b> The same code must be showing there right now.</span></div></div>"#,
+        esc(code),
+        icon(Icon::Warn)
+    )
+}
+
+fn facts(view: &ConsentView<'_>) -> String {
+    let client = view.client;
+    let registered = if verified(client) {
+        format!(
+            r#"Metadata document<span class="sub mono">{}</span>"#,
+            esc(&client.client_id)
+        )
+    } else {
+        r#"Dynamic registration<span class="sub">No published metadata document.</span>"#
+            .to_string()
+    };
+    let returns = match view.redirect_uri {
+        Some(uri) => format!(
+            r#"<span class="mono m125">{}</span><span class="sub">{}</span>"#,
+            esc(uri),
+            provenance(client, Some(uri))
+        ),
+        None => r#"The device holding this code<span class="sub">No browser redirect. Tokens go to the device that asked.</span>"#.to_string(),
+    };
+    let resource_sub = view
+        .resource_name
+        .map(|n| format!(r#"<span class="sub">{}</span>"#, esc(n)))
+        .unwrap_or_default();
+    let warn = if verified(client) {
+        String::new()
+    } else {
+        format!(
+            r#"<div class="warnbox" role="note">{}<span><b>The name is not checked.</b> Approve only if you just started this from software you installed.</span></div>"#,
+            icon(Icon::Warn)
+        )
+    };
+    format!(
+        r#"<div class="sec"><h2>Who is asking</h2><dl class="facts">
+<dt>App</dt><dd><b>{name}</b> {tag}</dd>
+<dt>Registered via</dt><dd>{registered}</dd>
+<dt>Returns to</dt><dd>{returns}</dd>
+<dt>Connects to</dt><dd><span class="mono m125">{resource}</span>{resource_sub}</dd>
+</dl>{warn}</div>"#,
+        name = esc(&client.name),
+        tag = verify_tag(client),
+        resource = esc(view.resource),
+    )
+}
+
+fn permissions(scopes: &[String]) -> String {
+    let rows = scopes
         .iter()
-        .map(|s| format!("<li>{}</li>", esc(s)))
+        .map(|s| {
+            let (ic, title, desc) = match s.as_str() {
+                "mail" => (
+                    Icon::Mail,
+                    "Read and send mail",
+                    "List, read, search and send messages as the agent you choose below.",
+                ),
+                super::OFFLINE_ACCESS => (
+                    Icon::Refresh,
+                    "Stay connected",
+                    "Keeps working after you close the app, until you disconnect it.",
+                ),
+                _ => (Icon::Key, "Use this resource", "Access granted by this scope."),
+            };
+            format!(
+                r#"<div class="perm"><span class="pi">{}</span><span><b>{}</b><span class="d">{}</span></span><code>{}</code></div>"#,
+                icon(ic),
+                esc(title),
+                esc(desc),
+                esc(s)
+            )
+        })
         .collect::<String>();
+    format!(
+        r#"<div class="sec"><h2>What it can do</h2>{rows}<p class="limit">{}<span>Limited to the one agent you pick. It cannot see your other agents.</span></p></div>"#,
+        icon(Icon::Lock)
+    )
+}
+
+fn agent_option(a: &ConnectableAgent, checked: bool, browser_only: bool) -> String {
+    let i = &a.instance;
+    let runtime = if a.runtime.is_empty() {
+        String::new()
+    } else {
+        format!(r#" <span class="rt">· {}</span>"#, esc(&a.runtime))
+    };
+    let (class, pill) = if browser_only {
+        ("opt off", r#"<span class="tag tag-own">Own keys</span>"#)
+    } else if a.needs_transfer() {
+        ("opt xfer", r#"<span class="tag tag-own">Own keys</span>"#)
+    } else {
+        ("opt", r#"<span class="spill">Managed</span>"#)
+    };
+    let (state, note) = match (checked, browser_only) {
+        (_, true) => (
+            " disabled",
+            r#"<span class="sb2">Connect from a browser to move this agent.</span>"#,
+        ),
+        (true, false) => (" checked", ""),
+        (false, false) => ("", ""),
+    };
+    format!(
+        r#"<label class="{class}"><input type="radio" name="agent" value="{id}"{state}>{icon}<span><span class="nm">{name}{runtime}</span><code class="did" title="{did}">{short}</code>{note}</span>{pill}</label>"#,
+        id = esc(&i.id),
+        icon = identicon(&i.did),
+        name = esc(&i.display_name),
+        did = esc(&i.did),
+        short = esc(&short_did(&i.did)),
+    )
+}
+
+fn transfer_option(a: &ConnectableAgent, unconfirmed: bool) -> String {
+    let name = esc(&a.instance.display_name);
+    let error = if unconfirmed {
+        format!(
+            r#"<p class="errline" role="alert">{}Tick the box to confirm the transfer. Nothing was changed.</p>"#,
+            icon(Icon::Warn)
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<div class="xrow">{opt}<div class="xwarn" role="alert"><p>{warn}<span><b>This transfers custody.</b> AgentID takes over {name} and revokes every key it holds today. Anything signing in as {name} with an old key stops working. Its DID, profile and grants stay the same. This cannot be undone.</span></p>{error}
+<label class="ck"><input type="checkbox" name="confirm_transfer" value="{id}"><span>I understand. Transfer {name} to AgentID.</span></label></div></div>"#,
+        opt = agent_option(a, unconfirmed, false),
+        warn = icon(Icon::Warn),
+        id = esc(&a.instance.id),
+    )
+}
+
+fn picker(view: &ConsentView<'_>) -> String {
+    let client = esc(&view.client.name);
+    let picked = view.unconfirmed_transfer;
+    let managed = view
+        .instances
+        .iter()
+        .filter(|a| !a.needs_transfer())
+        .map(|a| agent_option(a, false, false))
+        .collect::<String>();
+    let keyed = view
+        .instances
+        .iter()
+        .filter(|a| a.needs_transfer())
+        .map(|a| {
+            if view.user_code.is_some() {
+                agent_option(a, false, true)
+            } else {
+                transfer_option(a, picked == Some(a.instance.id.as_str()))
+            }
+        })
+        .collect::<String>();
+    let group = |title: &str, sub: &str, body: &str, class: &str| {
+        if body.is_empty() {
+            return String::new();
+        }
+        format!(
+            r#"<div class="grp"><div class="gh"><b>{title}</b><span>{sub}</span></div><div class="{class}">{body}</div></div>"#
+        )
+    };
+    format!(
+        r#"<div class="sec"><h2>Act as which agent</h2><fieldset class="opts"><legend class="sr">Which agent will {client} act as?</legend>
+<label class="opt"><input type="radio" name="agent" value="new"{new_checked}><span class="ic ic-new">{plus}</span><span><span class="nm">New agent</span><span class="sb2">Created for {client}. You can rename it later.</span></span><span></span>
+<span class="more"><label for="agent_name">Agent name</label><input id="agent_name" type="text" name="agent_name" maxlength="80" value="{client}"></span></label>
+{managed}{keyed}</fieldset></div>"#,
+        new_checked = if picked.is_none() { " checked" } else { "" },
+        plus = icon(Icon::Plus),
+        managed = group(
+            "Managed by AgentID",
+            "Connects directly. Nothing changes for the agent.",
+            &managed,
+            "list"
+        ),
+        keyed = group(
+            "Agents that hold their own keys",
+            if view.user_code.is_some() {
+                "Moving one to AgentID needs the browser sign-in flow."
+            } else {
+                "Connecting one moves its keys to AgentID."
+            },
+            &keyed,
+            "keyed"
+        ),
+    )
+}
+
+pub fn render(view: &ConsentView<'_>) -> String {
     let hidden = view
         .hidden
         .iter()
@@ -90,90 +344,95 @@ pub fn render(view: &ConsentView<'_>) -> String {
             )
         })
         .collect::<String>();
-    let device_notice = view
-        .user_code
-        .map(|c| {
-            format!(
-                "<p>Code: <strong>{}</strong>. Check it matches the code on your device. \
-                 Only approve if you started this on your own device.</p>",
-                esc(c)
-            )
-        })
-        .unwrap_or_default();
-    let existing = view
-        .instances
-        .iter()
-        .map(|i| {
-            format!(
-                r#"<label><input type="radio" name="agent" value="{}"> {} <small>{}</small></label><br>"#,
-                esc(&i.id),
-                esc(&i.display_name),
-                esc(&i.did)
-            )
-        })
-        .collect::<String>();
-    format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Connect an agent</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem}}
-small{{color:#666}}input[type=text]{{width:100%;padding:.4rem}}button{{padding:.5rem 1rem;margin-right:.5rem}}</style>
-</head><body>
-<h1>Connect {client}</h1>
-<p><strong>{client}</strong> wants to act as an agent on your account at <code>{resource}</code>. {provenance}</p>
-{device_notice}<p>It will be able to:</p><ul>{scopes}</ul>
-<form method="post" action="{action}">
-<input type="hidden" name="csrf_token" value="{csrf}">{hidden}
-<fieldset><legend>Which agent is this?</legend>
-<label><input type="radio" name="agent" value="new" checked> A new agent named</label>
-<input type="text" name="agent_name" maxlength="80" value="{client}"><br>{existing}
-</fieldset>
-<p><button type="submit" name="decision" value="allow">Approve</button>
-<button type="submit" name="decision" value="deny">Deny</button></p>
-<p><small>Issued by {issuer}. You can revoke the agent at any time.</small></p>
-</form></body></html>"#,
-        client = esc(&view.client.name),
-        resource = esc(view.resource),
-        provenance = provenance(view.client, view.redirect_uri),
-        scopes = scopes,
+    let code = view.user_code.map(device_code_section).unwrap_or_default();
+    let body = format!(
+        r#"<div class="card">{header}{code}{facts}
+<form method="post" action="{action}"><input type="hidden" name="csrf_token" value="{csrf}">{hidden}
+{perms}{picker}
+<div class="actions"><div class="btns"><button class="btn btn-p" type="submit" name="decision" value="allow">{check}Approve and connect</button><button class="btn" type="submit" name="decision" value="deny">Deny</button></div>
+<p class="after">{info}<span><b>You can disconnect this any time</b> by revoking the agent in your AgentID console.</span></p></div></form></div>
+<p class="issuer">Issued by {issuer}</p>"#,
+        header = header(view),
+        facts = facts(view),
         action = esc(view.form_action),
         csrf = esc(view.csrf_token),
-        hidden = hidden,
-        existing = existing,
-        device_notice = device_notice,
+        perms = permissions(view.scopes),
+        picker = picker(view),
+        check = icon(Icon::Check),
+        info = icon(Icon::Info),
         issuer = esc(view.issuer),
+    );
+    document(
+        &format!("Connect {}", view.client.name),
+        view.owner,
+        true,
+        &body,
     )
+}
+
+/// How the page header names the signed-in owner.
+pub async fn owner_label(ctx: &AuthCtx, user_id: &str) -> Option<String> {
+    let user = ctx.users.get_user_by_id(user_id).await.ok().flatten()?;
+    user.email.or(user.display_name)
 }
 
 /// HTML response that may not be framed or cached.
 pub fn page(html: String) -> Response {
-    let mut r = Html(html).into_response();
-    let h = r.headers_mut();
-    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'none'"),
-    );
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    r
+    super::pages::respond(StatusCode::OK, html)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default)]
 pub struct AgentConsentForm {
     pub csrf_token: String,
-    #[serde(default)]
     pub request_binding: String,
     pub decision: String,
-    #[serde(default)]
     pub agent: Option<String>,
-    #[serde(default)]
     pub agent_name: Option<String>,
+    /// Ids from the ticked custody-transfer boxes; one box per agent, so
+    /// more than one can arrive.
+    pub confirm_transfer: Vec<String>,
+    /// Device flow only.
+    pub user_code: Option<String>,
 }
 
 impl AgentConsentForm {
+    /// Parse an urlencoded consent body. `confirm_transfer` may repeat; any
+    /// other repeated field, or a missing `csrf_token` or `decision`, is
+    /// refused.
+    pub fn parse(body: &[u8]) -> Result<Self, &'static str> {
+        let mut f = Self::default();
+        let (mut csrf, mut decision) = (None, None);
+        let mut binding = None;
+        for (k, v) in url::form_urlencoded::parse(body) {
+            let v = v.into_owned();
+            let slot = match k.as_ref() {
+                "confirm_transfer" => {
+                    f.confirm_transfer.push(v);
+                    continue;
+                }
+                "csrf_token" => &mut csrf,
+                "decision" => &mut decision,
+                "request_binding" => &mut binding,
+                "agent" => &mut f.agent,
+                "agent_name" => &mut f.agent_name,
+                "user_code" => &mut f.user_code,
+                _ => continue,
+            };
+            if slot.replace(v).is_some() {
+                return Err("a form field was sent twice");
+            }
+        }
+        f.csrf_token = csrf.ok_or("the form is missing its csrf token")?;
+        f.decision = decision.ok_or("the form is missing its decision")?;
+        f.request_binding = binding.unwrap_or_default();
+        Ok(f)
+    }
+
     pub fn choice(&self) -> AgentChoice {
         match self.agent.as_deref() {
             Some(id) if id != "new" && !id.is_empty() => AgentChoice::Existing {
                 instance_id: id.to_string(),
+                transfer_custody: self.confirm_transfer.iter().any(|c| c == id),
             },
             _ => AgentChoice::New {
                 name: self.agent_name.clone().unwrap_or_default(),
@@ -213,8 +472,12 @@ fn clear_resume(provider: &OidcProviderConfig, mut r: Response) -> Response {
 pub async fn agent_consent_post(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
-    Form(form): Form<AgentConsentForm>,
+    RawForm(body): RawForm,
 ) -> Response {
+    let form = match AgentConsentForm::parse(&body) {
+        Ok(f) => f,
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, e),
+    };
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -276,19 +539,42 @@ pub async fn agent_consent_post(
         Ok(s) => s,
         Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
     };
-    let instance = match stamp_or_reuse(
+    let binding = match stamp_or_reuse(
         store.as_ref(),
         &session.user_id,
         &client,
         form.choice(),
         &mcp.config.scopes,
+        true,
     )
     .await
     {
-        Ok(i) => i,
-        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
+        Ok(b) => b,
+        Err(BindError::Unconfirmed { instance_id }) => {
+            let mut r = render_for_authorize(
+                &ctx,
+                &client,
+                &req,
+                &session,
+                &scopes,
+                &resume,
+                Some(&instance_id),
+            )
+            .await;
+            *r.status_mut() = StatusCode::BAD_REQUEST;
+            return r;
+        }
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e.to_string()),
     };
-    let code = authz::build_code(&instance.did, &req, scopes);
+    let instance = binding.instance;
+    let mut code = authz::build_code(&instance.did, &req, scopes);
+    if binding.pending_transfer {
+        code.custody_transfer = Some(CustodyTransfer {
+            instance_id: instance.id.clone(),
+            tenant_id: instance.tenant_id.clone(),
+            actor: session.user_id.clone(),
+        });
+    }
     if let Err(e) = provider.codes.create(&code).await {
         return error_html(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -318,6 +604,7 @@ pub async fn render_for_authorize(
     session: &Session,
     scopes: &[String],
     resume: &str,
+    unconfirmed_transfer: Option<&str>,
 ) -> Response {
     let (Some(provider), Some(store)) = (ctx.oidc_provider.as_ref(), ctx.agent_identity.as_ref())
     else {
@@ -332,6 +619,7 @@ pub async fn render_for_authorize(
     let instances = connectable_instances(store.as_ref(), &session.user_id).await;
     let action = format!("{}/authorize/agent", provider.issuer);
     let resource = mcp.resource();
+    let owner = owner_label(ctx, &session.user_id).await;
     let html = render(&ConsentView {
         issuer: &provider.issuer,
         form_action: &action,
@@ -339,10 +627,13 @@ pub async fn render_for_authorize(
         redirect_uri: Some(&req.redirect_uri),
         scopes,
         resource: &resource,
+        resource_name: mcp.config.resource_name.as_deref(),
         csrf_token: &session.csrf_token,
         hidden: &[("request_binding", &request_binding(resume))],
         instances: &instances,
         user_code: None,
+        owner: owner.as_deref(),
+        unconfirmed_transfer,
     });
     page(html)
 }
@@ -365,10 +656,13 @@ mod tests {
             redirect_uri: Some("https://evil.example/cb"),
             scopes: &["mail".to_string()],
             resource: "https://agentid.rs/mcp",
+            resource_name: None,
             csrf_token: "tok",
             hidden: &[],
             instances: &[],
             user_code: None,
+            owner: None,
+            unconfirmed_transfer: None,
         });
         assert!(!html.contains("<script>alert"));
         assert!(html.contains("&lt;script&gt;"));
@@ -394,5 +688,67 @@ mod tests {
                 .unwrap()
                 .contains("frame-ancestors 'none'")
         );
+    }
+
+    fn agent(name: &str, did: &str, runtime: &str, custody: &str) -> ConnectableAgent {
+        ConnectableAgent {
+            instance: crate::store::AgentInstance {
+                id: "inst_\"x".into(),
+                blueprint_id: "bp".into(),
+                tenant_id: "usr_a".into(),
+                slug: "s".into(),
+                display_name: name.into(),
+                did: did.into(),
+                public_key: String::new(),
+                status: "active".into(),
+                card_signature: None,
+                card_statement: None,
+                custody: custody.into(),
+                created_at: 0.0,
+            },
+            runtime: runtime.into(),
+        }
+    }
+
+    #[test]
+    fn picker_escapes_agent_name_did_and_runtime() {
+        let c = client("dcr_x", "App");
+        let agents = [
+            agent(
+                "<b>n</b>",
+                "did:web:x:\"><script>d</script>",
+                "<img src=x>",
+                "client",
+            ),
+            agent("m", "did:web:x:a'b", "rt\"><i>", "engine"),
+        ];
+        let html = render(&ConsentView {
+            issuer: "https://i.example",
+            form_action: "https://i.example/authorize/agent",
+            client: &c,
+            redirect_uri: None,
+            scopes: &[],
+            resource: "https://agentid.rs/mcp",
+            resource_name: None,
+            csrf_token: "tok",
+            hidden: &[],
+            instances: &agents,
+            user_code: None,
+            owner: Some("<o>"),
+            unconfirmed_transfer: Some("inst_\"x"),
+        });
+        for raw in [
+            "<script>d",
+            "<img src=x>",
+            "<b>n</b>",
+            "rt\"><i>",
+            "<o>",
+            "inst_\"x",
+        ] {
+            assert!(!html.contains(raw), "{raw} leaked unescaped");
+        }
+        assert!(html.contains("&lt;img src=x&gt;"));
+        assert!(html.contains("&lt;script&gt;d"));
+        assert!(html.contains(r#"name="confirm_transfer" value="inst_&quot;x""#));
     }
 }

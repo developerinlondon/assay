@@ -203,7 +203,8 @@ pub trait AgentIdentityStore: AgentLifecycleStore + Send + Sync + 'static {
     /// Rotate the instance key and/or flip its status, tenant-scoped.
     /// `None` leaves that column unchanged. A new key revokes every
     /// active key in `auth.agent_keys` and becomes the only one. Returns
-    /// false when no row matched (unknown id or another tenant's instance).
+    /// false when no row matched (unknown id, another tenant's instance, or
+    /// a new key for an agent that is not client-custodied).
     async fn update_instance(
         &self,
         tenant_id: &str,

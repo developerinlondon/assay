@@ -3,17 +3,19 @@
 //! approves; the polling client then receives the same agent token as the
 //! browser flow.
 
-use axum::extract::{Query, State};
+use axum::extract::{Query, RawForm, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Form, Json};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::consent::{AgentConsentForm, ConsentView, page, render, session_with_csrf};
+use super::consent::{AgentConsentForm, ConsentView, owner_label, page, render, session_with_csrf};
 use super::grant::{
-    connectable_instances, issue_tokens, resolve_scopes, stamp_or_reuse, token_error,
+    ConnectableAgent, connectable_instances, issue_tokens, resolve_scopes, stamp_or_reuse,
+    token_error,
 };
+use super::pages::{Icon, Tone, document, icon, status_card};
 use super::store::{DEVICE_APPROVED, DEVICE_CONSUMED, DEVICE_DENIED, DEVICE_PENDING, DeviceGrant};
 use super::{
     DEVICE_CODE_GRANT, McpProvider, PeerIp, audit, client_ip, lookup_client, lookup_client_for,
@@ -178,19 +180,32 @@ pub struct DeviceQuery {
     pub user_code: Option<String>,
 }
 
-fn entry_page(issuer: &str, message: Option<&str>) -> Response {
-    let note = message
-        .map(|m| format!("<p><strong>{}</strong></p>", esc(m)))
-        .unwrap_or_default();
-    page(format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Connect a device</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem}}</style>
-</head><body><h1>Connect a device</h1>{note}
-<form method="get" action="{action}"><label>Code shown on the device<br>
-<input type="text" name="user_code" autocomplete="off" placeholder="XXXX-XXXX"></label>
-<button type="submit">Continue</button></form></body></html>"#,
+fn entry_page(issuer: &str, owner: Option<&str>, message: Option<&str>) -> Response {
+    let (input_class, note) = match message {
+        Some(m) => (
+            "codein bad",
+            format!(
+                r#"<p class="errline" role="alert">{}{}</p>"#,
+                icon(Icon::Warn),
+                esc(m)
+            ),
+        ),
+        None => ("codein", String::new()),
+    };
+    let body = format!(
+        r#"<div class="card pad"><span class="bigic b">{device}</span><h1 class="md">Connect a device</h1>
+<p class="lede">Enter the code your terminal or app is showing.</p>
+<form class="mt20" method="get" action="{action}"><label class="l mt0" for="uc">Device code</label>
+<input class="{input_class}" id="uc" type="text" name="user_code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="XXXX-XXXX" autofocus>{note}
+<button class="btn btn-p btn-w mt18" type="submit">Continue{arrow}</button></form>
+<ul class="help"><li>{clock}<span>Codes expire after 10 minutes.</span></li><li>{shield}<span>You will check what the device can do before anything is approved.</span></li></ul></div>"#,
+        device = icon(Icon::Device),
         action = esc(&format!("{issuer}/device")),
-    ))
+        arrow = icon(Icon::Arrow),
+        clock = icon(Icon::Clock),
+        shield = icon(Icon::Shield),
+    );
+    page(document("Connect a device", owner, false, &body))
 }
 
 async fn live_session(ctx: &AuthCtx, headers: &HeaderMap) -> Option<crate::store::Session> {
@@ -245,55 +260,102 @@ pub async fn device_get(
         }
         return Redirect::to(&authz::return_to_for(&back)).into_response();
     };
+    let owner = owner_label(&ctx, &session.user_id).await;
     let Some(raw) = q.user_code.as_deref().filter(|c| !c.trim().is_empty()) else {
-        return entry_page(issuer, None);
+        return entry_page(issuer, owner.as_deref(), None);
     };
     let (grant, code) = match pending_grant(mcp, &session.user_id, raw).await {
         Ok(v) => v,
-        Err(msg) => return entry_page(issuer, Some(msg)),
+        Err(msg) => return entry_page(issuer, owner.as_deref(), Some(msg)),
     };
     let client = match lookup_client(provider, &grant.client_id).await {
         Ok(Some(c)) => c,
-        _ => return entry_page(issuer, Some("The device's client is no longer registered.")),
+        _ => {
+            return entry_page(
+                issuer,
+                owner.as_deref(),
+                Some("The device's client is no longer registered."),
+            );
+        }
     };
     let instances = connectable_instances(store.as_ref(), &session.user_id).await;
+    page(device_consent(
+        issuer,
+        mcp,
+        &DeviceConsent {
+            client: &client,
+            grant: &grant,
+            code: &code,
+            session: &session,
+            owner: owner.as_deref(),
+            instances: &instances,
+        },
+    ))
+}
+
+struct DeviceConsent<'a> {
+    client: &'a OidcClient,
+    grant: &'a DeviceGrant,
+    code: &'a str,
+    session: &'a crate::store::Session,
+    owner: Option<&'a str>,
+    instances: &'a [ConnectableAgent],
+}
+
+fn device_consent(issuer: &str, mcp: &McpProvider, d: &DeviceConsent<'_>) -> String {
     let action = format!("{issuer}/device");
     let resource = mcp.resource();
-    page(render(&ConsentView {
+    render(&ConsentView {
         issuer,
         form_action: &action,
-        client: &client,
+        client: d.client,
         redirect_uri: None,
-        scopes: &grant.scopes,
+        scopes: &d.grant.scopes,
         resource: &resource,
-        csrf_token: &session.csrf_token,
-        hidden: &[("user_code", &code)],
-        user_code: Some(&display_user_code(&code)),
-        instances: &instances,
-    }))
+        resource_name: mcp.config.resource_name.as_deref(),
+        csrf_token: &d.session.csrf_token,
+        hidden: &[("user_code", d.code)],
+        user_code: Some(&display_user_code(d.code)),
+        instances: d.instances,
+        owner: d.owner,
+        unconfirmed_transfer: None,
+    })
 }
 
-#[derive(Debug, Deserialize)]
-pub struct DeviceForm {
-    pub user_code: String,
-    #[serde(flatten)]
-    pub consent: AgentConsentForm,
-}
-
-fn done_page(message: &str) -> Response {
-    page(format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Device</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:34rem;margin:3rem auto"><p>{}</p></body></html>"#,
-        esc(message)
-    ))
+fn done_page(owner: Option<&str>, approved: bool) -> Response {
+    let card = if approved {
+        status_card(
+            Tone::Green,
+            Icon::Check,
+            "Device approved",
+            "You can return to your device. It will finish connecting in a few seconds.",
+            None,
+            "",
+        )
+    } else {
+        status_card(
+            Tone::Neutral,
+            Icon::Cross,
+            "Request denied",
+            "The device was not connected and no access was granted.",
+            None,
+            "",
+        )
+    };
+    page(document("Device", owner, false, &card))
 }
 
 /// `POST {issuer}/device` — the owner's decision on a pending device code.
 pub async fn device_post(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
-    Form(form): Form<DeviceForm>,
+    RawForm(body): RawForm,
 ) -> Response {
+    let consent = match AgentConsentForm::parse(&body) {
+        Ok(f) => f,
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, e),
+    };
+    let user_code = consent.user_code.clone().unwrap_or_default();
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -303,16 +365,16 @@ pub async fn device_post(
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let session = match session_with_csrf(&ctx, &headers, &form.consent.csrf_token).await {
+    let session = match session_with_csrf(&ctx, &headers, &consent.csrf_token).await {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let (grant, code) = match pending_grant(mcp, &session.user_id, &form.user_code).await {
+    let (grant, code) = match pending_grant(mcp, &session.user_id, &user_code).await {
         Ok(v) => v,
         Err(msg) => return error_html(StatusCode::BAD_REQUEST, msg),
     };
     let now = now_secs();
-    if form.consent.decision != "allow" {
+    if consent.decision != "allow" {
         let _ = mcp
             .store
             .decide_device(&code, DEVICE_DENIED, None, now)
@@ -321,7 +383,8 @@ pub async fn device_post(
             "oauth.device.denied",
             &[("client_id", &grant.client_id), ("user", &session.user_id)],
         );
-        return done_page("Denied. The device will not be connected.");
+        let owner = owner_label(&ctx, &session.user_id).await;
+        return done_page(owner.as_deref(), false);
     }
     let client = match lookup_client(provider, &grant.client_id).await {
         Ok(Some(c)) => c,
@@ -331,13 +394,14 @@ pub async fn device_post(
         store.as_ref(),
         &session.user_id,
         &client,
-        form.consent.choice(),
+        consent.choice(),
         &mcp.config.scopes,
+        false,
     )
     .await
     {
-        Ok(i) => i,
-        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
+        Ok(b) => b.instance,
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e.to_string()),
     };
     match mcp
         .store
@@ -353,7 +417,8 @@ pub async fn device_post(
                     ("did", &instance.did),
                 ],
             );
-            done_page("Approved. You can return to your device.")
+            let owner = owner_label(&ctx, &session.user_id).await;
+            done_page(owner.as_deref(), true)
         }
         _ => error_html(StatusCode::BAD_REQUEST, "That code is no longer pending."),
     }

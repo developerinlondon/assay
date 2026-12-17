@@ -89,6 +89,10 @@ async fn apply_change(
         KeyChangeOutcome::InstanceNotActive => {
             (StatusCode::FORBIDDEN, "agent instance is not active")
         }
+        KeyChangeOutcome::EngineCustody => (
+            StatusCode::FORBIDDEN,
+            "engine-custodied agent has no client key",
+        ),
     };
     Err(err(status, message))
 }

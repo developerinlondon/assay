@@ -9,7 +9,8 @@ use super::lifecycle::{
     mint_key_id,
 };
 use super::postgres::PostgresAgentIdentityStore;
-use super::types::{AgentInstance, CUSTODY_CLIENT};
+use super::types::{AgentInstance, CUSTODY_CLIENT, CUSTODY_ENGINE};
+use crate::agent_lifecycle::profile::KIND_SERVICE;
 
 const KEY_COLUMNS: &str =
     "instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at";
@@ -163,17 +164,24 @@ async fn refresh_mirror(conn: &mut PgConnection, instance_id: &str) -> Result<()
 }
 
 async fn key_change_in(conn: &mut PgConnection, change: &KeyChange) -> Result<KeyChangeOutcome> {
-    // Row lock: concurrent key changes for one agent run one at a time.
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM auth.agent_instances WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
+    // Row lock: concurrent key changes for one agent run one at a time,
+    // and a custody transfer cannot slip in between check and write.
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT status, custody FROM auth.agent_instances
+         WHERE tenant_id = $1 AND id = $2 FOR UPDATE",
     )
     .bind(&change.tenant_id)
     .bind(&change.instance_id)
     .fetch_optional(&mut *conn)
     .await
     .context("auth.agent_instances status")?;
-    if status.as_deref() != Some("active") {
-        return Ok(KeyChangeOutcome::InstanceNotActive);
+    match row {
+        Some((status, _)) if status != "active" => return Ok(KeyChangeOutcome::InstanceNotActive),
+        None => return Ok(KeyChangeOutcome::InstanceNotActive),
+        Some((_, custody)) if custody != CUSTODY_CLIENT => {
+            return Ok(KeyChangeOutcome::EngineCustody);
+        }
+        Some(_) => {}
     }
     if let Some((code_hash, now)) = &change.consume_code {
         let used = sqlx::query(
@@ -233,6 +241,67 @@ async fn key_change_in(conn: &mut PgConnection, change: &KeyChange) -> Result<Ke
     insert_key(conn, &change.new_key).await?;
     refresh_mirror(conn, &change.instance_id).await?;
     Ok(KeyChangeOutcome::Applied)
+}
+
+async fn insert_event(conn: &mut PgConnection, e: &AgentEvent) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO auth.agent_identity_events
+             (id, tenant_id, instance_id, did, event, actor, detail, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(&e.id)
+    .bind(&e.tenant_id)
+    .bind(&e.instance_id)
+    .bind(&e.did)
+    .bind(&e.event)
+    .bind(&e.actor)
+    .bind(&e.detail)
+    .bind(e.created_at)
+    .execute(&mut *conn)
+    .await
+    .context("auth.agent_identity_events insert")?;
+    Ok(())
+}
+
+async fn transfer_in(conn: &mut PgConnection, e: &AgentEvent) -> Result<bool> {
+    let eligible: Option<String> = sqlx::query_scalar(
+        "SELECT i.id FROM auth.agent_instances i
+         WHERE i.tenant_id = $1 AND i.id = $2 AND i.status = 'active' AND i.custody = $3
+           AND NOT EXISTS (SELECT 1 FROM auth.agent_profiles p
+                           WHERE p.instance_id = i.id AND p.kind = $4)
+         FOR UPDATE OF i",
+    )
+    .bind(&e.tenant_id)
+    .bind(&e.instance_id)
+    .bind(CUSTODY_CLIENT)
+    .bind(KIND_SERVICE)
+    .fetch_optional(&mut *conn)
+    .await
+    .context("auth.agent_instances custody lock")?;
+    if eligible.is_none() {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE auth.agent_keys SET status = $1, revoked_at = $2
+         WHERE instance_id = $3 AND status = $4",
+    )
+    .bind(KEY_REVOKED)
+    .bind(e.created_at)
+    .bind(&e.instance_id)
+    .bind(KEY_ACTIVE)
+    .execute(&mut *conn)
+    .await
+    .context("auth.agent_keys revoke all")?;
+    void_codes_in(conn, &e.instance_id, e.created_at).await?;
+    sqlx::query("UPDATE auth.agent_instances SET custody = $1 WHERE id = $2")
+        .bind(CUSTODY_ENGINE)
+        .bind(&e.instance_id)
+        .execute(&mut *conn)
+        .await
+        .context("auth.agent_instances custody")?;
+    refresh_mirror(conn, &e.instance_id).await?;
+    insert_event(conn, e).await?;
+    Ok(true)
 }
 
 #[async_trait::async_trait]
@@ -487,23 +556,22 @@ impl AgentLifecycleStore for PostgresAgentIdentityStore {
     }
 
     async fn record_event(&self, e: &AgentEvent) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO auth.agent_identity_events
-                 (id, tenant_id, instance_id, did, event, actor, detail, created_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(&e.id)
-        .bind(&e.tenant_id)
-        .bind(&e.instance_id)
-        .bind(&e.did)
-        .bind(&e.event)
-        .bind(&e.actor)
-        .bind(&e.detail)
-        .bind(e.created_at)
-        .execute(self.pool())
-        .await
-        .context("auth.agent_identity_events insert")?;
-        Ok(())
+        let mut conn = self.pool().acquire().await.context("acquire connection")?;
+        insert_event(&mut conn, e).await
+    }
+
+    async fn transfer_to_engine_custody(&self, e: &AgentEvent) -> Result<bool> {
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .context("begin custody transfer")?;
+        if !transfer_in(&mut tx, e).await? {
+            tx.rollback().await.context("rollback custody transfer")?;
+            return Ok(false);
+        }
+        tx.commit().await.context("commit custody transfer")?;
+        Ok(true)
     }
 
     async fn list_events(

@@ -9,7 +9,8 @@ use super::lifecycle::{
     mint_key_id,
 };
 use super::sqlite::SqliteAgentIdentityStore;
-use super::types::{AgentInstance, CUSTODY_CLIENT};
+use super::types::{AgentInstance, CUSTODY_CLIENT, CUSTODY_ENGINE};
+use crate::agent_lifecycle::profile::KIND_SERVICE;
 
 const KEY_COLUMNS: &str =
     "instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at";
@@ -172,16 +173,21 @@ async fn key_change_in(
     conn: &mut SqliteConnection,
     change: &KeyChange,
 ) -> Result<KeyChangeOutcome> {
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM auth.agent_instances WHERE tenant_id = ? AND id = ?",
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT status, custody FROM auth.agent_instances WHERE tenant_id = ? AND id = ?",
     )
     .bind(&change.tenant_id)
     .bind(&change.instance_id)
     .fetch_optional(&mut *conn)
     .await
     .context("auth.agent_instances status")?;
-    if status.as_deref() != Some("active") {
-        return Ok(KeyChangeOutcome::InstanceNotActive);
+    match row {
+        Some((status, _)) if status != "active" => return Ok(KeyChangeOutcome::InstanceNotActive),
+        None => return Ok(KeyChangeOutcome::InstanceNotActive),
+        Some((_, custody)) if custody != CUSTODY_CLIENT => {
+            return Ok(KeyChangeOutcome::EngineCustody);
+        }
+        Some(_) => {}
     }
     if let Some((code_hash, now)) = &change.consume_code {
         let used = sqlx::query(
@@ -242,6 +248,66 @@ async fn key_change_in(
     insert_key(conn, &change.new_key).await?;
     refresh_mirror(conn, &change.instance_id).await?;
     Ok(KeyChangeOutcome::Applied)
+}
+
+async fn insert_event(conn: &mut SqliteConnection, e: &AgentEvent) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO auth.agent_identity_events
+             (id, tenant_id, instance_id, did, event, actor, detail, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&e.id)
+    .bind(&e.tenant_id)
+    .bind(&e.instance_id)
+    .bind(&e.did)
+    .bind(&e.event)
+    .bind(&e.actor)
+    .bind(e.detail.to_string())
+    .bind(e.created_at)
+    .execute(&mut *conn)
+    .await
+    .context("auth.agent_identity_events insert")?;
+    Ok(())
+}
+
+async fn transfer_in(conn: &mut SqliteConnection, e: &AgentEvent) -> Result<bool> {
+    let eligible: Option<String> = sqlx::query_scalar(
+        "SELECT i.id FROM auth.agent_instances i
+         WHERE i.tenant_id = ? AND i.id = ? AND i.status = 'active' AND i.custody = ?
+           AND NOT EXISTS (SELECT 1 FROM auth.agent_profiles p
+                           WHERE p.instance_id = i.id AND p.kind = ?)",
+    )
+    .bind(&e.tenant_id)
+    .bind(&e.instance_id)
+    .bind(CUSTODY_CLIENT)
+    .bind(KIND_SERVICE)
+    .fetch_optional(&mut *conn)
+    .await
+    .context("auth.agent_instances custody lock")?;
+    if eligible.is_none() {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE auth.agent_keys SET status = ?, revoked_at = ?
+         WHERE instance_id = ? AND status = ?",
+    )
+    .bind(KEY_REVOKED)
+    .bind(e.created_at)
+    .bind(&e.instance_id)
+    .bind(KEY_ACTIVE)
+    .execute(&mut *conn)
+    .await
+    .context("auth.agent_keys revoke all")?;
+    void_codes_in(conn, &e.instance_id, e.created_at).await?;
+    sqlx::query("UPDATE auth.agent_instances SET custody = ? WHERE id = ?")
+        .bind(CUSTODY_ENGINE)
+        .bind(&e.instance_id)
+        .execute(&mut *conn)
+        .await
+        .context("auth.agent_instances custody")?;
+    refresh_mirror(conn, &e.instance_id).await?;
+    insert_event(conn, e).await?;
+    Ok(true)
 }
 
 #[async_trait::async_trait]
@@ -495,23 +561,22 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
     }
 
     async fn record_event(&self, e: &AgentEvent) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO auth.agent_identity_events
-                 (id, tenant_id, instance_id, did, event, actor, detail, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&e.id)
-        .bind(&e.tenant_id)
-        .bind(&e.instance_id)
-        .bind(&e.did)
-        .bind(&e.event)
-        .bind(&e.actor)
-        .bind(e.detail.to_string())
-        .bind(e.created_at)
-        .execute(self.pool())
-        .await
-        .context("auth.agent_identity_events insert")?;
-        Ok(())
+        let mut conn = self.pool().acquire().await.context("acquire connection")?;
+        insert_event(&mut conn, e).await
+    }
+
+    async fn transfer_to_engine_custody(&self, e: &AgentEvent) -> Result<bool> {
+        let mut tx = self
+            .pool()
+            .begin()
+            .await
+            .context("begin custody transfer")?;
+        if !transfer_in(&mut tx, e).await? {
+            tx.rollback().await.context("rollback custody transfer")?;
+            return Ok(false);
+        }
+        tx.commit().await.context("commit custody transfer")?;
+        Ok(true)
     }
 
     async fn list_events(

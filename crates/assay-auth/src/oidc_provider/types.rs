@@ -147,6 +147,19 @@ pub struct AuthorizationCode {
     pub issued_at: f64,
     pub expires_at: f64,
     pub consumed: bool,
+    /// Set when the owner approved binding a client-custodied agent: the
+    /// transfer runs only once this code is redeemed.
+    #[serde(default)]
+    pub custody_transfer: Option<CustodyTransfer>,
+}
+
+/// A custody transfer approved on the consent page and still pending.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustodyTransfer {
+    pub instance_id: String,
+    pub tenant_id: String,
+    /// The signed-in user who approved it.
+    pub actor: String,
 }
 
 /// One issued refresh token — row in `auth.oidc_refresh_tokens`.

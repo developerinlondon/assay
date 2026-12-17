@@ -686,7 +686,7 @@ impl super::AgentIdentityStore for PostgresAgentIdentityStore {
              SET public_key = COALESCE($1, public_key), status = COALESCE($2, status),
                  card_signature = CASE WHEN $1::text IS NULL THEN card_signature ELSE NULL END,
                  card_statement = CASE WHEN $1::text IS NULL THEN card_statement ELSE NULL END
-             WHERE tenant_id = $3 AND id = $4",
+             WHERE tenant_id = $3 AND id = $4 AND ($1::text IS NULL OR custody = 'client')",
         )
         .bind(public_key)
         .bind(status)

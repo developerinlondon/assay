@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::agent_identity::{err, verify_instance_proof};
 use crate::ctx::AuthCtx;
-use crate::store::{AGENT_DID_DOMAIN, AgentInstance, AgentKey, CUSTODY_ENGINE};
+use crate::store::{AGENT_DID_DOMAIN, AgentInstance, AgentKey};
 
 pub const ROTATION_PREFIX: &str = "agentid-key-rotation/v1";
 pub const REENROL_PREFIX: &str = "agentid-reenrol/v1";
@@ -157,13 +157,12 @@ pub async fn live_agent(
             }
             Some(id.to_string())
         }
-        None if instance.custody == CUSTODY_ENGINE => None,
         None => {
             let issued = claims.iat.unwrap_or(0) as f64;
             if keys
                 .iter()
                 .filter_map(|k| k.revoked_at)
-                .any(|revoked| issued < revoked.floor())
+                .any(|revoked| issued <= revoked.floor())
             {
                 return Err(key_revoked());
             }

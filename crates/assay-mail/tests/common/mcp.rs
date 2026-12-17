@@ -83,9 +83,11 @@ impl World {
                 name: name.to_string(),
             },
             &[],
+            false,
         )
         .await
-        .expect("stamp");
+        .expect("stamp")
+        .instance;
         let token = self.mint_mcp_token(&instance.did, &["mail"]).await;
         McpAgent {
             did: instance.did,

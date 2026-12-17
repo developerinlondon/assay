@@ -200,9 +200,10 @@ async fn agent_authorize(
         return Redirect::to(&authz::return_to_for(&original)).into_response();
     };
     let resume = encode_resume(&req);
-    let mut response =
-        super::mcp::consent::render_for_authorize(&ctx, &client, &req, &session, &scopes, &resume)
-            .await;
+    let mut response = super::mcp::consent::render_for_authorize(
+        &ctx, &client, &req, &session, &scopes, &resume, None,
+    )
+    .await;
     if let Ok(value) = format!(
         "{}={}; Path=/;{} HttpOnly; SameSite=Lax",
         resume_cookie(provider).0,
@@ -685,6 +686,44 @@ async fn grant_authorization_code(
                 "invalid_target",
                 Some("code was issued for a different resource".into()),
             );
+        }
+        if let Some(transfer) = &consumed.custody_transfer {
+            let Some(store) = ctx.agent_identity.as_ref() else {
+                return token_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    errors::SERVER_ERROR,
+                    None,
+                );
+            };
+            if let Err(msg) = super::mcp::grant::complete_transfer(
+                store.as_ref(),
+                transfer,
+                &consumed.user_id,
+                &client.client_id,
+            )
+            .await
+            {
+                return token_err(
+                    StatusCode::BAD_REQUEST,
+                    errors::INVALID_GRANT,
+                    Some(msg.into()),
+                );
+            }
+            let issued =
+                super::mcp::grant::issue_tokens(ctx, client, &consumed.user_id, &consumed.scopes)
+                    .await;
+            if !issued.status().is_success() {
+                return token_err(
+                    issued.status(),
+                    errors::SERVER_ERROR,
+                    Some(
+                        "the agent was moved to engine custody but token issuance failed; \
+                         connect again"
+                            .into(),
+                    ),
+                );
+            }
+            return issued;
         }
         return super::mcp::grant::issue_tokens(ctx, client, &consumed.user_id, &consumed.scopes)
             .await;
@@ -1566,79 +1605,23 @@ fn err_body(code: &str, desc: Option<String>) -> TokenErrorBody {
 /// Render a plain-text error page with the given status. Used for the
 /// non-redirect-safe authorize errors (bad client_id, bad redirect_uri).
 pub(crate) fn error_html(status: StatusCode, message: &str) -> Response {
-    let title = match status {
-        StatusCode::FORBIDDEN => "Access denied",
-        StatusCode::UNAUTHORIZED => "Sign-in required",
-        StatusCode::BAD_REQUEST => "Bad request",
-        StatusCode::INTERNAL_SERVER_ERROR => "Server error",
-        _ => "Error",
+    use super::mcp::pages::{Icon, Tone, document, respond, status_card};
+    let (title, tone, icon) = match status {
+        StatusCode::FORBIDDEN => ("Access denied", Tone::Red, Icon::Cross),
+        StatusCode::UNAUTHORIZED => ("Sign-in required", Tone::Neutral, Icon::Lock),
+        StatusCode::BAD_REQUEST => ("Bad request", Tone::Amber, Icon::Warn),
+        StatusCode::INTERNAL_SERVER_ERROR => ("Server error", Tone::Red, Icon::Warn),
+        _ => ("Error", Tone::Amber, Icon::Warn),
     };
-    let body = format!(
-        r#"<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{title}</title>
-<style>
-:root {{
-  color-scheme: light dark;
-  --bg: #0d1117; --card: #161b22; --text: #e6edf3; --muted: #8b949e;
-  --accent: #e6662a; --border: #30363d;
-}}
-@media (prefers-color-scheme: light) {{
-  :root {{
-    --bg: #f6f8fa; --card: #ffffff; --text: #1f2328; --muted: #59636e;
-    --accent: #cf5d27; --border: #d0d7de;
-  }}
-}}
-html, body {{ height: 100%; }}
-body {{
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
-  display: flex; align-items: center; justify-content: center;
-  padding: 1.5rem; box-sizing: border-box;
-}}
-.error-card {{
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 2.5rem 2.25rem;
-  width: 100%; max-width: 420px;
-  box-sizing: border-box;
-  box-shadow: 0 8px 24px rgba(0,0,0,.24);
-  text-align: center;
-}}
-h1 {{ margin: 0 0 1rem; font-size: 1.5rem; font-weight: 600; }}
-p {{ margin: 0 0 1.5rem; color: var(--muted); line-height: 1.5; white-space: pre-wrap; word-break: break-word; }}
-.actions {{ display: flex; gap: .5rem; justify-content: center; flex-wrap: wrap; }}
-.button {{
-  display: inline-block;
-  padding: .65rem 1.15rem;
-  border: 1px solid var(--border); border-radius: 8px;
-  color: var(--text); text-decoration: none;
-  font-weight: 500; font-size: .95rem;
-  transition: border-color 120ms, background-color 120ms;
-}}
-.button:hover {{ border-color: var(--accent); background: rgba(230,102,42,.06); }}
-</style>
-</head>
-<body>
-<main class="error-card">
-<h1>{title}</h1>
-<p>{message}</p>
-<div class="actions">
-  <a class="button" href="/auth/login">Try a different account</a>
-</div>
-</main>
-</body>
-</html>"#,
-        title = html_escape_simple(title),
-        message = html_escape_simple(message),
+    let card = status_card(
+        tone,
+        icon,
+        title,
+        message,
+        None,
+        r#"<a class="btn" href="/auth/login">Try a different account</a>"#,
     );
-    (status, Html(body)).into_response()
+    respond(status, document(title, None, false, &card))
 }
 
 /// Minimal HTML-escape for the strings interpolated into `error_html`.
