@@ -140,6 +140,14 @@ struct ServeState {
 }
 
 impl ServeState {
+    /// A message whose sender is not the task's originator is a response on a
+    /// task this agent started, such as an answer or an ack. A reply-mode
+    /// command is never run for one, or two serving agents would answer each
+    /// other without end.
+    fn is_response(&self, message: &Value) -> bool {
+        self.cfg.mode == Mode::Reply && message["role"] == "ROLE_AGENT"
+    }
+
     fn queue_cap(&self) -> usize {
         self.cfg.concurrency.max(1) * 16
     }
@@ -258,6 +266,14 @@ async fn handle(State(state): State<Arc<ServeState>>, headers: HeaderMap, body: 
     Json(json!({ "jsonrpc": "2.0", "id": rpc_id, "result": result })).into_response()
 }
 
+/// [`read_capped`] off the async workers, so an unusual file type cannot stall them.
+async fn read_reply_file(path: &std::path::Path) -> Result<Option<String>, String> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || read_capped(&path))
+        .await
+        .unwrap_or_else(|e| Err(format!("reply file: {e}")))
+}
+
 /// The reply file's text when it exists and is not blank, within the same
 /// cap as stdout.
 fn read_capped(path: &std::path::Path) -> Result<Option<String>, String> {
@@ -306,15 +322,13 @@ async fn execute(cfg: &ServeConfig, message: &Value) -> Result<String, String> {
             "message too large or binary for a {prompt} argument; use {prompt_file}".into(),
         );
     }
-    let mut argv = Vec::new();
-    for arg in args {
-        argv.push(
-            fill(arg, &vars)
-                .replace("{prompt_file}", &prompt_file.to_string_lossy())
-                .replace("{reply_file}", &reply_file.to_string_lossy())
-                .replace("{prompt}", &prompt),
-        );
-    }
+    let mut arg_vars = vars.to_vec();
+    arg_vars.extend([
+        ("{prompt_file}", prompt_file.to_string_lossy().into_owned()),
+        ("{reply_file}", reply_file.to_string_lossy().into_owned()),
+        ("{prompt}", prompt.clone()),
+    ]);
+    let argv: Vec<String> = args.iter().map(|arg| fill(arg, &arg_vars)).collect();
     let mut command = tokio::process::Command::new(program);
     command
         .args(&argv)
@@ -361,7 +375,7 @@ async fn execute(cfg: &ServeConfig, message: &Value) -> Result<String, String> {
         }
         match child.wait().await {
             Err(e) => Err(format!("wait failed: {e}")),
-            Ok(status) if status.success() => match read_capped(&reply_file) {
+            Ok(status) if status.success() => match read_reply_file(&reply_file).await {
                 Ok(Some(reply)) => Ok(reply),
                 Ok(None) => Ok(String::from_utf8_lossy(&out).into_owned()),
                 Err(reason) => Err(reason),
@@ -450,6 +464,75 @@ fn reply_body(output: &str) -> Value {
     }
 }
 
+/// A response whose task is `input_required` is the agent we asked, asking
+/// back: that is a request, so the command runs. The forwarded message does
+/// not carry the task state, so it is read from the inbox listing; if it
+/// cannot be read the message stays a response, which cannot loop.
+async fn asks_us_a_question(state: &ServeState, message: &Value) -> bool {
+    let Some(id) = message["metadata"]["agentid.rs/messageId"].as_str() else {
+        return false;
+    };
+    let client = AgentIdClient::new(state.cfg.engine_url.clone());
+    let token = match client
+        .exchange_token(&state.cfg.did, &state.cfg.private_key)
+        .await
+    {
+        Ok(v) => v["access_token"].as_str().unwrap_or_default().to_string(),
+        Err(e) => {
+            eprintln!("assay agent serve: token exchange failed while reading task state: {e}");
+            return false;
+        }
+    };
+    let url = format!(
+        "{}/api/v1/engine/messages/inbox?limit=50",
+        state.cfg.engine_url
+    );
+    let listed = match state.http.get(&url).bearer_auth(&token).send().await {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok(),
+        Ok(resp) => {
+            eprintln!(
+                "assay agent serve: reading task state: HTTP {}",
+                resp.status()
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!("assay agent serve: reading task state: {e}");
+            None
+        }
+    };
+    listed.is_some_and(|inbox| {
+        inbox["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m["id"] == id && m["task_state"] == "input_required")
+    })
+}
+
+/// Ack a message without replying, so it is not left open.
+async fn acknowledge_only(state: &ServeState, message: &Value) {
+    let Some(id) = message["metadata"]["agentid.rs/messageId"].as_str() else {
+        return;
+    };
+    let client = AgentIdClient::new(state.cfg.engine_url.clone());
+    let v = match client
+        .exchange_token(&state.cfg.did, &state.cfg.private_key)
+        .await
+    {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("assay agent serve: could not ack {id}: token exchange failed: {e}");
+            return;
+        }
+    };
+    let token = v["access_token"].as_str().unwrap_or_default().to_string();
+    if let Err(e) = post_engine(state, &token, &format!("/messages/{id}/ack"), json!({})).await {
+        eprintln!("assay agent serve: ack of {id} failed: {e}");
+    }
+}
+
+/// Posts the interim reply, when one is configured.
 async fn send_ack(state: &ServeState, message: &Value) {
     let (Some(text), Some(id)) = (
         &state.cfg.extras.ack,
@@ -463,23 +546,35 @@ async fn send_ack(state: &ServeState, message: &Value) {
         .await
     {
         Ok(v) => v["access_token"].as_str().unwrap_or_default().to_string(),
-        Err(e) => return eprintln!("assay agent serve: ack token exchange failed: {e}"),
+        Err(e) => {
+            eprintln!("assay agent serve: ack token exchange failed: {e}");
+            return;
+        }
     };
-    if let Err(e) = post_engine(
-        state,
-        &token,
-        &format!("/messages/{id}/reply"),
-        reply_body(text),
-    )
-    .await
-    {
-        eprintln!("assay agent serve: ack for {id} failed: {e}");
+    let path = format!("/messages/{id}/reply");
+    match post_engine(state, &token, &path, reply_body(text)).await {
+        Ok(()) => {}
+        Err(e) => eprintln!("assay agent serve: ack for {id} failed: {e}"),
     }
 }
 
 async fn run(state: &ServeState, message: Value) {
     if let Some(path) = &state.cfg.extras.record {
         append_record(path, &message);
+    }
+    if state.is_response(&message) && !asks_us_a_question(state, &message).await {
+        eprintln!(
+            "assay agent serve: response, not run: message {} from {} in {}",
+            message["metadata"]["agentid.rs/messageId"]
+                .as_str()
+                .unwrap_or("?"),
+            message["metadata"]["agentid.rs/sender"]["did"]
+                .as_str()
+                .unwrap_or("?"),
+            message["contextId"].as_str().unwrap_or("?"),
+        );
+        acknowledge_only(state, &message).await;
+        return;
     }
     send_ack(state, &message).await;
     let Ok(_permit) = state.gate.acquire().await else {
@@ -682,5 +777,22 @@ mod tests {
             Some("https://agentid.rs/usr_a/abc/agent-card.json")
         );
         assert_eq!(card_redirect("not-a-did"), None);
+    }
+}
+
+#[cfg(test)]
+mod fill_tests {
+    use super::fill;
+
+    #[test]
+    fn placeholders_are_filled_in_one_pass() {
+        let vars = [
+            ("{task_id}", "x{prompt}y".to_string()),
+            ("{prompt}", "SECRET".to_string()),
+        ];
+        assert_eq!(
+            fill("a {task_id} {prompt} {unknown} {", &vars),
+            "a x{prompt}y SECRET {unknown} {"
+        );
     }
 }

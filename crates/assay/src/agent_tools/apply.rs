@@ -690,7 +690,7 @@ mod tests {
     fn credentials_go_only_over_https_or_loopback() {
         assert!(require_safe_engine("https://auth.agentid.rs").is_ok());
         assert!(require_safe_engine("http://127.0.0.1:8084").is_ok());
-        assert!(require_safe_engine("http://10.99.0.1:8084").is_err());
+        assert!(require_safe_engine("http://192.0.2.10:8084").is_err());
         assert!(require_safe_engine("http://127.0.0.1.evil.test").is_err());
         assert!(require_safe_engine("http://localhost:80@evil.test/").is_err());
         assert!(require_safe_engine("https://user:pw@auth.agentid.rs").is_err());

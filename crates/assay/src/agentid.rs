@@ -63,6 +63,12 @@ fn signing_key(private_key_b64url: &str) -> Result<SigningKey, String> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
+/// The base64url(no-pad) public key that belongs to `private_key_b64url`.
+pub fn public_key_of(private_key_b64url: &str) -> Result<String, String> {
+    let signing = signing_key(private_key_b64url)?;
+    Ok(BASE64URL_NOPAD.encode(signing.verifying_key().as_bytes()))
+}
+
 /// Sign `statement` with the instance private key; returns the
 /// base64url(no-pad) Ed25519 signature the server verifies.
 pub fn sign_statement(private_key_b64url: &str, statement: &str) -> Result<String, String> {

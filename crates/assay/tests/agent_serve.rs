@@ -31,8 +31,15 @@ async fn engine() -> (String, Calls) {
         calls.lock().unwrap().push((format!("{id}/{action}"), v));
         axum::Json(json!({}))
     }
+    async fn inbox() -> axum::Json<Value> {
+        axum::Json(json!({"messages": [
+            {"id": "01MSG0000000000000000000NN", "task_state": "input_required"},
+            {"id": "01MSG0000000000000000000PP", "task_state": "working"},
+        ]}))
+    }
     let app = Router::new()
         .route("/api/v1/engine/auth/agent-token", post(token))
+        .route("/api/v1/engine/messages/inbox", axum::routing::get(inbox))
         .route(
             "/api/v1/engine/messages/messages/{id}/{action}",
             post(record),
@@ -452,4 +459,111 @@ fn ack_with_notify_and_a_bad_cwd_are_refused_at_startup() {
     assert!(String::from_utf8_lossy(&notify.stderr).contains("--mode notify"));
     let cwd = run(&["--cwd", "/nonexistent/dir"]);
     assert!(String::from_utf8_lossy(&cwd.stderr).contains("not a directory"));
+}
+
+fn as_role(mut msg: Value, role: &str) -> Value {
+    msg["params"]["message"]["role"] = json!(role);
+    msg
+}
+
+#[tokio::test]
+async fn a_response_on_a_task_we_started_is_acked_but_never_run() {
+    let (url, calls) = engine().await;
+    let app = router(config(&url, &["sh", "-c", "echo answered"])).unwrap();
+    let msg = as_role(send_message("01MSG0000000000000000000HH"), "ROLE_AGENT");
+    deliver(&app, "msg_r1", &msg, SECRET).await;
+    let seen = wait_for(&calls, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = calls.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(after.len(), 1, "the command did not run: {after:?}");
+    assert_eq!(after[0].0, "01MSG0000000000000000000HH/ack");
+    assert!(
+        after[0].1.get("outcome").is_none(),
+        "acked plainly, not failed"
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_on_a_task_someone_else_started_runs_at_once() {
+    let (url, calls) = engine().await;
+    let app = router(config(&url, &["sh", "-c", "echo answered"])).unwrap();
+    for (i, id) in ["01MSG0000000000000000000JJ", "01MSG0000000000000000000KK"]
+        .iter()
+        .enumerate()
+    {
+        let msg = as_role(send_message(id), "ROLE_USER");
+        deliver(&app, &format!("msg_f{i}"), &msg, SECRET).await;
+    }
+    let seen = wait_for(&calls, 4).await;
+    let replies = seen
+        .iter()
+        .filter(|(path, _)| path.ends_with("/reply"))
+        .count();
+    assert_eq!(
+        replies, 2,
+        "both the request and its quick follow-up were answered: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_during_a_long_run_is_acked_at_once_and_answered_after() {
+    let (url, calls) = engine().await;
+    let mut cfg = config(&url, &["sh", "-c", "sleep 1; echo done"]);
+    cfg.timeout = Duration::from_secs(10);
+    cfg.extras.ack = Some("working on it".to_string());
+    let app = router(cfg).unwrap();
+    deliver(
+        &app,
+        "msg_l1",
+        &send_message("01MSG0000000000000000000LL"),
+        SECRET,
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    deliver(
+        &app,
+        "msg_l2",
+        &send_message("01MSG0000000000000000000MM"),
+        SECRET,
+    )
+    .await;
+    let early = wait_for(&calls, 2).await;
+    let acks: Vec<_> = early
+        .iter()
+        .filter(|(_, b)| b["body"] == "working on it")
+        .collect();
+    assert_eq!(
+        acks.len(),
+        2,
+        "both messages were acked while the first was still running: {early:?}"
+    );
+    let all = wait_for(&calls, 6).await;
+    let answers: Vec<_> = all
+        .iter()
+        .filter(|(p, b)| p.ends_with("/reply") && b["body"] == "done")
+        .map(|(p, _)| p.clone())
+        .collect();
+    assert_eq!(answers.len(), 2, "the follow-up got its own reply: {all:?}");
+}
+
+#[tokio::test]
+async fn a_response_that_asks_us_a_question_runs_and_a_plain_answer_does_not() {
+    let (url, calls) = engine().await;
+    let app = router(config(&url, &["sh", "-c", "echo my answer"])).unwrap();
+    let question = as_role(send_message("01MSG0000000000000000000NN"), "ROLE_AGENT");
+    deliver(&app, "msg_n1", &question, SECRET).await;
+    let seen = wait_for(&calls, 2).await;
+    assert_eq!(
+        seen[0].1,
+        json!({ "body": "my answer" }),
+        "the question was answered: {seen:?}"
+    );
+    let plain = as_role(send_message("01MSG0000000000000000000PP"), "ROLE_AGENT");
+    deliver(&app, "msg_n2", &plain, SECRET).await;
+    let seen = wait_for(&calls, 3).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = calls.lock().unwrap().clone();
+    assert_eq!(after.len(), 3, "{seen:?}");
+    assert_eq!(after[2].0, "01MSG0000000000000000000PP/ack");
 }

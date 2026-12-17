@@ -242,13 +242,6 @@ pub struct ServeArgs {
     pub command: Vec<String>,
 }
 
-fn home_path(path: &str) -> std::path::PathBuf {
-    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
-        _ => std::path::PathBuf::from(path),
-    }
-}
-
 fn serve_config(
     opts: &GlobalOpts,
     args: ServeArgs,
@@ -260,7 +253,7 @@ fn serve_config(
     }
     let cwd = match &args.cwd {
         Some(path) => Some(
-            home_path(path)
+            assay::agent_tools::apply::expand_home(path)
                 .canonicalize()
                 .ok()
                 .filter(|p| p.is_dir())
@@ -297,7 +290,9 @@ fn serve_config(
         },
         extras: assay::agent_serve::ServeExtras {
             ack: args.ack,
-            record: args.record.map(|p| home_path(&p)),
+            record: args
+                .record
+                .map(|p| assay::agent_tools::apply::expand_home(&p)),
             preamble: match args.preamble_file {
                 Some(path) => Some(
                     std::fs::read_to_string(&path)

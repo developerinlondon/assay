@@ -208,6 +208,128 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
                 ExitCode::FAILURE
             }
         },
+        AgentCommands::Kasm {
+            action,
+            session_id,
+            as_agent,
+            key_file,
+            key_bao,
+            policy,
+            key_dir,
+            image,
+            ttl,
+            service_did,
+            endpoint,
+            agentid_engine,
+            publisher_url,
+        } => {
+            let result = async {
+                use assay::agent_tools::kasm;
+                let no_key = key_file.is_none() && key_bao.is_none() && as_agent.is_none();
+                let has_endpoint = endpoint.is_some();
+                let key = kasm::load_key(
+                    key_file.as_deref(),
+                    key_bao.as_deref(),
+                    as_agent.as_deref(),
+                    &policy,
+                    &key_dir,
+                );
+                let target = |key| kasm::Target {
+                    service_did,
+                    engine_url: agentid_engine,
+                    publisher_url,
+                    endpoint,
+                    key,
+                };
+                let id = || {
+                    session_id
+                        .clone()
+                        .ok_or_else(|| format!("{action} needs a session id"))
+                };
+                if action == "discover" {
+                    // A key is needed only to ask the engine for the private broker URL.
+                    let key = match key {
+                        Err(_) if no_key && has_endpoint => serde_json::Value::Null,
+                        other => other?,
+                    };
+                    return kasm::discover(&target(key)).await;
+                }
+                let t = target(key?);
+                match action.as_str() {
+                    "open" => {
+                        kasm::call(
+                            &t,
+                            "POST",
+                            "/v1/sessions",
+                            Some(serde_json::json!({"image": image, "ttl_s": ttl})),
+                        )
+                        .await
+                    }
+                    "list" => kasm::call(&t, "GET", "/v1/sessions", None).await,
+                    "status" => {
+                        kasm::call(&t, "GET", &format!("/v1/sessions/{}", id()?), None).await
+                    }
+                    _ => kasm::call(&t, "DELETE", &format!("/v1/sessions/{}", id()?), None).await,
+                }
+            }
+            .await;
+            match result {
+                Ok(value) => {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&value).unwrap_or_default()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        AgentCommands::Enrol {
+            action,
+            name,
+            did,
+            agentid_engine,
+            publisher_url,
+            key_dir,
+        } => {
+            use assay::agent_tools::enrol;
+            let env = enrol::Env {
+                engine_url: agentid_engine,
+                publisher_url,
+                key_dir: key_dir
+                    .map(|d| assay::agent_tools::apply::expand_home(&d))
+                    .unwrap_or_else(enrol::default_key_dir),
+            };
+            let need =
+                |v: Option<String>, flag: &str| v.ok_or_else(|| format!("{action} needs {flag}"));
+            let result: Result<String, String> = async {
+                match action.as_str() {
+                    "keygen" => {
+                        enrol::run_keygen(&env, &need(name, "--name")?).map(|v| v.to_string())
+                    }
+                    "finish" => {
+                        enrol::run_finish(&env, &need(name, "--name")?, &need(did, "--did")?)
+                            .await
+                            .map(|v| v.to_string())
+                    }
+                    _ => enrol::run_token(&env, &need(did, "--did")?).await,
+                }
+            }
+            .await;
+            match result {
+                Ok(text) => {
+                    println!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         AgentCommands::Serve {
             listen,
             secret_file,
