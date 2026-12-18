@@ -135,7 +135,11 @@ async fn the_last_method_of_each_kind_stays(pg: bool) {
     };
     assert!(link(&l, OWNER, "google-sub-owner").await);
     let (status, body) = unlink(&l).await;
-    assert_eq!(status, StatusCode::CONFLICT, "a lone linked identity stays");
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a lone linked identity stays: {body}"
+    );
     assert_eq!(body["code"], "last_sign_in_method");
 
     l.ctx.users.add_passkey(OWNER, &passkey(7)).await.unwrap();
@@ -193,6 +197,54 @@ async fn a_lone_passkey_stays_sqlite() {
 #[tokio::test]
 async fn a_lone_passkey_stays_pg() {
     a_lone_passkey_stays(true).await;
+}
+
+async fn racing_removals_leave_a_way_in(pg: bool) {
+    let Some(l) = console_lab_on(pg).await else {
+        return;
+    };
+    for round in 0..5u8 {
+        l.ctx
+            .users
+            .add_passkey(OWNER, &passkey(20 + round))
+            .await
+            .unwrap();
+        assert!(link(&l, OWNER, &format!("google-sub-{round}")).await);
+        let id = passkey_ids(&l).await.remove(0);
+        let ((passkey, _), (identity, _)) = tokio::join!(remove_passkey(&l, &id), unlink(&l));
+        let mut outcomes = [passkey, identity];
+        outcomes.sort();
+        assert_eq!(
+            outcomes,
+            [StatusCode::NO_CONTENT, StatusCode::CONFLICT],
+            "round {round}: one removal wins, the other is the last way in"
+        );
+        let left = passkey_ids(&l).await.len()
+            + l.ctx
+                .console
+                .as_ref()
+                .unwrap()
+                .upstream_links(OWNER)
+                .await
+                .unwrap()
+                .len();
+        assert_eq!(left, 1, "round {round}");
+        l.exec("DELETE FROM auth.passkeys WHERE user_id = ?", &[OWNER])
+            .await;
+        l.exec("DELETE FROM auth.user_upstream WHERE user_id = ?", &[OWNER])
+            .await;
+    }
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn racing_removals_leave_a_way_in_sqlite() {
+    racing_removals_leave_a_way_in(false).await;
+}
+
+#[tokio::test]
+async fn racing_removals_leave_a_way_in_pg() {
+    racing_removals_leave_a_way_in(true).await;
 }
 
 struct Raw {
