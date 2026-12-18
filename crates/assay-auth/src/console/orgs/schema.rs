@@ -103,28 +103,37 @@ pub(crate) async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
         .await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
     let result: anyhow::Result<()> = async {
-        for table in ["agent_blueprints", "agent_instances"] {
-            drop_users_reference(&mut conn, table).await?;
-        }
-        if applied == 0 {
-            for stmt in backfill("substr(u.email, 1, instr(u.email, '@') - 1)") {
-                sqlx::query(&stmt)
-                    .execute(&mut *conn)
-                    .await
-                    .context("auth orgs: backfill")?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let body: anyhow::Result<()> = async {
+            for table in ["agent_blueprints", "agent_instances"] {
+                drop_users_reference(&mut conn, table).await?;
             }
+            if applied == 0 {
+                for stmt in backfill("substr(u.email, 1, instr(u.email, '@') - 1)") {
+                    sqlx::query(&stmt)
+                        .execute(&mut *conn)
+                        .await
+                        .context("auth orgs: backfill")?;
+                }
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+        let end = if body.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        sqlx::query(end).execute(&mut *conn).await?;
+        body
     }
     .await;
-    let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-    sqlx::query(end).execute(&mut *conn).await?;
-    sqlx::query("PRAGMA foreign_keys = ON")
+    let restored = sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *conn)
-        .await?;
-    result
+        .await;
+    // PRAGMA foreign_keys is a no-op inside an open transaction, so a
+    // connection that failed anywhere here never returns to the pool.
+    if result.is_err() || restored.is_err() {
+        conn.close_on_drop();
+    }
+    result.and(restored.map(drop).map_err(Into::into))
 }
 
 #[cfg(feature = "backend-sqlite")]
