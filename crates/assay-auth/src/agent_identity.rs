@@ -51,6 +51,17 @@ pub(crate) fn valid_public_key(key: &str) -> bool {
     matches!(data_encoding::BASE64URL_NOPAD.decode(key.as_bytes()), Ok(bytes) if bytes.len() == 32)
 }
 
+pub(crate) fn require_public_key(key: &str) -> Result<(), Box<Response>> {
+    if valid_public_key(key) {
+        Ok(())
+    } else {
+        Err(err(
+            StatusCode::BAD_REQUEST,
+            "public_key must be base64url(no-pad) ed25519 (32 bytes)",
+        ))
+    }
+}
+
 pub(crate) fn now_secs() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

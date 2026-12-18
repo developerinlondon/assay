@@ -18,7 +18,7 @@ use super::super::{
 use super::orgs::org_label;
 use crate::agent_identity::{
     AGENT_DID_DOMAIN, create_instance_with_fresh_slug, identity_store, random_bytes,
-    valid_public_key, verify_instance_proof,
+    require_public_key, verify_instance_proof,
 };
 use crate::agent_lifecycle::proof::{parse_join, sha256_hex};
 use crate::console::orgs::screens::{
@@ -303,12 +303,7 @@ fn checked_request(body: &RedeemBody, now: f64) -> Result<(String, Option<String
             "runtime must be at most 60 characters",
         ));
     }
-    if !valid_public_key(&body.public_key) {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "public_key must be base64url(no-pad) ed25519 (32 bytes)",
-        ));
-    }
+    require_public_key(&body.public_key)?;
     let signed_key = parse_join(&body.statement, body.code.trim(), now as i64)?;
     if signed_key != body.public_key {
         return Err(fail(

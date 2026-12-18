@@ -51,17 +51,7 @@ impl UserStore for SqliteUserStore {
         .execute(&mut *tx)
         .await
         .context("auth.users insert")?;
-        sqlx::query(
-            "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-             VALUES (?, ?, 'owner', ?, ?)",
-        )
-        .bind(&user.id)
-        .bind(&user.id)
-        .bind(user.created_at)
-        .bind(user.created_at)
-        .execute(&mut *tx)
-        .await
-        .context("auth.tenant_members insert founder")?;
+        insert_founder!(tx, user, str::to_string);
         tx.commit().await.context("commit user insert")?;
         Ok(())
     }
@@ -324,20 +314,7 @@ impl UserStore for SqliteUserStore {
 
     async fn delete_user(&self, id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await.context("begin user delete")?;
-        for sql in [
-            "DELETE FROM auth.agent_blueprints WHERE tenant_id = ?",
-            "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
-        ] {
-            let q = sqlx::query(sql).bind(id);
-            let q = if sql.contains("user_id") {
-                q.bind(id)
-            } else {
-                q
-            };
-            q.execute(&mut *tx)
-                .await
-                .context("auth.users delete tenant")?;
-        }
+        delete_founder_tenant!(tx, id, str::to_string);
         let res = sqlx::query("DELETE FROM auth.users WHERE id = ?")
             .bind(id)
             .execute(&mut *tx)

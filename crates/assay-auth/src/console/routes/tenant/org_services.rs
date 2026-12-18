@@ -14,7 +14,7 @@ use super::super::audit::{Event, record};
 use super::super::owner::{account_changed, owner_at_epoch};
 use super::super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
 use super::agent_joins::house_blueprint;
-use crate::agent_identity::{agent_did, identity_store, random_bytes, valid_public_key};
+use crate::agent_identity::{agent_did, identity_store, random_bytes, require_public_key};
 use crate::agent_lifecycle::profile::KIND_SERVICE;
 use crate::console::orgs::screens::ServiceListing;
 use crate::ctx::AuthCtx;
@@ -156,12 +156,7 @@ async fn add_inner(
             "slug must be 2 to 32 lowercase letters, digits or -, starting with a letter",
         ));
     }
-    if !valid_public_key(&body.public_key) {
-        return Err(fail(
-            StatusCode::BAD_REQUEST,
-            "public_key must be base64url(no-pad) ed25519 (32 bytes)",
-        ));
-    }
+    require_public_key(&body.public_key)?;
     let identity = identity_store(ctx)?;
     let bp = house_blueprint(identity.as_ref(), &me.tenant_id, "svc", "Services")
         .await
