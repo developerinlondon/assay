@@ -9,9 +9,13 @@ pub mod devices;
 pub mod governance;
 pub mod jcs;
 pub mod notify;
+mod perm_schema;
+mod perm_sql;
+pub mod perm_store;
 pub mod routes;
 pub mod schema;
 pub(crate) mod schema_v22;
+pub mod services;
 mod sql;
 pub mod store;
 pub mod tenancy;
@@ -19,6 +23,8 @@ mod tenancy_sql;
 pub mod tenancy_store;
 pub mod vocabulary;
 
+pub use perm_schema::{PG_DDL_PERM, SQLITE_DDL_PERM};
+pub use perm_store::*;
 #[cfg(feature = "backend-postgres")]
 pub use sql::PostgresConsoleStore;
 #[cfg(feature = "backend-sqlite")]

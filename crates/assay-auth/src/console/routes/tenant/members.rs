@@ -511,6 +511,12 @@ pub async fn remove(
                 ));
             }
             keep_an_owner(store.as_ref(), &owner.tenant_id, &user_id, None).await?;
+            crate::console::routes::perm::reports::reparent_on_removal(
+                &ctx,
+                &owner.tenant_id,
+                &user_id,
+            )
+            .await?;
             member_event(
                 &ctx,
                 &owner,

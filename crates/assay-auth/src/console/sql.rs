@@ -179,6 +179,10 @@ macro_rules! console_store_impl {
 
         #[async_trait]
         impl ConsoleStore for $name {
+            fn perm(&self) -> Option<&dyn crate::console::perm_store::PermStore> {
+                Some(self)
+            }
+
             async fn create_group(&self, g: &Group) -> Result<bool> {
                 let res = sqlx::query(&$conv(
                     "INSERT INTO auth.agentid_groups

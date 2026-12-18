@@ -262,6 +262,11 @@ pub trait ConsoleStore:
     ) -> anyhow::Result<()>;
     async fn last_seen(&self, tenant_id: &str) -> anyhow::Result<Vec<LastSeen>>;
 
+    /// The permissions-console tables, when this store has them.
+    fn perm(&self) -> Option<&dyn super::perm_store::PermStore> {
+        None
+    }
+
     async fn passkey_names(&self, user_id: &str) -> anyhow::Result<Vec<(Vec<u8>, String)>>;
     /// `(credential_id, last_used_at)` for the user's passkeys used at least once.
     async fn passkey_last_used(&self, user_id: &str) -> anyhow::Result<Vec<(Vec<u8>, f64)>>;

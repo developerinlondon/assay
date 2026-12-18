@@ -859,6 +859,35 @@ where
     )
 }
 
+/// Record an owner action on an agent in the tenant audit feed, as the
+/// signed-in user who made it.
+async fn audit_agent(
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    headers: &HeaderMap,
+    tenant: &str,
+    agent: &AgentInstance,
+    action: &str,
+) {
+    #[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
+    {
+        use crate::console::routes::audit::{Event, record};
+        let actor = match extract_caller(headers, ctx, keys).await {
+            Ok(c) => format!("user:{}", c.user_id),
+            Err(_) => return,
+        };
+        record(
+            ctx,
+            Event::new(tenant, "agent", action, &actor)
+                .agent(&agent.did)
+                .subject(&agent.did),
+        )
+        .await;
+    }
+    #[cfg(not(all(feature = "auth-oidc-provider", feature = "auth-zanzibar")))]
+    let _ = (ctx, keys, headers, tenant, agent, action);
+}
+
 #[derive(Debug, Deserialize)]
 pub struct RotateKeyBody {
     pub public_key: String,
@@ -924,6 +953,7 @@ async fn rotate_instance_key(
                     json!({ "revoked": "all active keys" }),
                 )
                 .await;
+                audit_agent(&ctx, &keys, &headers, &tenant, &row, "key.rotated").await;
                 Json(row).into_response()
             }
             Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),
@@ -984,6 +1014,12 @@ async fn set_instance_status(
                         "agent revoked but its sessions could not be ended; retry",
                     );
                 }
+                let action = if row.status == "revoked" {
+                    "agent.revoked"
+                } else {
+                    "agent.reactivated"
+                };
+                audit_agent(&ctx, &keys, &headers, &tenant, &row, action).await;
                 Json(row).into_response()
             }
             Ok(None) => *err(StatusCode::NOT_FOUND, "instance not found"),

@@ -137,6 +137,12 @@ async fn confirm_inner(
         json!({}),
     )
     .await;
+    console_store(ctx)?
+        .delete_member(&owner.tenant_id, &removed.did)
+        .await
+        .map_err(|e| internal("drop agent role", e))?;
+    crate::console::routes::perm::reports::reparent_on_removal(ctx, &owner.tenant_id, &removed.did)
+        .await?;
     let cleanup = match clean_up(ctx, store.as_ref(), &removed).await {
         Ok(()) => "done",
         Err(e) => {

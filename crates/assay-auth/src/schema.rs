@@ -100,7 +100,9 @@ pub const MODULE_NAME: &str = "auth";
 ///      existing rows stay NULL unless
 ///      [`crate::agent_lifecycle::backfill`] attributes them, once, after
 ///      the DDL.
-pub const MIGRATION_VERSION: i32 = 23;
+/// V24: permissions console tables (`perm_action_grants`, `perm_agent_details`,
+///      `perm_reports_to`, `perm_staged_changes`).
+pub const MIGRATION_VERSION: i32 = 24;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1260,7 +1262,7 @@ pub const SQLITE_DDL_V21_COLUMNS: &[(&str, &str)] = &[(
 )];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 23] = [
+pub(crate) const PG_DDL_PACKS: [&str; 24] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1284,6 +1286,7 @@ pub(crate) const PG_DDL_PACKS: [&str; 23] = [
     PG_DDL_V21,
     crate::console::schema_v22::PG_DDL_V22,
     PG_DDL_V23_ENROLLED_BY,
+    crate::console::PG_DDL_PERM,
 ];
 
 /// Postgres migration runner.
@@ -1431,6 +1434,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(crate::console::schema::SQLITE_DDL_V19)
         .chain(SQLITE_DDL_V20)
         .chain(crate::console::schema_v22::SQLITE_DDL_V22)
+        .chain(crate::console::SQLITE_DDL_PERM)
     {
         sqlx::query(stmt)
             .execute(pool)

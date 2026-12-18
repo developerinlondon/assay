@@ -587,3 +587,56 @@ async fn account_events_are_shown_only_to_the_user_who_acted() {
         "a member does not see the founder's account"
     );
 }
+
+#[tokio::test]
+async fn only_an_owner_promotes_to_admin_or_owner_and_the_last_owner_stays() {
+    let l = with_third().await;
+    join_as(&l, OWNER, STRANGER, "admin").await;
+    join_as(&l, OWNER, THIRD, "member").await;
+    let patch = |who: &'static str, target: &'static str, role: &'static str| {
+        let l = &l;
+        async move {
+            as_in(
+                l,
+                who,
+                OWNER,
+                "PATCH",
+                &format!("/api/members/{target}"),
+                Some(json!({ "role": role })),
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(
+        patch(STRANGER, THIRD, "admin").await,
+        StatusCode::FORBIDDEN,
+        "an admin cannot make an admin"
+    );
+    assert_eq!(
+        patch(STRANGER, THIRD, "owner").await,
+        StatusCode::FORBIDDEN,
+        "an admin cannot make an owner"
+    );
+    assert_eq!(
+        patch(STRANGER, STRANGER, "owner").await,
+        StatusCode::FORBIDDEN,
+        "nor promote themselves"
+    );
+    assert_eq!(
+        patch(OWNER, THIRD, "admin").await,
+        StatusCode::OK,
+        "an owner can"
+    );
+    assert_eq!(patch(OWNER, STRANGER, "owner").await, StatusCode::OK);
+    assert_eq!(
+        patch(STRANGER, OWNER, "member").await,
+        StatusCode::OK,
+        "an owner can demote another owner"
+    );
+    assert_eq!(
+        patch(STRANGER, STRANGER, "member").await,
+        StatusCode::CONFLICT,
+        "the last owner cannot demote themselves"
+    );
+}

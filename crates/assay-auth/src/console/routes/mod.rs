@@ -6,7 +6,7 @@ use axum::Router;
 use axum::extract::FromRef;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use serde_json::json;
 
 use crate::ctx::AuthCtx;
@@ -27,6 +27,7 @@ pub mod last_seen;
 pub mod me;
 pub mod namespaces;
 pub mod owner;
+pub mod perm;
 pub mod profile;
 pub mod requests;
 pub mod subjects;
@@ -183,6 +184,40 @@ where
         )
         .route("/danger/{action}", post(tenant::danger::request))
         .route("/danger/{action}/confirm", post(tenant::danger::confirm))
+        .route("/permissions/agents", get(perm::agents::list))
+        .route(
+            "/permissions/agents/{id}",
+            get(perm::agents::get_one).put(perm::agents::edit),
+        )
+        .route(
+            "/permissions/agents/{id}/avatar",
+            put(perm::agents::set_avatar).delete(perm::agents::clear_avatar),
+        )
+        .route(
+            "/permissions/agents/{id}/admin",
+            put(perm::agents::set_admin),
+        )
+        .route("/permissions/agents/{id}/grants", get(perm::grants::view))
+        .route(
+            "/permissions/vocabulary",
+            get(perm::grants::services_vocabulary),
+        )
+        .route(
+            "/permissions/reports-to",
+            get(perm::reports::list).put(perm::reports::set),
+        )
+        .route("/permissions/matrix", get(perm::matrix::view))
+        .route(
+            "/permissions/changes",
+            get(perm::changes::list)
+                .post(perm::changes::stage)
+                .delete(perm::changes::discard_all),
+        )
+        .route("/permissions/changes/review", get(perm::changes::review))
+        .route("/permissions/changes/apply", post(perm::changes::apply))
+        .route("/permissions/changes/{id}", delete(perm::changes::discard))
+        .route("/audit/search", get(perm::audit_view::search))
+        .route("/audit/actions", get(perm::audit_view::facets))
         .route("/me/export", post(deletion::export::export))
         .route(
             "/me/photo",
