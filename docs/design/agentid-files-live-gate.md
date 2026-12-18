@@ -1,7 +1,7 @@
 # AgentID large files: live gate and lossy-link run
 
 Recorded 2026-12-17 from the lab, against the `agentid-files` iDrive e2 bucket (`eu-central-1`) with
-the engine's own key (OpenBao `platform/agentid/e2-files`), at assay head `877775b5`. Re-run with
+the engine's own key (OpenBao `applications/agentid/files`), at assay head `877775b5`. Re-run with
 `scripts/files-live-e2.sh` (add `six_hundred_mib_over_a_lossy_link` for the long run). CI runs the
 same round-trip and probe against a pinned silo server (`scripts/files-live-minio.sh`, job
 `files-live`).
