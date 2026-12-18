@@ -35,13 +35,34 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
+        name: select crates
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            pr="@pull_request_number@"
+            base=""
+            if [ -n "$pr" ]; then base=refs/ci/base; fi
+            sh scripts/ci-rust.sh plan "$base" 'docs/*' 'site/*' '*.md' 'openclaw-extension/*'
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: cargo clippy
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            sh scripts/ci-rust.sh clippy
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
         name: build and test
         runInContainer: true
         image: rust:1.97.1
         interpreter: !DefaultInterpreter
           commands: |
-            cargo build --tests --locked
-            cargo test --locked -- --skip _pg
+            sh scripts/ci-rust.sh test -E 'not test(_pg)'
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -51,10 +72,14 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
+            sh scripts/ci-rust.sh has assay-engine || { echo 'assay-engine not affected: skipped'; exit 0; }
             # Released engines are built with the unwinding `server` profile;
             # tests always unwind, so only a real build proves the wiring.
             cargo build --locked --profile server -p assay-engine --bin assay-engine
             test -x target/server/assay-engine
+        envVars:
+        - name: CARGO_INCREMENTAL
+          value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -64,6 +89,7 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
+            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth; then echo 'assay-mail and assay-auth not affected: skipped'; exit 0; fi
             export DEBIAN_FRONTEND=noninteractive
             . /etc/os-release
             curl -fsSo /etc/apt/trusted.gpg.d/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -88,18 +114,11 @@ jobs:
             n=$(grep -cE "^test (pg_tests|postgres_tests|postgres_store)::.* ok$" /tmp/auth-pg.log || true)
             echo "assay-auth Postgres tests passed: $n"
             test "$n" -ge 7
+        envVars:
+        - name: CARGO_INCREMENTAL
+          value: "0"
         useTTY: false
         condition: SUCCESSFUL
-      - !CommandStep
-        name: cargo clippy
-        runInContainer: true
-        image: rust:1.97.1
-        interpreter: !DefaultInterpreter
-          commands: |
-            rustup component add clippy
-            cargo clippy --workspace --all-targets --locked -- -D warnings
-        useTTY: false
-        condition: ALWAYS
     triggers:
       - !PullRequestUpdateTrigger {}
       - !BranchUpdateTrigger
@@ -143,13 +162,34 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
+        name: select crates
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            pr="@pull_request_number@"
+            base=""
+            if [ -n "$pr" ]; then base=refs/ci/base; fi
+            sh scripts/ci-rust.sh plan "$base" 'docs/*' 'site/*' '*.md' 'openclaw-extension/*'
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: cargo clippy
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            sh scripts/ci-rust.sh clippy
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
         name: build and test
         runInContainer: true
         image: rust:1.97.1
         interpreter: !DefaultInterpreter
           commands: |
-            cargo build --tests --locked
-            cargo test --locked -- --skip _pg
+            sh scripts/ci-rust.sh test -E 'not test(_pg)'
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -159,10 +199,14 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
+            sh scripts/ci-rust.sh has assay-engine || { echo 'assay-engine not affected: skipped'; exit 0; }
             # Released engines are built with the unwinding `server` profile;
             # tests always unwind, so only a real build proves the wiring.
             cargo build --locked --profile server -p assay-engine --bin assay-engine
             test -x target/server/assay-engine
+        envVars:
+        - name: CARGO_INCREMENTAL
+          value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -172,6 +216,7 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
+            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth; then echo 'assay-mail and assay-auth not affected: skipped'; exit 0; fi
             export DEBIAN_FRONTEND=noninteractive
             . /etc/os-release
             curl -fsSo /etc/apt/trusted.gpg.d/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -196,18 +241,11 @@ jobs:
             n=$(grep -cE "^test (pg_tests|postgres_tests|postgres_store)::.* ok$" /tmp/auth-pg.log || true)
             echo "assay-auth Postgres tests passed: $n"
             test "$n" -ge 7
+        envVars:
+        - name: CARGO_INCREMENTAL
+          value: "0"
         useTTY: false
         condition: SUCCESSFUL
-      - !CommandStep
-        name: cargo clippy
-        runInContainer: true
-        image: rust:1.97.1
-        interpreter: !DefaultInterpreter
-          commands: |
-            rustup component add clippy
-            cargo clippy --workspace --all-targets --locked -- -D warnings
-        useTTY: false
-        condition: ALWAYS
     triggers:
       - !BranchUpdateTrigger
         branches: main
