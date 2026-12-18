@@ -67,7 +67,11 @@ async fn validate(
             Ok(json!({ "to_user_id": to }))
         }
         DELETE => {
-            if owner.user_id != owner.tenant_id {
+            if owner.user_id != owner.tenant_id
+                && !owner
+                    .tenant_id
+                    .starts_with(crate::console::orgs::ORG_PREFIX)
+            {
                 return Err(fail(
                     StatusCode::FORBIDDEN,
                     "only the founder can delete a personal tenant",
@@ -94,7 +98,7 @@ pub async fn request(
     flatten(request_inner(&ctx, &keys, &headers, &action, body).await)
 }
 
-async fn request_inner(
+pub(crate) async fn request_inner(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     headers: &HeaderMap,
@@ -431,7 +435,8 @@ pub async fn purge_due(ctx: &AuthCtx) -> anyhow::Result<usize> {
     Ok(purged)
 }
 
-/// Revoke the tenant's agents, drop its groups and their tuples and its
+/// Revoke the tenant's agents, drop its groups and their tuples, its
+/// Org links and join codes, and its
 /// messaging policy, close invites, and mark it deleted. Accounts stay.
 /// `false` when the claim fails: the deletion was cancelled or someone else
 /// is purging it.
@@ -454,6 +459,9 @@ pub async fn purge_tenant(ctx: &AuthCtx, due: TenantState) -> anyhow::Result<boo
         .map_err(flat)?;
     for i in store.list_invites(&tenant).await? {
         store.revoke_invite(&tenant, &i.id, now).await?;
+    }
+    if let Some(orgs) = store.org_screens() {
+        orgs.purge_org(&tenant, now).await?;
     }
     store
         .put_tenant_state(&TenantState {

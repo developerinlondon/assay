@@ -86,7 +86,14 @@ impl Idp {
             .await;
     }
 
-    fn issuer(&self) -> String {
+    /// Forget earlier answers and answer the next code exchange with `claims`.
+    pub(super) async fn reissue(&self, nonce: &str, claims: serde_json::Value) {
+        self.server.reset().await;
+        self.mount_metadata().await;
+        self.issue_split(nonce, claims.clone(), claims).await;
+    }
+
+    pub(super) fn issuer(&self) -> String {
         self.server.uri()
     }
 

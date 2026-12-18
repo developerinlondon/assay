@@ -44,7 +44,8 @@ const OWNED: &[(&str, &str)] = &[
     ),
     (
         "tenant memberships",
-        "SELECT COUNT(*) FROM auth.tenant_members WHERE user_id = :u OR tenant_id = :u",
+        "SELECT COUNT(*) FROM auth.tenant_members WHERE (user_id = :u OR tenant_id = :u)
+         AND NOT (tenant_id = :u AND user_id = :u AND role = 'owner')",
     ),
     (
         "pending tenant invites",
@@ -108,6 +109,10 @@ const REVOKE: &[(&str, &str)] = &[
     (
         "consents",
         "DELETE FROM auth.oidc_consents WHERE user_id = :u",
+    ),
+    (
+        "Org consents",
+        "DELETE FROM auth.oidc_org_consents WHERE user_id = :u",
     ),
     (
         "passkey ceremonies",

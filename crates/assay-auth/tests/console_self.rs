@@ -8,7 +8,7 @@
     feature = "auth-zanzibar"
 ))]
 
-#[path = "console/agent_lookup.rs"]
+#[path = "console/agents/agent_lookup.rs"]
 mod agent_lookup;
 mod common;
 #[path = "console/deletion.rs"]
@@ -17,9 +17,11 @@ mod deletion;
 mod harness;
 #[path = "lifecycle/lab.rs"]
 mod lab;
+#[path = "console/signin/methods.rs"]
+mod methods;
 #[path = "console/profile.rs"]
 mod profile;
-#[path = "console/service_tokens.rs"]
+#[path = "console/agents/service_tokens.rs"]
 mod service_tokens;
 
 use assay_auth::store::{PasskeyCred, Session};

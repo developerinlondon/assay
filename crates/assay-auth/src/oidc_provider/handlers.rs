@@ -26,7 +26,8 @@ use serde_json::json;
 use crate::ctx::AuthCtx;
 
 use super::authorize::{self as authz, AuthorizeRequest, AuthorizeValidation};
-use super::consent::{ConsentPage, ConsentSubmission, scopes_already_granted};
+use super::consent::{ConsentPage, scopes_already_granted};
+use super::org_consent;
 use subtle::ConstantTimeEq;
 
 use super::introspect::{IntrospectRequest, IntrospectResponse};
@@ -283,6 +284,19 @@ async fn authorize_post_validate(
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
 
+    if org_consent::wants_org(&scopes) {
+        return org_consent::authorize(
+            &ctx,
+            headers,
+            req,
+            &client,
+            scopes,
+            &session.user_id,
+            &session.csrf_token,
+        )
+        .await;
+    }
+
     let needs_consent = if !client.require_consent {
         false
     } else {
@@ -310,37 +324,31 @@ async fn authorize_post_validate(
         let mut response = Html(page.render_html()).into_response();
         // Set the resume cookie so the consent POST can rebuild the
         // authorize request without trusting form payload alone.
-        if let Ok(value) = format!(
-            "{}={}; Path=/;{} HttpOnly; SameSite=Lax",
-            resume_cookie(provider).0,
-            resume,
-            resume_cookie(provider).1
-        )
-        .parse()
-        {
+        if let Ok(value) = resume_set_cookie(provider, &resume).parse() {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
         return response;
     }
 
     // No consent required — issue the code.
-    issue_authorization_code(&ctx, req, &session.user_id, scopes).await
+    issue_authorization_code(&ctx, req, &session.user_id, scopes, None).await
 }
 
 /// Common path: build + persist an [`AuthorizationCode`] row, then
 /// 302 the user back to the consumer's `redirect_uri`.
-async fn issue_authorization_code(
+pub(crate) async fn issue_authorization_code(
     ctx: &AuthCtx,
     req: AuthorizeRequest,
     user_id: &str,
     scopes: Vec<String>,
+    org_id: Option<String>,
 ) -> Response {
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
     let code = authz::build_code(user_id, &req, scopes);
-    if let Err(e) = provider.codes.create(&code).await {
+    if let Err(e) = provider.codes.create_bound(&code, org_id.as_deref()).await {
         return server_error_html(&format!("persist authorization code: {e}"));
     }
     let redirect = authz::redirect_with_code(&req.redirect_uri, &code.code, req.state.as_deref());
@@ -391,8 +399,9 @@ fn rebuild_authorize_url(ctx: &AuthCtx, req: &AuthorizeRequest) -> String {
 pub async fn consent_post(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
-    Form(submission): Form<ConsentSubmission>,
+    Form(form): Form<org_consent::ConsentForm>,
 ) -> Response {
+    let (submission, org) = (form.base, form.org);
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
         None => return server_misconfigured("oidc_provider is not enabled"),
@@ -465,6 +474,9 @@ pub async fn consent_post(
         // Deny → redirect with error=access_denied.
         return redirect_error(provider, &req, "access_denied", "user denied consent");
     }
+    if org_consent::wants_org(&scopes) {
+        return org_consent::approve(&ctx, req, &session.user_id, scopes, org.as_deref()).await;
+    }
 
     // Persist the consent grant.
     let grant = ConsentGrant {
@@ -477,7 +489,7 @@ pub async fn consent_post(
         return server_error_html(&format!("persist consent: {e}"));
     }
 
-    issue_authorization_code(&ctx, req, &session.user_id, scopes).await
+    issue_authorization_code(&ctx, req, &session.user_id, scopes, None).await
 }
 
 // =====================================================================
@@ -650,7 +662,7 @@ async fn grant_authorization_code(
             Some("code is required".into()),
         );
     };
-    let consumed = match provider.codes.consume(code_str).await {
+    let (consumed, code_org) = match provider.codes.consume_bound(code_str).await {
         Ok(Some(c)) => c,
         Ok(None) => {
             return token_err(
@@ -779,6 +791,7 @@ async fn grant_authorization_code(
         &consumed.user_id,
         &consumed.scopes,
         consumed.nonce.as_deref(),
+        code_org.as_deref(),
     )
     .await
 }
@@ -809,7 +822,7 @@ async fn grant_refresh(
         );
     };
     let hash = tok::hash_refresh_token(presented);
-    let row = match provider.refresh.get(&hash).await {
+    let (row, refresh_org) = match provider.refresh.get_bound(&hash).await {
         Ok(Some(r)) => r,
         Ok(None) => {
             return token_err(
@@ -879,7 +892,15 @@ async fn grant_refresh(
         }
         return super::mcp::grant::issue_tokens(ctx, client, &row.user_id, &row.scopes).await;
     }
-    issue_token_pair(ctx, client, &row.user_id, &row.scopes, None).await
+    issue_token_pair(
+        ctx,
+        client,
+        &row.user_id,
+        &row.scopes,
+        None,
+        refresh_org.as_deref(),
+    )
+    .await
 }
 
 /// Mint id_token + access_token + refresh_token (when `offline_access`
@@ -892,6 +913,7 @@ async fn issue_token_pair(
     user_id: &str,
     scopes: &[String],
     nonce: Option<&str>,
+    org_id: Option<&str>,
 ) -> Response {
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
@@ -900,6 +922,23 @@ async fn issue_token_pair(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 errors::SERVER_ERROR,
                 None,
+            );
+        }
+    };
+    let org = match org_consent::bound_org(ctx, user_id, scopes, org_id).await {
+        Ok(o) => o,
+        Err(org_consent::Unbound::Lookup(e)) => {
+            return token_err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                errors::SERVER_ERROR,
+                Some(format!("org membership: {e}")),
+            );
+        }
+        Err(_) => {
+            return token_err(
+                StatusCode::BAD_REQUEST,
+                errors::INVALID_GRANT,
+                Some("the grant is not bound to an Org the user belongs to".into()),
             );
         }
     };
@@ -913,7 +952,7 @@ async fn issue_token_pair(
 
     let sid = tok::mint_sid();
 
-    let id_claims = tok::build_id_token_claims(
+    let mut id_claims = tok::build_id_token_claims(
         &provider.issuer,
         user_id,
         &client.client_id,
@@ -924,8 +963,12 @@ async fn issue_token_pair(
         email_verified,
         display_name.as_deref(),
     );
-    let access_claims =
+    let mut access_claims =
         tok::build_access_token_claims(&provider.issuer, user_id, &client.client_id, &sid, scopes);
+    if let Some(org) = &org {
+        org_consent::add_claims(&mut id_claims, org);
+        org_consent::add_claims(&mut access_claims, org);
+    }
 
     let jwt = match ctx.jwt.as_ref() {
         Some(j) => j,
@@ -965,7 +1008,8 @@ async fn issue_token_pair(
     let refresh_token = if issue_refresh {
         let plaintext = tok::mint_refresh_token();
         let row = tok::build_refresh_row(user_id, &client.client_id, scopes, &plaintext);
-        if let Err(e) = provider.refresh.create(&row).await {
+        let bound = org.as_ref().map(|o| o.id.as_str());
+        if let Err(e) = provider.refresh.create_bound(&row, bound).await {
             return token_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 errors::SERVER_ERROR,
@@ -1055,7 +1099,23 @@ pub async fn userinfo_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Res
                 .into_response();
         }
     };
-    let claims = userinfo::build_userinfo(&user, &data.claims.claims.scopes());
+    let scopes = data.claims.claims.scopes();
+    let mut claims = userinfo::build_userinfo(&user, &scopes);
+    let bound = jwt
+        .verify_provider_token::<org_consent::OrgClaim>(token)
+        .map(|d| d.claims.org_id)
+        .unwrap_or_default();
+    match org_consent::bound_org(&ctx, &user.id, &scopes, bound.as_deref()).await {
+        Ok(Some(org)) => org_consent::add_claims(&mut claims, &org),
+        Ok(None) => {}
+        Err(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": "invalid_token"})),
+            )
+                .into_response();
+        }
+    }
     (StatusCode::OK, Json(claims)).into_response()
 }
 
@@ -1325,6 +1385,9 @@ pub async fn upstream_callback(
             return response;
         }
     };
+    if let Some(linked) = super::upstream::link::intercept(&ctx, &headers, &q.state, &info).await {
+        return linked;
+    }
 
     // Look up or create the local user. Two regimes:
     //   auto_provision=true  → first sign-in for an upstream subject
@@ -1538,7 +1601,7 @@ fn binding_cookie_path(public_url: &url::Url) -> String {
     format!("{base}/oidc/upstream/")
 }
 
-fn build_binding_cookie(raw: &str, public_url: &url::Url) -> String {
+pub(crate) fn build_binding_cookie(raw: &str, public_url: &url::Url) -> String {
     let secure = !is_plain_http(public_url);
     let secure_attr = if secure { "; Secure" } else { "" };
     let path = binding_cookie_path(public_url);
@@ -1551,7 +1614,7 @@ fn build_binding_cookie(raw: &str, public_url: &url::Url) -> String {
 /// Append a `Set-Cookie: …; Max-Age=0` header to clear the binding
 /// cookie. Called on every callback response — the cookie's job ended
 /// the moment the callback ran.
-fn append_clear_binding_cookie(response: &mut Response, public_url: &url::Url) {
+pub(crate) fn append_clear_binding_cookie(response: &mut Response, public_url: &url::Url) {
     let path = binding_cookie_path(public_url);
     let cleared =
         format!("{UPSTREAM_BINDING_COOKIE}=; Path={path}; Max-Age=0; HttpOnly; SameSite=Lax");
@@ -1671,7 +1734,7 @@ fn is_clean_local_path(s: &str) -> bool {
 ///   - Absolute URLs whose origin matches `public_url`'s origin → accepted
 ///   - Everything else (protocol-relative `//evil`, cross-origin
 ///     `https://evil`, schemes like `javascript:`) → `None`
-fn validate_return_to(
+pub(crate) fn validate_return_to(
     raw: Option<String>,
     public_url: &url::Url,
     allowed_origins: &[String],
@@ -1710,9 +1773,14 @@ fn validate_return_to(
 /// Encode the resume payload — base64-url of the JSON-serialised
 /// AuthorizeRequest. Symmetric (no signing) — anchored on the
 /// HttpOnly cookie + the CSRF token check.
-fn encode_resume(req: &AuthorizeRequest) -> String {
+pub(crate) fn encode_resume(req: &AuthorizeRequest) -> String {
     let json = serde_json::to_vec(req).unwrap_or_default();
     data_encoding::BASE64URL_NOPAD.encode(&json)
+}
+
+pub(crate) fn resume_set_cookie(provider: &super::OidcProviderConfig, resume: &str) -> String {
+    let (name, secure) = resume_cookie(provider);
+    format!("{name}={resume}; Path=/;{secure} HttpOnly; SameSite=Lax")
 }
 
 pub(crate) fn decode_resume(s: &str) -> Option<AuthorizeRequest> {
@@ -1797,7 +1865,7 @@ fn sign_in_failed(step: &str, error: &dyn std::fmt::Display) -> Response {
     )
 }
 
-fn server_error_html(message: &str) -> Response {
+pub(crate) fn server_error_html(message: &str) -> Response {
     fault_page(
         "authorization",
         &message,
@@ -1830,7 +1898,7 @@ fn fault_page(context: &str, error: &dyn std::fmt::Display, text: &str) -> Respo
     response
 }
 
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

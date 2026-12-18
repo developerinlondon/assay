@@ -34,6 +34,7 @@ impl PostgresUserStore {
 #[async_trait::async_trait]
 impl UserStore for PostgresUserStore {
     async fn create_user(&self, user: &User) -> Result<()> {
+        let mut tx = self.pool.begin().await.context("begin user insert")?;
         sqlx::query(
             "INSERT INTO auth.users
                  (id, email, email_verified, display_name, password_hash, created_at, did_slug)
@@ -45,9 +46,11 @@ impl UserStore for PostgresUserStore {
         .bind(&user.display_name)
         .bind(user.created_at)
         .bind(user.did_slug())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("auth.users insert")?;
+        insert_founder!(tx, user, crate::store::numbered);
+        tx.commit().await.context("commit user insert")?;
         Ok(())
     }
 
@@ -308,11 +311,14 @@ impl UserStore for PostgresUserStore {
     }
 
     async fn delete_user(&self, id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin user delete")?;
+        delete_founder_tenant!(tx, id, crate::store::numbered);
         let res = sqlx::query("DELETE FROM auth.users WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .context("auth.users delete")?;
+        tx.commit().await.context("commit user delete")?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -327,12 +333,13 @@ impl UserStore for PostgresUserStore {
 
     async fn set_tenant_name(&self, tenant_id: &str, name: &str) -> Result<()> {
         sqlx::query(
-            "INSERT INTO auth.tenants (tenant_id, name, created_at) VALUES ($1, $2, $3)
+            "INSERT INTO auth.tenants (tenant_id, name, created_at, did) VALUES ($1, $2, $3, $4)
              ON CONFLICT (tenant_id) DO UPDATE SET name = excluded.name",
         )
         .bind(tenant_id)
         .bind(name)
         .bind(crate::agent_identity::now_secs())
+        .bind(crate::console::orgs::org_did(tenant_id))
         .execute(&self.pool)
         .await
         .context("auth.tenants set")?;

@@ -11,6 +11,7 @@ use crate::store::{AGENT_DID_DOMAIN, AgentInstance, AgentKey};
 
 pub const ROTATION_PREFIX: &str = "agentid-key-rotation/v1";
 pub const REENROL_PREFIX: &str = "agentid-reenrol/v1";
+pub const JOIN_PREFIX: &str = "agentid-join/v1";
 const MAX_SKEW_SECS: i64 = 300;
 
 fn invalid() -> Box<Response> {
@@ -66,6 +67,15 @@ pub fn parse_reenrol<'a>(
 ) -> Result<&'a str, Box<Response>> {
     let f = statement_fields(statement, REENROL_PREFIX, 2, now)?;
     if f[0] != did {
+        return Err(invalid());
+    }
+    Ok(f[1])
+}
+
+/// Returns the public key that asks to join with `code`.
+pub fn parse_join<'a>(statement: &'a str, code: &str, now: i64) -> Result<&'a str, Box<Response>> {
+    let f = statement_fields(statement, JOIN_PREFIX, 2, now)?;
+    if f[0] != code {
         return Err(invalid());
     }
     Ok(f[1])

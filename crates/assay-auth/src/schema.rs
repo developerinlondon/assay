@@ -110,7 +110,11 @@ pub const MODULE_NAME: &str = "auth";
 ///      requests waiting on that owner.
 /// V27: `auth.messaging_policy`, an Org's default for agent-to-agent
 ///      messaging; no row means allow.
-pub const MIGRATION_VERSION: i32 = 27;
+/// V28: Orgs, see [`crate::console::orgs::schema`].
+/// V29: the Org screens, see [`crate::console::orgs::schema_v29`].
+/// V30: Org-bound authorizations, see [`crate::oidc_provider::schema_v30`].
+/// V31: upstream link details, see [`crate::console::signin::schema_v31`].
+pub const MIGRATION_VERSION: i32 = crate::console::signin::schema_v31::SIGN_IN_METHODS_VERSION;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1347,7 +1351,7 @@ pub const SQLITE_DDL_V25: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 27] = [
+pub(crate) const PG_DDL_PACKS: [&str; 31] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1375,6 +1379,10 @@ pub(crate) const PG_DDL_PACKS: [&str; 27] = [
     PG_DDL_V25,
     PG_DDL_V26,
     PG_DDL_V27,
+    crate::console::orgs::schema::PG_DDL_ORGS,
+    crate::console::orgs::schema_v29::PG_DDL_SCREENS,
+    crate::oidc_provider::schema_v30::PG_DDL_ORG_CONSENT,
+    crate::console::signin::schema_v31::PG_DDL_SIGN_IN_METHODS,
 ];
 
 /// Postgres migration runner.
@@ -1416,6 +1424,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
                 .with_context(|| format!("auth pg migrate: {}", first_line(&stmt)))?;
         }
     }
+    crate::console::orgs::schema::backfill_postgres(&mut tx).await?;
     sqlx::query(
         "INSERT INTO engine.migrations (module, version) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
@@ -1527,6 +1536,9 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(crate::console::SQLITE_DDL_PERM)
         .chain(SQLITE_DDL_V25)
         .chain(SQLITE_DDL_V27)
+        .chain(crate::console::orgs::schema::SQLITE_DDL_ORGS)
+        .chain(crate::console::orgs::schema_v29::SQLITE_DDL_SCREENS)
+        .chain(crate::oidc_provider::schema_v30::SQLITE_DDL_ORG_CONSENT)
     {
         sqlx::query(stmt)
             .execute(pool)
@@ -1537,6 +1549,10 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     for (label, stmt) in crate::console::schema_v22::SQLITE_DDL_V22_COLUMNS
         .iter()
         .chain(SQLITE_DDL_V23_ENROLLED_BY_COLUMNS)
+        .chain(crate::console::orgs::schema::SQLITE_DDL_ORGS_COLUMNS)
+        .chain(crate::console::orgs::schema_v29::SQLITE_DDL_SCREENS_COLUMNS)
+        .chain(crate::oidc_provider::schema_v30::SQLITE_DDL_ORG_CONSENT_COLUMNS)
+        .chain(crate::console::signin::schema_v31::SQLITE_DDL_SIGN_IN_METHODS_COLUMNS)
     {
         if let Err(e) = sqlx::query(stmt).execute(pool).await
             && !format!("{e}").contains("duplicate column name")
@@ -1544,6 +1560,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
+    crate::console::orgs::schema::migrate_sqlite(pool).await?;
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)
@@ -1580,6 +1597,40 @@ fn first_line(stmt: &str) -> String {
         .next()
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
+}
+
+/// One pooled connection with `engine` and `auth` attached and
+/// `engine.migrations` created, as the engine host sets it up.
+#[cfg(all(test, feature = "backend-sqlite"))]
+pub(crate) async fn attached_sqlite_pool(
+    opts: sqlx::sqlite::SqliteConnectOptions,
+    engine: String,
+    auth: String,
+) -> sqlx::SqlitePool {
+    use sqlx::Executor;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let (engine, auth) = (engine.clone(), auth.clone());
+            Box::pin(async move {
+                conn.execute(format!("ATTACH DATABASE '{engine}' AS engine").as_str())
+                    .await?;
+                conn.execute(format!("ATTACH DATABASE '{auth}' AS auth").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(opts)
+        .await
+        .expect("connect sqlite");
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS engine.migrations (module TEXT NOT NULL,
+         version INTEGER NOT NULL, PRIMARY KEY (module, version))",
+    )
+    .execute(&pool)
+    .await
+    .expect("create engine.migrations");
+    pool
 }
 
 #[cfg(test)]

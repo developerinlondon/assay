@@ -10,6 +10,8 @@ use serde_json::json;
 use super::audit::{Event, record};
 use super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
 use crate::agent_lifecycle::proof::sha256_hex;
+use crate::console::signin::SignInStore;
+use crate::console::signin::routes::{last_method, recent};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 use crate::store::Session;
@@ -158,42 +160,51 @@ pub async fn passkeys(
     flatten(
         async {
             let owner = me(&ctx, &keys, &headers).await?;
-            let names = console_store(&ctx)?
-                .passkey_names(&owner.tenant_id)
-                .await
-                .map_err(|e| internal("passkey names", e))?;
-            let used = console_store(&ctx)?
-                .passkey_last_used(&owner.tenant_id)
-                .await
-                .map_err(|e| internal("passkey use", e))?;
-            let rows: Vec<_> = ctx
-                .users
-                .list_passkeys(&owner.tenant_id)
-                .await
-                .map_err(|e| internal("list passkeys", e))?
-                .iter()
-                .map(|p| {
-                    let name = names
-                        .iter()
-                        .find(|(id, _)| id == &p.credential_id)
-                        .map(|(_, n)| n.clone());
-                    json!({
-                        "id": passkey_id(&p.credential_id),
-                        "name": name,
-                        "created_at": p.created_at,
-                        "transports": p.transports,
-                        "kind": passkey_kind(p),
-                        "last_used_at": used
-                            .iter()
-                            .find(|(id, _)| id == &p.credential_id)
-                            .map(|(_, at)| *at),
-                    })
-                })
-                .collect();
+            let rows = passkey_rows(&ctx, &owner.tenant_id).await?;
             Ok(Json(json!({ "passkeys": rows })).into_response())
         }
         .await,
     )
+}
+
+/// One row per passkey of `user_id`, as the sign-in screens list them.
+pub(crate) async fn passkey_rows(
+    ctx: &AuthCtx,
+    user_id: &str,
+) -> Result<Vec<serde_json::Value>, Box<Response>> {
+    let names = console_store(ctx)?
+        .passkey_names(user_id)
+        .await
+        .map_err(|e| internal("passkey names", e))?;
+    let used = console_store(ctx)?
+        .passkey_last_used(user_id)
+        .await
+        .map_err(|e| internal("passkey use", e))?;
+    let rows = ctx
+        .users
+        .list_passkeys(user_id)
+        .await
+        .map_err(|e| internal("list passkeys", e))?
+        .iter()
+        .map(|p| {
+            let name = names
+                .iter()
+                .find(|(id, _)| id == &p.credential_id)
+                .map(|(_, n)| n.clone());
+            json!({
+                "id": passkey_id(&p.credential_id),
+                "name": name,
+                "created_at": p.created_at,
+                "transports": p.transports,
+                "kind": passkey_kind(p),
+                "last_used_at": used
+                    .iter()
+                    .find(|(id, _)| id == &p.credential_id)
+                    .map(|(_, at)| *at),
+            })
+        })
+        .collect();
+    Ok(rows)
 }
 
 /// `synced` when the authenticator marked the credential backup-eligible
@@ -228,6 +239,7 @@ pub async fn rename_passkey(
     flatten(
         async {
             let owner = me(&ctx, &keys, &headers).await?;
+            recent(&ctx, &owner).await?;
             let name = body.name.trim();
             if name.is_empty()
                 || name.chars().count() > MAX_PASSKEY_NAME_CHARS
@@ -261,8 +273,8 @@ async fn passkey_event(ctx: &AuthCtx, owner: &Owner, action: &str, id: &str) {
     .await;
 }
 
-/// Removing the last passkey of an account with no password would lock the
-/// owner out, so it is refused.
+/// Removing the account's last way to sign in, counted across passkeys, a
+/// password and linked identities, would lock the owner out, so it is refused.
 pub async fn remove_passkey(
     State(ctx): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
@@ -279,6 +291,7 @@ async fn remove_passkey_inner(
     id: &str,
 ) -> Reply {
     let owner = me(ctx, keys, headers).await?;
+    recent(ctx, &owner).await?;
     let credential = decode_passkey_id(id)?;
     let all = ctx
         .users
@@ -288,24 +301,15 @@ async fn remove_passkey_inner(
     if !all.iter().any(|p| p.credential_id == credential) {
         return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
     }
-    let has_password = ctx
-        .users
-        .get_password_hash(&owner.tenant_id)
+    let store = console_store(ctx)?;
+    match store
+        .delete_passkey_keeping_a_way_in(&owner.tenant_id, &credential)
         .await
-        .map_err(|e| internal("load password", e))?
-        .is_some();
-    if all.len() == 1 && !has_password {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "this is your only way to sign in; set a password or add another passkey first",
-        ));
-    }
-    let removed = console_store(ctx)?
-        .delete_passkey(&owner.tenant_id, &credential)
-        .await
-        .map_err(|e| internal("delete passkey", e))?;
-    if !removed {
-        return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
+        .map_err(|e| internal("delete passkey", e))?
+    {
+        None => return Err(last_method()),
+        Some(0) => return Err(fail(StatusCode::NOT_FOUND, "passkey not found")),
+        Some(_) => {}
     }
     passkey_event(ctx, &owner, "passkey.remove", id).await;
     Ok(StatusCode::NO_CONTENT.into_response())

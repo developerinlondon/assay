@@ -85,6 +85,14 @@ pub async fn resolve_did(auth: &AuthCtx, did: &str) -> anyhow::Result<Option<Pri
     let Some((tenant, _)) = parse_did(did) else {
         return Ok(None);
     };
+    if auth
+        .users
+        .get_user_by_id(tenant)
+        .await?
+        .is_some_and(|user| user.did() == did)
+    {
+        return human_principal(auth, tenant).await;
+    }
     if let Some(identity) = auth.agent_identity.as_ref()
         && let Some(instance) = identity.get_instance_by_did(did).await?
     {
@@ -105,9 +113,7 @@ pub async fn resolve_did(auth: &AuthCtx, did: &str) -> anyhow::Result<Option<Pri
             name: instance.display_name,
         }));
     }
-    Ok(human_principal(auth, tenant)
-        .await?
-        .filter(|human| human.did == did))
+    Ok(None)
 }
 
 /// The human of tenant `user_id`, while that user still holds admin or

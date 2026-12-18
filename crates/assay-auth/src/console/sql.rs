@@ -183,6 +183,18 @@ macro_rules! console_store_impl {
                 Some(self)
             }
 
+            fn orgs(&self) -> Option<&dyn crate::console::orgs::OrgStore> {
+                Some(self)
+            }
+
+            fn org_screens(&self) -> Option<&dyn crate::console::orgs::screens::OrgScreensStore> {
+                Some(self)
+            }
+
+            fn sign_in(&self) -> Option<&dyn crate::console::signin::SignInStore> {
+                Some(self)
+            }
+
             async fn create_group(&self, g: &Group) -> Result<bool> {
                 let res = sqlx::query(&$conv(
                     "INSERT INTO auth.agentid_groups
