@@ -17,10 +17,10 @@ use super::super::{
 };
 use super::danger::{DELETE, request_inner};
 use super::members::keep_an_owner;
-use crate::console::orgs::{MAX_ORG_NAME_CHARS, ORG_PREFIX, Org, org_did};
-use crate::console::store::ConsoleStore;
 use crate::authz::gate;
 use crate::authz::{Grant, Verdict, authz_check};
+use crate::console::orgs::{MAX_ORG_NAME_CHARS, ORG_PREFIX, Org, org_did};
+use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{
     Role, TENANT_HEADER, effective_role, lifecycle_block, selected_tenant,
 };
@@ -112,12 +112,7 @@ pub(crate) async fn org_label(
     Ok((!deleted).then(|| json!({ "id": tenant, "name": name, "did": did })))
 }
 
-async fn org_json(
-    ctx: &AuthCtx,
-    tenant: &str,
-    user: &str,
-    current: &str,
-) -> Fallible<Value> {
+async fn org_json(ctx: &AuthCtx, tenant: &str, user: &str, current: &str) -> Fallible<Value> {
     let store = console_store(ctx)?;
     let role = effective_role(store.as_ref(), tenant, user)
         .await
@@ -246,7 +241,8 @@ pub async fn list(
             let mut out = Vec::with_capacity(tenants.len());
             for tenant in tenants {
                 let grants = gate::grants_of(store.as_ref(), &me.user_id, &tenant).await?;
-                let hidden = authz_check(&grants, &me.user_id, "", &tenant, None) == Verdict::Hidden;
+                let hidden =
+                    authz_check(&grants, &me.user_id, "", &tenant, None) == Verdict::Hidden;
                 if !hidden && !is_deleted(store.as_ref(), &tenant).await? {
                     out.push(org_json(&ctx, &tenant, &me.user_id, &current).await?);
                 }
@@ -332,14 +328,7 @@ pub async fn leave(
             let (me, store) = caller_in(&ctx, &keys, &headers, &id).await?;
             let role = me.role.map(Role::as_str);
             keep_an_owner(store.as_ref(), &id, &me.user_id, None).await?;
-            org_event(
-                &ctx,
-                &id,
-                &me,
-                "org.leave",
-                json!({ "role": role }),
-            )
-            .await;
+            org_event(&ctx, &id, &me, "org.leave", json!({ "role": role })).await;
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         .await,

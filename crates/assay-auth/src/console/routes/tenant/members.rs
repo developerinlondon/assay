@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
 use super::super::owner::{account_changed, caller_at_epoch, still_live};
-use crate::authz::gate;
 use super::super::{
     Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::agent_lifecycle::proof::sha256_hex;
+use crate::authz::gate;
 use crate::console::orgs::{MAX_TITLE_CHARS, ORG_PREFIX};
 use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{ROLE_NONE, Role, effective_role, lifecycle_block, may_grant};
@@ -78,6 +78,10 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .await
         .map_err(|e| internal("member sign-ins", e))?;
     let sees_activity = gate::allows(ctx, &owner, "members.activity").await?;
+    let grants = store
+        .org_grants(&owner.tenant_id)
+        .await
+        .map_err(|e| internal("org grants", e))?;
     let mut out = Vec::with_capacity(rows.len());
     for m in rows {
         let last = sign_ins.iter().find(|s| s.user_id == m.user_id);
@@ -90,9 +94,16 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
             crate::console::orgs::member_title(store.as_ref(), &owner.tenant_id, &m.user_id)
                 .await
                 .map_err(|e| internal("member title", e))?;
+        let synthesized = m.user_id == owner.tenant_id && !founder_has_row;
+        let shown_role =
+            match crate::console::tenancy::granted_role(&grants, &m.user_id, &owner.tenant_id) {
+                Some(role) => role.as_str(),
+                None if synthesized => Role::Owner.as_str(),
+                None => ROLE_NONE,
+            };
         let mut row = json!({
             "user_id": m.user_id,
-            "role": m.role,
+            "role": shown_role,
             "email": user.as_ref().and_then(|u| u.email.clone()),
             "display_name": user.as_ref().and_then(|u| u.display_name.clone()),
             "founder": m.user_id == owner.tenant_id,

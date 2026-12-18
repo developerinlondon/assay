@@ -105,7 +105,6 @@ const ACCOUNT_PURGE: &[&str] = &[
     "DELETE FROM auth.user_upstream WHERE user_id = ?",
     "DELETE FROM auth.password_recovery_tokens WHERE user_id = ?",
     "DELETE FROM auth.personal_tokens WHERE user_id = ?",
-    "DELETE FROM auth.tenant_members WHERE user_id = ?",
     "DELETE FROM auth.tenant_invites WHERE created_by = ?",
     "DELETE FROM auth.notification_prefs WHERE user_id = ?",
     "DELETE FROM auth.account_exports WHERE user_id = ?",
@@ -396,6 +395,7 @@ macro_rules! account_store_impl {
                 let user = user_id.to_string();
                 in_tx(&self.pool, move |c| {
                     Box::pin(async move {
+                        run_all(c, &crate::authz::membership::PURGE, &user, now, None).await?;
                         run_all(c, ACCOUNT_PURGE, &user, now, None).await?;
                         run_all(c, ACCOUNT_SCRUB, &user, now, Some(&format!("user:{user}"))).await?;
                         sqlx::query(&$conv(

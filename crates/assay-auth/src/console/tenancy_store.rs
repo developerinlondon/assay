@@ -165,25 +165,11 @@ pub trait TenancyStore: Send + Sync + 'static {
     /// Every grant `principal` holds. Without a grants table each role row
     /// grants that role's bundle at its Org.
     async fn principal_grants(&self, principal: &str) -> anyhow::Result<Vec<Grant>> {
-        Ok(self
-            .memberships(principal)
-            .await?
-            .into_iter()
-            .filter_map(|m| {
-                let role = crate::console::tenancy::Role::parse(&m.role)?;
-                Some(Grant::new(
-                    principal,
-                    &m.tenant_id,
-                    &scope_of(&m.tenant_id, None),
-                    &role_policy(role),
-                ))
-            })
-            .collect())
+        Ok(row_grants(self.memberships(principal).await?))
     }
-    /// Every grant at or under Org `org`.
+    /// Every grant at or under Org `org`, derived from role rows likewise.
     async fn org_grants(&self, org: &str) -> anyhow::Result<Vec<Grant>> {
-        let _ = org;
-        anyhow::bail!("this console store keeps no grants")
+        Ok(row_grants(self.list_members(org).await?))
     }
     /// Store `grant`; `false` when it was already held.
     async fn put_grant(&self, grant: &Grant, granted_by: &str, now: f64) -> anyhow::Result<bool> {
@@ -195,4 +181,18 @@ pub trait TenancyStore: Send + Sync + 'static {
         let _ = grant;
         anyhow::bail!("this console store keeps no grants")
     }
+}
+
+fn row_grants(rows: Vec<Member>) -> Vec<Grant> {
+    rows.into_iter()
+        .filter_map(|m| {
+            let role = crate::console::tenancy::Role::parse(&m.role)?;
+            Some(Grant::new(
+                &m.user_id,
+                &m.tenant_id,
+                &scope_of(&m.tenant_id, None),
+                &role_policy(role),
+            ))
+        })
+        .collect()
 }

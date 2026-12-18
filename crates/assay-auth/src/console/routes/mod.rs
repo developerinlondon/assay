@@ -120,7 +120,6 @@ macro_rules! route_table {
                         .layer(::axum::middleware::from_fn(|req: ::axum::extract::Request, next: ::axum::middleware::Next| {
                             $crate::authz::need::scope(
                                 $action,
-                                stringify!($method) != "get",
                                 $crate::route_table!(@target $($kind = $param)?),
                                 req,
                                 next,

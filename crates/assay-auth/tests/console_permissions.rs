@@ -552,8 +552,8 @@ async fn audit_search_filters_pages_and_counts() {
     .await;
 
     let all = search(&l, "").await;
-    assert_eq!(all["total"], 11);
-    assert_eq!(all["all"], 11);
+    assert_eq!(all["total"], 4);
+    assert_eq!(all["all"], 4);
 
     let added = search(&l, "?actions=grant.added").await;
     assert_eq!(added["total"], 2);
@@ -574,11 +574,11 @@ async fn audit_search_filters_pages_and_counts() {
             paged["pages"].clone(),
             paged["events"].as_array().unwrap().len()
         ),
-        (json!(4), 3)
+        (json!(2), 1)
     );
 
     assert_eq!(search(&l, "?actor_type=agent").await["total"], 0);
-    assert_eq!(search(&l, "?actor_type=human").await["total"], 11);
+    assert_eq!(search(&l, "?actor_type=human").await["total"], 4);
     assert_eq!(search(&l, "?result=deny").await["total"], 0);
     assert_eq!(
         search(&l, "?q=round%201").await["total"],
@@ -619,13 +619,7 @@ async fn audit_search_filters_pages_and_counts() {
         .iter()
         .map(|a| a["action"].as_str().unwrap())
         .collect();
-    assert_eq!(names, [
-        "agent.edited",
-        "agents.manage",
-        "grant.added",
-        "grant.removed",
-        "grants.manage"
-    ]);
+    assert_eq!(names, ["agent.edited", "grant.added", "grant.removed"]);
 }
 
 #[tokio::test]
@@ -643,7 +637,7 @@ async fn audit_search_is_scoped_to_the_tenant() {
         .call("GET", "/api/audit/search", Auth::Session(STRANGER), None)
         .await;
     assert_eq!(theirs.body["total"], 0);
-    assert_eq!(search(&l, "").await["total"], 2);
+    assert_eq!(search(&l, "").await["total"], 1);
 }
 
 fn data_url(mime: &str, bytes: &[u8]) -> String {

@@ -228,7 +228,6 @@ fn ask_for(access: Access, explicit: Option<&'static str>) -> (Ask, Option<Strin
             Ask {
                 action: coarse(access),
                 object: None,
-                write: false,
             },
             None,
         ),

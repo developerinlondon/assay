@@ -15,13 +15,16 @@ and backfills one role grant per membership.
   caller's grants in the Org it acts in (deny wins). A grant is keyed by principal (user id or agent
   DID) at `org/<id>` or `org/<id>/<kind>/<object>`, so an agent or person holds permissions in any
   Org it is granted, member or not. Owner, Admin, Member and Viewer are bundles of those
-  permissions; joining writes the role's grant and leaving or removal deletes it. A caller names the
-  Org with `x-agentid-tenant` (an agent defaults to its home Org); a principal with no grant there
-  gets 404, one whose grants lack the permission 403. Every deny and every allowed write is audited
-  with the principal and permission. MCP console and mail tools take an optional `org` argument.
-  `GET`, `POST` and `DELETE /api/authz-grants` list, add and revoke grants (`principal`, `policy` of
-  `role:<role>` or `action:<permission>`, optional `object` `{kind, id}`); a caller can only grant
-  permissions it holds at that scope.
+  permissions. Every membership change (creating an Org, joining, accepting an invite, a role
+  change, leaving, removal) writes the member row and its `role:<role>` grant in one transaction, in
+  Rust with no database trigger; revoking that grant leaves the row and any narrower grants. The
+  role a member list shows is the one its grants confer. A caller names the Org with
+  `x-agentid-tenant` (an agent defaults to its home Org); a principal with no grant there gets 404,
+  one whose grants lack the permission 403. Every deny is audited with the principal and permission.
+  MCP console and mail tools take an optional `org` argument. `GET`, `POST` and
+  `DELETE /api/authz-grants` list, add and revoke grants (`principal`, `policy` of `role:<role>` or
+  `action:<permission>`, optional `object` `{kind, id}`); a caller can only grant permissions it
+  holds at that scope.
 
 - **Every console route accepts an agent's token.** The agent-token exchange and MCP OAuth tokens
   are resolved by one function, `console::routes::caller`, which returns a `Caller` whose `by` is
@@ -54,8 +57,8 @@ and backfills one role grant per membership.
 ### Changed
 
 - A console or mail route called by someone with no grant in the Org now answers 404 instead of 403,
-  and a route's check counts that principal's grants rather than its role name. Allowed writes add
-  one `authz` audit event each.
+  and a route's check counts that principal's grants rather than its role name. A `ConsoleStore`
+  without a grants table derives `principal_grants` and `org_grants` from its member rows.
 
 ## Unreleased: assay-auth and assay-engine
 

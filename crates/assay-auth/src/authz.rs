@@ -20,8 +20,9 @@ use std::sync::Arc;
 
 pub mod catalogue;
 pub mod check;
-pub mod need;
 pub(crate) mod gate;
+pub(crate) mod membership;
+pub mod need;
 pub mod routes;
 pub(crate) mod schema;
 

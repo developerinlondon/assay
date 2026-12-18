@@ -65,7 +65,11 @@ async fn named(ctx: &AuthCtx, me: &Caller, body: &GrantBody) -> Fallible<Grant> 
         return Err(bad("principal is required"));
     }
     let object = match &body.object {
-        Some(o) if [&o.kind, &o.id].iter().any(|p| p.is_empty() || p.contains('/')) => {
+        Some(o)
+            if [&o.kind, &o.id]
+                .iter()
+                .any(|p| p.is_empty() || p.contains('/')) =>
+        {
             return Err(bad("object kind and id are non-empty and hold no '/'"));
         }
         Some(o) => Some((o.kind.as_str(), o.id.as_str())),
@@ -77,9 +81,10 @@ async fn named(ctx: &AuthCtx, me: &Caller, body: &GrantBody) -> Fallible<Grant> 
     }
     let store = console_store(ctx)?;
     let held = grants_of(store.as_ref(), &me.user_id, &me.tenant_id).await?;
-    if let Some(over) = actions.iter().find(|a| {
-        authz_check(&held, &me.user_id, a, &me.tenant_id, object) != Verdict::Allow
-    }) {
+    if let Some(over) = actions
+        .iter()
+        .find(|a| authz_check(&held, &me.user_id, a, &me.tenant_id, object) != Verdict::Allow)
+    {
         return Err(fail(
             StatusCode::FORBIDDEN,
             &format!("you cannot grant {over}, which you do not hold"),
@@ -118,11 +123,17 @@ async fn change(
     }
     .map_err(|e| internal("change grant", e))?;
     if changed {
-        let action = if add { "authz.granted" } else { "authz.revoked" };
+        let action = if add {
+            "authz.granted"
+        } else {
+            "authz.revoked"
+        };
         grant_event(ctx, &me, action, &grant).await;
     }
     Ok(match (add, changed) {
-        (true, true) => (StatusCode::CREATED, Json(json!({ "scope": grant.scope }))).into_response(),
+        (true, true) => {
+            (StatusCode::CREATED, Json(json!({ "scope": grant.scope }))).into_response()
+        }
         (true, false) => Json(json!({ "scope": grant.scope })).into_response(),
         (false, true) => StatusCode::NO_CONTENT.into_response(),
         (false, false) => *fail(StatusCode::NOT_FOUND, "no such grant"),

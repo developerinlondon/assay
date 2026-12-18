@@ -20,7 +20,6 @@ use crate::ctx::AuthCtx;
 pub(crate) struct Ask {
     pub action: &'static str,
     pub object: Option<(&'static str, String)>,
-    pub write: bool,
 }
 
 impl Ask {
@@ -28,7 +27,6 @@ impl Ask {
         Self {
             action: need.action,
             object: need.object.clone(),
-            write: need.write,
         }
     }
 }
@@ -61,8 +59,8 @@ pub(crate) async fn grants_of(
     Ok(grants)
 }
 
-/// Decide `ask` for `principal` in `org`, auditing every deny and every
-/// allowed write. Hidden is 404, Forbidden 403.
+/// Decide `ask` for `principal` in `org`, auditing every deny. Hidden is 404,
+/// Forbidden 403.
 pub(crate) async fn decide(
     ctx: &AuthCtx,
     principal: &str,
@@ -73,7 +71,7 @@ pub(crate) async fn decide(
     let grants = grants_of(store.as_ref(), principal, org).await?;
     let object = ask.object.as_ref().map(|(k, v)| (*k, v.as_str()));
     let verdict = authz_check(&grants, principal, ask.action, org, object);
-    if verdict != Verdict::Allow || ask.write {
+    if verdict != Verdict::Allow {
         audit(ctx, principal, org, ask, verdict).await;
     }
     match verdict {
@@ -96,7 +94,6 @@ pub(crate) async fn require(
     let ask = Ask {
         action,
         object: None,
-        write: false,
     };
     decide(ctx, &caller.user_id, &caller.tenant_id, &ask).await
 }

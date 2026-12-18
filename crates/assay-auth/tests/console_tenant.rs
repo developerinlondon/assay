@@ -476,11 +476,16 @@ async fn accepting_rechecks_the_creators_role() {
         .as_str()
         .unwrap()
         .to_string();
-    sqlx::query("UPDATE auth.tenant_members SET role = 'member' WHERE user_id = ?")
-        .bind(STRANGER)
-        .execute(&l.pool)
-        .await
-        .unwrap();
+    for sql in [
+        "UPDATE auth.tenant_members SET role = 'member' WHERE user_id = ?",
+        "UPDATE auth.authz_grants SET policy = 'role:member' WHERE principal = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(STRANGER)
+            .execute(&l.pool)
+            .await
+            .unwrap();
+    }
     let r = l
         .call(
             "POST",

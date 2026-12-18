@@ -13,8 +13,6 @@ pub struct Need {
     pub action: &'static str,
     pub org: Option<String>,
     pub object: Option<(&'static str, String)>,
-    /// The route changes state, so an allow is audited too.
-    pub write: bool,
 }
 
 tokio::task_local! {
@@ -31,7 +29,6 @@ pub fn current() -> Option<Need> {
 #[doc(hidden)]
 pub async fn scope(
     action: &'static str,
-    write: bool,
     target: Option<(&'static str, &'static str)>,
     req: Request,
     next: Next,
@@ -41,7 +38,11 @@ pub async fn scope(
         Some((_, param)) => RawPathParams::from_request_parts(&mut parts, &())
             .await
             .ok()
-            .and_then(|p| p.iter().find(|(k, _)| *k == param).map(|(_, v)| v.to_string())),
+            .and_then(|p| {
+                p.iter()
+                    .find(|(k, _)| *k == param)
+                    .map(|(_, v)| v.to_string())
+            }),
         None => None,
     };
     let req = Request::from_parts(parts, body);
@@ -54,7 +55,6 @@ pub async fn scope(
         action,
         org,
         object,
-        write,
     };
     NEED.scope(need, next.run(req)).await
 }

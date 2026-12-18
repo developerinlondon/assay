@@ -44,17 +44,9 @@ macro_rules! org_store_impl {
                 .execute(&mut *tx)
                 .await
                 .context("auth.tenants insert")?;
-                sqlx::query(&$conv(
-                    "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-                     VALUES (?, ?, 'owner', ?, ?)",
-                ))
-                .bind(&org.tenant_id)
-                .bind(owner)
-                .bind(org.created_at)
-                .bind(org.created_at)
-                .execute(&mut *tx)
-                .await
-                .context("auth.tenant_members insert owner")?;
+                crate::authz::membership::write_membership!(
+                    tx, $conv, &org.tenant_id, owner, None, Some("owner"), org.created_at
+                );
                 tx.commit().await.context("commit create org")?;
                 Ok(())
             }

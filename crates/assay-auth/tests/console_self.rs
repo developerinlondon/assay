@@ -391,7 +391,7 @@ async fn the_audit_feed_pages_and_exports_safe_csv() {
     )
     .unwrap();
     assert!(csv.starts_with("id,created_at,"));
-    assert_eq!(csv.lines().count(), 9, "header plus four events and their four permission checks");
+    assert_eq!(csv.lines().count(), 5, "header plus four events");
 }
 
 async fn entitled(l: &lab::Lab, tenant: &str, slug: &str) -> usize {

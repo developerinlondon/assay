@@ -10,19 +10,11 @@ use super::tenancy_store::{
     Confirmation, Invite, Member, RoleChange, STALE_PURGE_SECS, TenancyStore, TenantState,
 };
 
-const UPSERT_MEMBER: &str =
-    "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (tenant_id, user_id) DO UPDATE
-         SET role = excluded.role, updated_at = excluded.updated_at";
-const MEMBER_ROLE: &str =
-    "SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
 const SELECT_GRANTS: &str = "SELECT principal, org, scope, policy FROM auth.authz_grants";
 const INSERT_GRANT: &str =
     "INSERT INTO auth.authz_grants (principal, org, scope, policy, source, granted_by, granted_at)
      VALUES (?, ?, ?, ?, 'grant', ?, ?)
      ON CONFLICT (principal, scope, policy) DO NOTHING";
-const DELETE_MEMBER: &str = "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
 /// A re-enrol code is spent by whoever redeems it, so it must not outlive
 /// its issuer's role in the tenant.
 const VOID_ISSUED_CODES: &str = "UPDATE auth.agent_reenrol_codes SET used_at = ?
@@ -34,12 +26,15 @@ const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(*) FROM auth.tenant_members
                         OR NOT EXISTS (SELECT 1 FROM auth.users WHERE id = ?)
                       THEN 0 ELSE 1 END) AS n";
 
-/// The statements one role change runs, in order, with their binds.
-fn change_statements(tenant: &str, c: &RoleChange) -> (&'static str, Option<String>) {
-    match (&c.role, super::tenancy::is_founder(tenant, &c.user_id)) {
-        (Some(role), _) => (UPSERT_MEMBER, Some(role.clone())),
-        (None, true) => (UPSERT_MEMBER, Some("none".to_string())),
-        (None, false) => (DELETE_MEMBER, None),
+/// The role a change leaves the member with; `None` removes the row.
+fn changed_role<'a>(tenant: &str, c: &'a RoleChange) -> Option<&'a str> {
+    match (
+        c.role.as_deref(),
+        super::tenancy::is_founder(tenant, &c.user_id),
+    ) {
+        (Some(role), _) => Some(role),
+        (None, true) => Some("none"),
+        (None, false) => None,
     }
 }
 
@@ -47,30 +42,26 @@ macro_rules! run_role_changes {
     ($conn:expr, $conv:path, $tenant:expr, $changes:expr, $now:expr) => {{
         use sqlx::Row;
         let mut members = true;
+        let mut olds = Vec::new();
         for c in $changes {
-            let row = sqlx::query(&$conv(MEMBER_ROLE))
-                .bind($tenant)
-                .bind(&c.user_id)
-                .fetch_optional(&mut *$conn)
-                .await
-                .context("auth.tenant_members role")?;
-            let role: Option<String> = row.map(|r| r.get("role"));
+            let role: Option<String> =
+                crate::authz::membership::member_role!($conn, $conv, $tenant, &c.user_id);
             members &= match role.as_deref() {
                 Some(r) => r != "none",
                 None => c.user_id == $tenant,
             };
+            olds.push(role);
         }
-        for c in $changes.iter().filter(|_| members) {
-            let (sql, role) = change_statements($tenant, c);
-            let sql = $conv(sql);
-            let q = sqlx::query(&sql).bind($tenant).bind(&c.user_id);
-            let q = match role {
-                Some(r) => q.bind(r).bind($now).bind($now),
-                None => q,
-            };
-            q.execute(&mut *$conn)
-                .await
-                .context("auth.tenant_members change")?;
+        for (c, old) in $changes.iter().zip(&olds).filter(|_| members) {
+            crate::authz::membership::write_membership!(
+                $conn,
+                $conv,
+                $tenant,
+                &c.user_id,
+                old.as_deref(),
+                changed_role($tenant, c),
+                $now
+            );
             if c.role.as_deref() != Some("owner") {
                 sqlx::query(&$conv(VOID_ISSUED_CODES))
                     .bind($now)
@@ -176,21 +167,12 @@ macro_rules! tenancy_store_impl {
                 role: &str,
                 now: f64,
             ) -> Result<()> {
-                sqlx::query(&$conv(
-                    "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT (tenant_id, user_id) DO UPDATE
-                         SET role = excluded.role, updated_at = excluded.updated_at",
-                ))
-                .bind(tenant_id)
-                .bind(user_id)
-                .bind(role)
-                .bind(now)
-                .bind(now)
-                .execute(&self.pool)
-                .await
-                .context("auth.tenant_members upsert")?;
-                Ok(())
+                let mut tx = self.pool.begin().await.context("begin put member")?;
+                let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
+                crate::authz::membership::write_membership!(
+                    tx, $conv, tenant_id, user_id, old.as_deref(), Some(role), now
+                );
+                tx.commit().await.context("commit put member")
             }
 
             async fn join_member(
@@ -200,37 +182,31 @@ macro_rules! tenancy_store_impl {
                 role: &str,
                 now: f64,
             ) -> Result<bool> {
-                let sql = if tenant_id == user_id {
-                    "UPDATE auth.tenant_members SET role = ?, updated_at = ?
-                     WHERE tenant_id = ? AND user_id = ? AND role = 'none'"
-                } else {
-                    "INSERT INTO auth.tenant_members AS m (role, updated_at, tenant_id, user_id, created_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT (tenant_id, user_id) DO UPDATE
-                         SET role = excluded.role, updated_at = excluded.updated_at
-                         WHERE m.role = 'none'"
+                let mut tx = self.pool.begin().await.context("begin join member")?;
+                let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
+                let joins = match old.as_deref() {
+                    Some(r) => r == "none",
+                    None => tenant_id != user_id,
                 };
-                let sql = $conv(sql);
-                let q = sqlx::query(&sql)
-                    .bind(role)
-                    .bind(now)
-                    .bind(tenant_id)
-                    .bind(user_id);
-                let q = if tenant_id == user_id { q } else { q.bind(now) };
-                let res = q.execute(&self.pool).await.context("auth.tenant_members join")?;
-                Ok(res.rows_affected() == 1)
+                if joins {
+                    crate::authz::membership::write_membership!(
+                        tx, $conv, tenant_id, user_id, old.as_deref(), Some(role), now
+                    );
+                }
+                tx.commit().await.context("commit join member")?;
+                Ok(joins)
             }
 
             async fn delete_member(&self, tenant_id: &str, user_id: &str) -> Result<bool> {
-                let res = sqlx::query(&$conv(
-                    "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
-                ))
-                .bind(tenant_id)
-                .bind(user_id)
-                .execute(&self.pool)
-                .await
-                .context("auth.tenant_members delete")?;
-                Ok(res.rows_affected() == 1)
+                let mut tx = self.pool.begin().await.context("begin delete member")?;
+                let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
+                if old.is_some() {
+                    crate::authz::membership::write_membership!(
+                        tx, $conv, tenant_id, user_id, old.as_deref(), None, 0.0
+                    );
+                }
+                tx.commit().await.context("commit delete member")?;
+                Ok(old.is_some())
             }
 
             async fn change_roles(
