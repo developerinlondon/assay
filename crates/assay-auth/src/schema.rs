@@ -1599,6 +1599,40 @@ fn first_line(stmt: &str) -> String {
         .unwrap_or_default()
 }
 
+/// One pooled connection with `engine` and `auth` attached and
+/// `engine.migrations` created, as the engine host sets it up.
+#[cfg(all(test, feature = "backend-sqlite"))]
+pub(crate) async fn attached_sqlite_pool(
+    opts: sqlx::sqlite::SqliteConnectOptions,
+    engine: String,
+    auth: String,
+) -> sqlx::SqlitePool {
+    use sqlx::Executor;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let (engine, auth) = (engine.clone(), auth.clone());
+            Box::pin(async move {
+                conn.execute(format!("ATTACH DATABASE '{engine}' AS engine").as_str())
+                    .await?;
+                conn.execute(format!("ATTACH DATABASE '{auth}' AS auth").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(opts)
+        .await
+        .expect("connect sqlite");
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS engine.migrations (module TEXT NOT NULL,
+         version INTEGER NOT NULL, PRIMARY KEY (module, version))",
+    )
+    .execute(&pool)
+    .await
+    .expect("create engine.migrations");
+    pool
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1840,38 +1874,4 @@ mod tests {
             .await
             .expect("second migrate_sqlite must be idempotent");
     }
-}
-
-/// One pooled connection with `engine` and `auth` attached and
-/// `engine.migrations` created, as the engine host sets it up.
-#[cfg(all(test, feature = "backend-sqlite"))]
-pub(crate) async fn attached_sqlite_pool(
-    opts: sqlx::sqlite::SqliteConnectOptions,
-    engine: String,
-    auth: String,
-) -> sqlx::SqlitePool {
-    use sqlx::Executor;
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .after_connect(move |conn, _| {
-            let (engine, auth) = (engine.clone(), auth.clone());
-            Box::pin(async move {
-                conn.execute(format!("ATTACH DATABASE '{engine}' AS engine").as_str())
-                    .await?;
-                conn.execute(format!("ATTACH DATABASE '{auth}' AS auth").as_str())
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(opts)
-        .await
-        .expect("connect sqlite");
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS engine.migrations (module TEXT NOT NULL,
-         version INTEGER NOT NULL, PRIMARY KEY (module, version))",
-    )
-    .execute(&pool)
-    .await
-    .expect("create engine.migrations");
-    pool
 }
