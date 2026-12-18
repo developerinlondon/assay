@@ -281,6 +281,7 @@ dependencies = [
  "webauthn-authenticator-rs",
  "webauthn-rs",
  "wiremock",
+ "xmlparser",
 ]
 
 [[package]]

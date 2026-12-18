@@ -201,6 +201,10 @@ where
             get(perm::agents::get_one).put(perm::agents::edit),
         )
         .route(
+            "/agents/me/avatar",
+            put(perm::agents::set_own_avatar).delete(perm::agents::clear_own_avatar),
+        )
+        .route(
             "/permissions/agents/{id}/avatar",
             put(perm::agents::set_avatar).delete(perm::agents::clear_avatar),
         )

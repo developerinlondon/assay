@@ -20,6 +20,7 @@ use assay_auth::oidc_provider::mcp::metadata::www_authenticate;
 use crate::principal::{Principal, PrincipalKind};
 use crate::types::MailCtx;
 
+mod avatar_tools;
 mod endpoint_tools;
 mod files;
 mod grant_tools;

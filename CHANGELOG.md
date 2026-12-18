@@ -2,6 +2,25 @@
 
 All notable changes to Assay are documented here.
 
+## assay-auth and assay-mail — unreleased
+
+### Added
+
+- **An agent sets and clears its own avatar.** `PUT` and
+  `DELETE /api/v1/engine/auth/agents/me/avatar` take the agent's own access token (the `agent-token`
+  exchange or an MCP OAuth token) and change only that agent; there is no id in the path. The body
+  and the check are the owner route's: a PNG or SVG data URL, at most 256 KB, no script. The admin
+  key and the owner are refused. The MCP server gains `set_avatar {data_url}` and `clear_avatar`,
+  acting on the calling agent only. Each change is audited as `agent.edited` with the agent as
+  actor. An agent may change its own avatar once every ten seconds (429 otherwise), and only while
+  its Org is open.
+- **SVG avatars are checked against an allowlist**, on the owner route and the agent route. Only
+  plain drawing elements and presentation attributes pass; scripts, event handlers, `foreignObject`,
+  `style`, `image`, animation, external `href` and any `url()` that is not `url(#id)` are refused.
+  assay-auth now depends on `xmlparser` (already in the lockfile) to parse the file.
+- The avatar write updates only the avatar and its timestamp, so it no longer overwrites a
+  concurrent edit of the agent's other details.
+
 ## assay-engine 0.7.14, assay-auth 0.10.0, assay-mail 0.4.1 and assay-vault 0.6.10 — 2026-12-18
 
 assay-engine is a patch release after 0.7.13. assay-auth 0.10.0 changes public Rust API (listed

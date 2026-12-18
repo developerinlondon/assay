@@ -9,3 +9,4 @@ pub mod matrix;
 pub mod messaging_policy;
 pub mod model;
 pub mod reports;
+mod svg;

@@ -22,6 +22,7 @@ pub fn tools() -> Vec<Value> {
     all.extend(super::storage::tools());
     all.push(super::endpoint_tools::set_schema());
     all.push(super::endpoint_tools::get_schema());
+    all.extend(super::avatar_tools::schemas());
     all.extend(super::grant_tools::schemas());
     all
 }
@@ -399,6 +400,8 @@ mod tests {
                 "upload_complete",
                 "set_delivery_endpoint",
                 "get_delivery_endpoint",
+                "set_avatar",
+                "clear_avatar",
                 "grants_describe",
                 "grants_list",
                 "access_check",

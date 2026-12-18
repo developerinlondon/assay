@@ -75,6 +75,7 @@ tracing = "0.1"
 url = "2"
 utoipa = "5"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+xmlparser = "0.13"
 
 # Feature-gated module dependencies
 argon2 = { version = "0.5", optional = true }

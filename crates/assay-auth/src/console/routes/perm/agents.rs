@@ -17,7 +17,9 @@ use crate::console::routes::{
 };
 use crate::console::tenancy::Role;
 use crate::ctx::AuthCtx;
-use crate::principal::{AGENT_TYPE, MEMBER_RELATION};
+use crate::principal::{
+    AGENT_TYPE, CallerError, MEMBER_RELATION, Principal, PrincipalKind, caller_principal,
+};
 use crate::state::AdminApiKeys;
 use crate::zanzibar::{SubjectRef, Tuple};
 
@@ -317,6 +319,8 @@ async fn set_team(ctx: &AuthCtx, dir: &Directory, agent: &Agent, slug: &str) -> 
     Ok(())
 }
 
+/// An agent changes its own avatar at most once in this many seconds.
+const OWN_AVATAR_EVERY_SECS: f64 = 10.0;
 const AVATAR_MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -328,7 +332,7 @@ pub struct AvatarBody {
 /// Decode a `data:image/png;base64,...` or `data:image/svg+xml;base64,...`
 /// URL and check the bytes are what the type claims. An SVG is only ever
 /// shown through an image element, and one carrying script is refused anyway.
-fn check_avatar(data_url: &str) -> Result<(), Fail> {
+pub fn check_avatar(data_url: &str) -> Result<(), Fail> {
     let (head, payload) = data_url
         .split_once(',')
         .ok_or_else(|| bad("avatar must be a base64 data URL"))?;
@@ -345,10 +349,12 @@ fn check_avatar(data_url: &str) -> Result<(), Fail> {
     }
     let valid = match kind {
         "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        _ => std::str::from_utf8(&bytes).is_ok_and(|t| {
-            let low = t.to_ascii_lowercase();
-            low.contains("<svg") && !low.contains("<script") && !low.contains("javascript:")
-        }),
+        _ => {
+            let text =
+                std::str::from_utf8(&bytes).map_err(|_| bad("the file is not a valid SVG"))?;
+            super::svg::check(text).map_err(bad)?;
+            true
+        }
     };
     if valid {
         Ok(())
@@ -390,26 +396,124 @@ async fn change_avatar(
     avatar: Option<String>,
 ) -> Reply {
     let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
-    let dir = Directory::load(ctx, &o.tenant_id).await?;
+    store_avatar(ctx, &o.tenant_id, id, avatar, &o.actor(), None).await
+}
+
+async fn store_avatar(
+    ctx: &AuthCtx,
+    tenant_id: &str,
+    id: &str,
+    avatar: Option<String>,
+    actor: &str,
+    throttle: Option<f64>,
+) -> Reply {
+    let dir = Directory::load(ctx, tenant_id).await?;
     let agent = dir
         .by_ref(id)
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, "agent not found"))?;
-    let mut details = agent.details.clone();
-    details.avatar = avatar;
-    details.updated_at = now_secs();
-    perm(ctx)?
-        .put_agent_details(&details)
+    let now = now_secs();
+    let not_after = throttle.map_or(f64::MAX, |every| now - every);
+    let written = perm(ctx)?
+        .set_agent_avatar(
+            tenant_id,
+            &agent.instance.id,
+            avatar.as_deref(),
+            now,
+            not_after,
+        )
         .await
         .map_err(|e| internal("store avatar", e))?;
+    if !written {
+        return Err(fail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "the avatar changed a moment ago; try again in a few seconds",
+        ));
+    }
     record(
         ctx,
-        Event::new(&o.tenant_id, "agent", "agent.edited", &o.actor())
+        Event::new(tenant_id, "agent", "agent.edited", actor)
             .agent(&agent.instance.did)
             .subject(&agent.instance.did)
             .detail(json!({ "changed": ["avatar"] })),
     )
     .await;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Set (`Some`) or clear (`None`) the avatar of the agent `me` names. The
+/// caller is the agent itself; no other agent can be reached from here.
+pub async fn change_own_avatar(
+    ctx: &AuthCtx,
+    me: &Principal,
+    avatar: Option<String>,
+) -> Result<Response, Fail> {
+    if me.kind != PrincipalKind::Agent {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "only an agent sets its own avatar; owners use the console",
+        ));
+    }
+    if let Some(url) = &avatar {
+        check_avatar(url)?;
+    }
+    if let Some(console) = ctx.console.as_deref()
+        && !matches!(
+            crate::console::tenancy::lifecycle_block(console, &me.tenant_id).await,
+            Ok(None)
+        )
+    {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "this Org is not open for changes",
+        ));
+    }
+    store_avatar(
+        ctx,
+        &me.tenant_id,
+        &me.did,
+        avatar,
+        &me.did,
+        Some(OWN_AVATAR_EVERY_SECS),
+    )
+    .await
+}
+
+async fn own_avatar(
+    ctx: AuthCtx,
+    keys: AdminApiKeys,
+    headers: HeaderMap,
+    avatar: Option<String>,
+) -> Response {
+    flatten(
+        async {
+            let me = caller_principal(&headers, &ctx, &keys)
+                .await
+                .map_err(|e| match e {
+                    CallerError::Unauthenticated(r) => r,
+                    CallerError::Forbidden(m) => fail(StatusCode::FORBIDDEN, m),
+                    CallerError::Internal(e) => internal("resolve caller", e),
+                })?;
+            change_own_avatar(&ctx, &me, avatar).await
+        }
+        .await,
+    )
+}
+
+pub async fn set_own_avatar(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Json(body): Json<AvatarBody>,
+) -> Response {
+    own_avatar(ctx, keys, headers, Some(body.data_url)).await
+}
+
+pub async fn clear_own_avatar(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    own_avatar(ctx, keys, headers, None).await
 }
 
 #[derive(Debug, Deserialize)]

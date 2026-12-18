@@ -11,21 +11,21 @@ and the provider behaves as before.
 ```toml
 [auth.oidc_provider.mcp]
 resource = "https://agentid.rs/mcp"
-resource_name = "AgentID"          # optional, shown in resource metadata
-scopes = ["mail"]                   # default
-access_token_ttl_secs = 900         # default
-dynamic_registration = true         # RFC 7591, default on
+resource_name = "AgentID" # optional, shown in resource metadata
+scopes = ["mail"] # default
+access_token_ttl_secs = 900 # default
+dynamic_registration = true # RFC 7591, default on
 client_id_metadata_documents = true # default on
-device_authorization = true         # RFC 8628, default on
-registration_idle_days = 30         # registrations with no token for this long are deleted
+device_authorization = true # RFC 8628, default on
+registration_idle_days = 30 # registrations with no token for this long are deleted
 client_ip_header = "cf-connecting-ip" # believed only from trusted_proxies; unset = socket peer
-                                      # with several lines the last is used, and in a comma
-                                      # list (x-forwarded-for) the rightmost entry
+# with several lines the last is used, and in a comma
+# list (x-forwarded-for) the rightmost entry
 trusted_proxies = ["88.198.19.148/32"] # CIDRs of the proxy peers allowed to set that header
 ```
 
-The engine refuses to boot with `client_ip_header` but no `trusted_proxies`, or with a value that
-is not a CIDR.
+The engine refuses to boot with `client_ip_header` but no `trusted_proxies`, or with a value that is
+not a CIDR.
 
 On lab the AgentID engine listens on `10.99.0.1:8084` and `cloudflared` on the host connects to it;
 the host's NAT rewrites those connections so the engine sees the peer `88.198.19.148` (verified with
@@ -42,18 +42,18 @@ The engine must also have the agent identity store (it stamps agents) and the OI
 
 Issuer `https://auth.agentid.rs/auth` in the examples.
 
-| Path | Purpose |
-| --- | --- |
-| `/.well-known/oauth-authorization-server/auth` (host root) | RFC 8414 metadata, path-inserted form clients try first |
-| `/.well-known/openid-configuration/auth` (host root) | same document, OIDC path-inserted form |
-| `/auth/.well-known/openid-configuration`, `/auth/.well-known/oauth-authorization-server` | same document, path-appended forms |
-| `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource` | RFC 9728 metadata for the resource |
-| `POST /auth/register` | RFC 7591 registration, public clients only |
-| `GET /auth/authorize` | code flow; `resource` routes it to the agent consent page |
-| `POST /auth/authorize/agent` | owner's decision on the agent consent page |
-| `POST /auth/device_authorization` | RFC 8628 start |
-| `GET/POST /auth/device` | owner enters the user code, names the agent, approves |
-| `POST /auth/token` | `authorization_code`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code` |
+| Path                                                                                     | Purpose                                                                               |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `/.well-known/oauth-authorization-server/auth` (host root)                               | RFC 8414 metadata, path-inserted form clients try first                               |
+| `/.well-known/openid-configuration/auth` (host root)                                     | same document, OIDC path-inserted form                                                |
+| `/auth/.well-known/openid-configuration`, `/auth/.well-known/oauth-authorization-server` | same document, path-appended forms                                                    |
+| `/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-protected-resource`  | RFC 9728 metadata for the resource                                                    |
+| `POST /auth/register`                                                                    | RFC 7591 registration, public clients only                                            |
+| `GET /auth/authorize`                                                                    | code flow; `resource` routes it to the agent consent page                             |
+| `POST /auth/authorize/agent`                                                             | owner's decision on the agent consent page                                            |
+| `POST /auth/device_authorization`                                                        | RFC 8628 start                                                                        |
+| `GET/POST /auth/device`                                                                  | owner enters the user code, names the agent, approves                                 |
+| `POST /auth/token`                                                                       | `authorization_code`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code` |
 
 The resource metadata must also be reachable at the resource's own origin
 (`https://agentid.rs/.well-known/oauth-protected-resource/mcp`); the MCP endpoint's front door
@@ -70,22 +70,22 @@ proxies it.
   total, capped at 10,000 live registrations. Only `token_endpoint_auth_method: none`. A
   registration that never obtains a token is deleted after an hour; one in use lives until it has
   gone `registration_idle_days` without a token. At the cap the oldest never-used registration is
-  evicted; registration is refused only when every one is in use. A background task deletes
-  expired registrations and device codes every 10 minutes. A metadata-document client is not
-  deleted when its cache expires (its next use refetches). One that never obtained a token is
-  deleted an hour after its cache expires, or 25 hours after it was first fetched, whichever comes
-  first; one that did is forgotten after it has gone longer than a
-  refresh token lives (30 days, plus 2 hours) without a token. A refetch never resets either clock.
-- Metadata-document fetches: port 443 only, never through a proxy, at most 30 per host per minute.
-  A never-seen client is fetched only from `/authorize` or `/device_authorization`. The caller pays
+  evicted; registration is refused only when every one is in use. A background task deletes expired
+  registrations and device codes every 10 minutes. A metadata-document client is not deleted when
+  its cache expires (its next use refetches). One that never obtained a token is deleted an hour
+  after its cache expires, or 25 hours after it was first fetched, whichever comes first; one that
+  did is forgotten after it has gone longer than a refresh token lives (30 days, plus 2 hours)
+  without a token. A refetch never resets either clock.
+- Metadata-document fetches: port 443 only, never through a proxy, at most 30 per host per minute. A
+  never-seen client is fetched only from `/authorize` or `/device_authorization`. The caller pays
   first (the signed-in owner, else the caller's address, 20 per minute each), then a global cap of
   120 per minute that owners and anonymous callers each have separately, then the host's bucket of
   30 per minute, which is charged only once the caller's own budget allows the fetch. Refreshing an
   expired cache has its own buckets, charged narrowest first: 2 per minute per client id, 30 per
   host, then 240 per minute overall, kept separately for clients that have issued a token and those
-  that never have. When a refresh is refused
-  the cached client is served, at most one hour past its expiry, and an `oauth.cimd.served_stale`
-  event is logged; after that hour a de-listed redirect URI stops working.
+  that never have. When a refresh is refused the cached client is served, at most one hour past its
+  expiry, and an `oauth.cimd.served_stale` event is logged; after that hour a de-listed redirect URI
+  stops working.
 - Device authorization: 30 per address and 600 overall per 10 minutes.
 - **Redirect URIs** for both: `https` or plain `http` on `127.0.0.1`, `[::1]` or `localhost`. A
   loopback URI matches on any port (RFC 8252 §7.3); everything else is an exact string match.
@@ -115,27 +115,26 @@ approving user). Only when the client redeems the code with a valid PKCE verifie
 run, in one transaction: the agent becomes engine-custodied, every key it held is revoked, unused
 re-enrol codes are voided and a `custody.transferred` event (old and new custody, `client_id`, the
 approving user) is written to the agent's audit trail. A code that is never redeemed leaves the
-agent as it was; a code redeemed after the agent changed (revoked, made a service, already moved)
-is refused with `invalid_grant`. Machine tokens minted before the transfer stop working, and the
-old key can no longer exchange or rotate. The DID, slug, profile and grants stay the same. The
-token endpoint never mints a token for a client-custodied agent without a pending transfer.
+agent as it was; a code redeemed after the agent changed (revoked, made a service, already moved) is
+refused with `invalid_grant`. Machine tokens minted before the transfer stop working, and the old
+key can no longer exchange or rotate. The DID, slug, profile and grants stay the same. The token
+endpoint never mints a token for a client-custodied agent without a pending transfer.
 
 ## Tokens
 
 Access tokens are EdDSA JWTs signed by the engine key, valid for 15 minutes:
 
-| Claim | Value |
-| --- | --- |
-| `iss` | the issuer |
-| `sub` | agent instance DID, `did:web:agentid.rs:<tenant>:<slug>` |
-| `aud` | the resource, exactly as canonicalised (`https://agentid.rs/mcp`) |
-| `client_id`, `tenant_id`, `instance_id`, `blueprint_id`, `scope`, `jti` | as named |
-| `token_use` | `access` |
+| Claim                                                                   | Value                                                             |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `iss`                                                                   | the issuer                                                        |
+| `sub`                                                                   | agent instance DID, `did:web:agentid.rs:<tenant>:<slug>`          |
+| `aud`                                                                   | the resource, exactly as canonicalised (`https://agentid.rs/mcp`) |
+| `client_id`, `tenant_id`, `instance_id`, `blueprint_id`, `scope`, `jti` | as named                                                          |
+| `token_use`                                                             | `access`                                                          |
 
-Refresh tokens rotate on every use; replaying a spent one, or losing a concurrent rotation,
-revokes all of the agent's refresh tokens.
-Revoking the instance (`POST /agent-instances/{id}/status` with `revoked`) revokes its refresh
-tokens at once, and a refresh against a revoked instance fails.
+Refresh tokens rotate on every use; replaying a spent one, or losing a concurrent rotation, revokes
+all of the agent's refresh tokens. Revoking the instance (`POST /agent-instances/{id}/status` with
+`revoked`) revokes its refresh tokens at once, and a refresh against a revoked instance fails.
 
 ## Validating at the resource
 
@@ -148,14 +147,14 @@ instance is still active. On failure it returns the 401 with
 
 ## Consent integrity
 
-The approval form
-carries a hash of the request it was rendered for (the resume cookie: `__Host-` prefixed and `Secure` on an https issuer, plain on an http one); if a later
-authorize navigation replaces that cookie, the approval is refused. Dynamic clients can never use
-the ordinary user-consent endpoint, and errors for a dynamic client redirect only when an owner is
-signed in. The device page shows the user code and tells the owner to approve only a device they
-started themselves.
+The approval form carries a hash of the request it was rendered for (the resume cookie: `__Host-`
+prefixed and `Secure` on an https issuer, plain on an http one); if a later authorize navigation
+replaces that cookie, the approval is refused. Dynamic clients can never use the ordinary
+user-consent endpoint, and errors for a dynamic client redirect only when an owner is signed in. The
+device page shows the user code and tells the owner to approve only a device they started
+themselves.
 
 ## Audit
 
-Registration, metadata-document fetches and refusals, consent decisions, stamping, device
-approvals and token issuance are logged under the tracing target `assay_auth::audit`.
+Registration, metadata-document fetches and refusals, consent decisions, stamping, device approvals
+and token issuance are logged under the tracing target `assay_auth::audit`.
