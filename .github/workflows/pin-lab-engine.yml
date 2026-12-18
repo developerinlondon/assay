@@ -1,0 +1,56 @@
+name: pin-lab-engine
+
+# Release tags are created with GITHUB_TOKEN, and such pushes start no workflow, so this follows
+# Release's completion. It only talks to GitLab, so its merge cannot retrigger a Release.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Engine version to pin (an existing assay-engine-v release)
+        required: true
+      branch_suffix:
+        description: Optional branch name suffix, for dry runs
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pin-lab-engine
+  cancel-in-progress: false
+
+jobs:
+  pin:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      EDA_INFRA_DEPLOY_KEY: ${{ secrets.EDA_INFRA_DEPLOY_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Open or update the eda/infra pin MR
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SUFFIX: ${{ inputs.branch_suffix }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION" ]; then
+            versions="$INPUT_VERSION"
+          else
+            versions=$(git tag --points-at "$SHA" 'assay-engine-v*' | sed 's/^assay-engine-v//')
+          fi
+          [ -n "$versions" ] || { echo "this commit released no engine"; exit 0; }
+          for v in $versions; do
+            .github/release/pin-lab-engine.sh "$v" "$INPUT_SUFFIX"
+          done
