@@ -614,9 +614,8 @@ impl TestPostgresServer {
     }
 }
 
-/// Produce a database name unique across tests within this process. Nanos + a
-/// local atomic counter avoid collisions both across parallel test threads and
-/// across runs that might rehydrate nanosecond-precision timestamps.
+/// Parallel threads can read the same nanosecond (seen on the arm runner), so
+/// the counter separates threads and the pid separates concurrent test binaries.
 fn unique_db_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -626,7 +625,7 @@ fn unique_db_name() -> String {
         .unwrap()
         .as_nanos();
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("assay_test_{t}_{n}")
+    format!("assay_test_{t}_{}_{n}", std::process::id())
 }
 
 #[cfg(feature = "backend-sqlite")]

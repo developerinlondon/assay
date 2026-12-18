@@ -28,12 +28,15 @@ impl ScratchDb {
         let admin_url = std::env::var("TEST_DATABASE_URL")
             .ok()
             .filter(|u| !u.is_empty())?;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name = format!(
-            "assay_test_{}",
+            "assay_test_{}_{}_{}",
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let pool = sqlx::PgPool::connect(&admin_url).await.ok()?;
         sqlx::query(&format!(r#"CREATE DATABASE "{name}""#))

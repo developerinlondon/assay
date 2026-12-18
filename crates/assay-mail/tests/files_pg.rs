@@ -63,12 +63,15 @@ async fn scratch_pool() -> Option<Scratch> {
         eprintln!("TEST_DATABASE_URL unset; skipping");
         return None;
     };
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = format!(
-        "assay_test_mail_{}",
+        "assay_test_mail_{}_{}_{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     );
     let admin = sqlx::PgPool::connect(&admin_url).await.expect("admin");
     sqlx::query(&format!(r#"CREATE DATABASE "{name}""#))

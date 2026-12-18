@@ -356,7 +356,14 @@ async fn store_guards_hold_pg() {
         eprintln!("TEST_DATABASE_URL unset; skipping store_guards_hold_pg");
         return;
     };
-    let name = format!("assay_test_lifecycle_{}", std::process::id());
+    let name = format!(
+        "assay_test_lifecycle_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
     let admin = PgPool::connect(&admin_url).await.expect("admin connect");
     sqlx::query(&format!("DROP DATABASE IF EXISTS {name}"))
         .execute(&admin)

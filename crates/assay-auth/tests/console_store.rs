@@ -494,7 +494,14 @@ async fn console_store_covers_every_query_pg() {
         eprintln!("TEST_DATABASE_URL unset; skipping console_store_covers_every_query_pg");
         return;
     };
-    let name = format!("assay_test_console_{}", std::process::id());
+    let name = format!(
+        "assay_test_console_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
     let admin = PgPool::connect(&admin_url).await.expect("admin connect");
     for stmt in [
         format!("DROP DATABASE IF EXISTS {name}"),
