@@ -10,8 +10,8 @@ use serde_json::json;
 use super::audit::{Event, record};
 use super::{Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs};
 use crate::agent_lifecycle::proof::sha256_hex;
+use crate::console::signin::SignInStore;
 use crate::console::signin::routes::{last_method, recent};
-use crate::console::signin::{leaves_a_way_in, method_count};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 use crate::store::Session;
@@ -302,18 +302,14 @@ async fn remove_passkey_inner(
         return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
     }
     let store = console_store(ctx)?;
-    let total = method_count(ctx, store.as_ref(), &owner.tenant_id)
+    match store
+        .delete_passkey_keeping_a_way_in(&owner.tenant_id, &credential)
         .await
-        .map_err(|e| internal("count sign-in methods", e))?;
-    if !leaves_a_way_in(total, 1) {
-        return Err(last_method());
-    }
-    let removed = store
-        .delete_passkey(&owner.tenant_id, &credential)
-        .await
-        .map_err(|e| internal("delete passkey", e))?;
-    if !removed {
-        return Err(fail(StatusCode::NOT_FOUND, "passkey not found"));
+        .map_err(|e| internal("delete passkey", e))?
+    {
+        None => return Err(last_method()),
+        Some(0) => return Err(fail(StatusCode::NOT_FOUND, "passkey not found")),
+        Some(_) => {}
     }
     passkey_event(ctx, &owner, "passkey.remove", id).await;
     Ok(StatusCode::NO_CONTENT.into_response())

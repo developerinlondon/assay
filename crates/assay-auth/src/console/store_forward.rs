@@ -59,4 +59,6 @@ forward!(SignInStore, sign_in, "sign-in methods" {
     fn link_upstream_once(&self, user_id: &str, link: &UpstreamLink) -> bool;
     fn note_upstream(&self, link: &UpstreamLink) -> ();
     fn unlink_upstream(&self, user_id: &str, provider: &str) -> u64;
+    fn unlink_upstream_keeping_a_way_in(&self, user_id: &str, provider: &str) -> Option<u64>;
+    fn delete_passkey_keeping_a_way_in(&self, user_id: &str, credential_id: &[u8]) -> Option<u64>;
 });

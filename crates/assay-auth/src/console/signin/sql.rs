@@ -5,8 +5,49 @@ use async_trait::async_trait;
 
 use super::{SignInStore, UpstreamLink};
 
+const WAYS_IN: &str = "SELECT (SELECT COUNT(*) FROM auth.passkeys WHERE user_id = ?)
+     + (SELECT COUNT(*) FROM auth.user_upstream WHERE user_id = ?)
+     + (SELECT COUNT(*) FROM auth.users WHERE id = ? AND password_hash IS NOT NULL)";
+
 macro_rules! sign_in_store_impl {
-    ($name:path, $conv:path) => {
+    ($name:path, $conv:path, $db:ty) => {
+        /// A no-op write takes the account row's lock on Postgres and the
+        /// database write lock on SQLite, before anything is counted.
+        async fn lock_account<'a>(
+            pool: &sqlx::Pool<$db>,
+            user_id: &str,
+        ) -> Result<sqlx::Transaction<'a, $db>> {
+            let mut tx = pool.begin().await.context("sign-in methods: begin")?;
+            sqlx::query(&$conv(
+                "UPDATE auth.users SET auth_epoch = auth_epoch WHERE id = ?",
+            ))
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await
+            .context("sign-in methods: lock account")?;
+            Ok(tx)
+        }
+
+        async fn keep_a_way_in(
+            mut tx: sqlx::Transaction<'_, $db>,
+            user_id: &str,
+            removed: u64,
+        ) -> Result<Option<u64>> {
+            let left: i64 = sqlx::query_scalar(&$conv(WAYS_IN))
+                .bind(user_id)
+                .bind(user_id)
+                .bind(user_id)
+                .fetch_one(&mut *tx)
+                .await
+                .context("sign-in methods: count")?;
+            if removed > 0 && left == 0 {
+                tx.rollback().await.context("sign-in methods: rollback")?;
+                return Ok(None);
+            }
+            tx.commit().await.context("sign-in methods: commit")?;
+            Ok(Some(removed))
+        }
+
         #[async_trait]
         impl SignInStore for $name {
             async fn upstream_links(&self, user_id: &str) -> Result<Vec<UpstreamLink>> {
@@ -61,6 +102,42 @@ macro_rules! sign_in_store_impl {
                 Ok(())
             }
 
+            async fn unlink_upstream_keeping_a_way_in(
+                &self,
+                user_id: &str,
+                provider: &str,
+            ) -> Result<Option<u64>> {
+                let mut tx = lock_account(&self.pool, user_id).await?;
+                let removed = sqlx::query(&$conv(
+                    "DELETE FROM auth.user_upstream WHERE user_id = ? AND provider = ?",
+                ))
+                .bind(user_id)
+                .bind(provider)
+                .execute(&mut *tx)
+                .await
+                .context("auth.user_upstream unlink")?
+                .rows_affected();
+                keep_a_way_in(tx, user_id, removed).await
+            }
+
+            async fn delete_passkey_keeping_a_way_in(
+                &self,
+                user_id: &str,
+                credential_id: &[u8],
+            ) -> Result<Option<u64>> {
+                let mut tx = lock_account(&self.pool, user_id).await?;
+                let removed = sqlx::query(&$conv(
+                    "DELETE FROM auth.passkeys WHERE user_id = ? AND credential_id = ?",
+                ))
+                .bind(user_id)
+                .bind(credential_id)
+                .execute(&mut *tx)
+                .await
+                .context("auth.passkeys delete")?
+                .rows_affected();
+                keep_a_way_in(tx, user_id, removed).await
+            }
+
             async fn unlink_upstream(&self, user_id: &str, provider: &str) -> Result<u64> {
                 let res = sqlx::query(&$conv(
                     "DELETE FROM auth.user_upstream WHERE user_id = ? AND provider = ?",
@@ -82,7 +159,8 @@ mod pg {
 
     sign_in_store_impl!(
         crate::console::PostgresConsoleStore,
-        crate::console::sql::pg::numbered
+        crate::console::sql::pg::numbered,
+        sqlx::Postgres
     );
 }
 
@@ -92,6 +170,7 @@ mod sqlite {
 
     sign_in_store_impl!(
         crate::console::SqliteConsoleStore,
-        crate::console::sql::sqlite::verbatim
+        crate::console::sql::sqlite::verbatim,
+        sqlx::Sqlite
     );
 }

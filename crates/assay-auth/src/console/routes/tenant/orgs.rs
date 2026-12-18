@@ -24,7 +24,6 @@ use crate::authz::{Grant, Verdict, authz_check};
 use crate::console::tenancy::{
     Role, TENANT_HEADER, effective_role, lifecycle_block, selected_tenant,
 };
-use crate::console::tenancy_store::TENANT_DELETED;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -70,10 +69,9 @@ pub fn capabilities(grants: &[Grant], principal: &str, org: &str) -> Vec<&'stati
 }
 
 async fn is_deleted(store: &dyn ConsoleStore, tenant: &str) -> Fallible<bool> {
-    Ok(lifecycle_block(store, tenant)
+    crate::console::tenancy::is_deleted(store, tenant)
         .await
-        .map_err(|e| internal("tenant state", e))?
-        .is_some_and(|s| s == TENANT_DELETED))
+        .map_err(|e| internal("tenant state", e))
 }
 
 /// A personal tenant with no `auth.tenants` row is named after its founder.

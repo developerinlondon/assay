@@ -5,7 +5,6 @@
 //! DID and registered public key. Owner scope comes only from the
 //! verified caller — never a request parameter.
 
-use crate::console::orgs::OrgStore;
 use std::sync::Arc;
 
 use axum::Router;
@@ -711,23 +710,17 @@ async fn did_document_handler(
         Ok(s) => s,
         Err(r) => return *r,
     };
+    if let Some(mut doc) = resolve_human_did_document(ctx.users.as_ref(), &tenant, &slug).await {
+        if let Some(console) = ctx.console.as_ref()
+            && let Some(orgs) =
+                crate::console::orgs::screens::member_of(console.as_ref(), &tenant).await
+        {
+            doc["memberOf"] = json!(orgs);
+        }
+        return Json(doc).into_response();
+    }
     match resolve_did_document(store.as_ref(), &tenant, &slug).await {
         Ok(doc) => Json(doc).into_response(),
-        Err(r) if r.status() == StatusCode::NOT_FOUND => {
-            match resolve_human_did_document(ctx.users.as_ref(), &tenant, &slug).await {
-                Some(mut doc) => {
-                    if let Some(console) = ctx.console.as_ref()
-                        && let Some(orgs) =
-                            crate::console::orgs::screens::member_of(console.as_ref(), &tenant)
-                                .await
-                    {
-                        doc["memberOf"] = json!(orgs);
-                    }
-                    Json(doc).into_response()
-                }
-                None => *r,
-            }
-        }
         Err(r) => *r,
     }
 }
@@ -787,7 +780,7 @@ async fn tenant_did_document_handler(
         Err(_) => return *err(StatusCode::NOT_FOUND, "not found"),
     }
     let org = match ctx.console.as_ref() {
-        Some(store) => store.get_org(&tenant).await.ok().flatten(),
+        Some(store) => crate::console::orgs::screens::live_org(store.as_ref(), &tenant).await,
         None => None,
     };
     match org {

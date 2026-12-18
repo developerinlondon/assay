@@ -154,13 +154,7 @@ impl Lab {
     pub async fn exec(&self, sql: &str, binds: &[&str]) {
         #[cfg(feature = "backend-postgres")]
         if let Some(db) = &self.pg {
-            let mut numbered = String::new();
-            for (n, part) in sql.split('?').enumerate() {
-                if n > 0 {
-                    numbered.push_str(&format!("${n}"));
-                }
-                numbered.push_str(part);
-            }
+            let numbered = numbered(sql);
             let mut q = sqlx::query(&numbered);
             for b in binds {
                 q = q.bind(*b);
@@ -173,6 +167,39 @@ impl Lab {
             q = q.bind(*b);
         }
         q.execute(&self.pool).await.unwrap();
+    }
+
+    /// The first column of every row `sql` returns, read as text, with
+    /// `?` placeholders bound to `binds`, whichever backend the lab is.
+    pub async fn texts(&self, sql: &str, binds: &[&str]) -> Vec<String> {
+        #[cfg(feature = "backend-postgres")]
+        if let Some(db) = &self.pg {
+            let numbered = numbered(sql);
+            let mut q = sqlx::query_scalar(&numbered);
+            for b in binds {
+                q = q.bind(*b);
+            }
+            return q.fetch_all(&db.pool).await.unwrap();
+        }
+        let mut q = sqlx::query_scalar(sql);
+        for b in binds {
+            q = q.bind(*b);
+        }
+        q.fetch_all(&self.pool).await.unwrap()
+    }
+
+    /// Re-run the auth migrations on the lab's database.
+    pub async fn migrate(&self) {
+        #[cfg(feature = "backend-postgres")]
+        if let Some(db) = &self.pg {
+            assay_auth::schema::migrate_postgres(&db.pool)
+                .await
+                .unwrap();
+            return;
+        }
+        assay_auth::schema::migrate_sqlite(&self.pool)
+            .await
+            .unwrap();
     }
 
     /// Drop the lab's Postgres database, if it has one.
@@ -341,6 +368,18 @@ impl Lab {
         .await
         .status
     }
+}
+
+#[cfg(feature = "backend-postgres")]
+fn numbered(sql: &str) -> String {
+    let mut out = String::new();
+    for (n, part) in sql.split('?').enumerate() {
+        if n > 0 {
+            out.push_str(&format!("${n}"));
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 pub fn active_key_ids(record: &Value) -> Vec<String> {

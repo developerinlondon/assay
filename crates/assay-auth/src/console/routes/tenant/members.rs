@@ -547,7 +547,7 @@ async fn set_title(
     }
     let title = (!title.is_empty()).then(|| title.to_string());
     let store = console_store(ctx)?;
-    if owner.tenant_id == user_id
+    if crate::console::tenancy::is_founder(&owner.tenant_id, user_id)
         && store
             .get_member(&owner.tenant_id, user_id)
             .await
@@ -619,4 +619,50 @@ pub async fn remove(
         }
         .await,
     )
+}
+
+#[cfg(all(test, feature = "backend-sqlite"))]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::console::SqliteConsoleStore;
+    use crate::console::routes::ConsoleCaller;
+    use crate::store::{SqliteSessionStore, SqliteUserStore};
+
+    #[tokio::test]
+    async fn titling_an_org_id_makes_no_owner_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let opts = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(dir.path().join("main.db"))
+            .create_if_missing(true);
+        let pool = crate::schema::attached_sqlite_pool(
+            opts,
+            dir.path().join("engine.db").display().to_string(),
+            dir.path().join("auth.db").display().to_string(),
+        )
+        .await;
+        crate::schema::migrate_sqlite(&pool).await.unwrap();
+        let ctx = AuthCtx::new(
+            Arc::new(SqliteUserStore::new(pool.clone())),
+            Arc::new(SqliteSessionStore::new(pool.clone())),
+        )
+        .with_console(SqliteConsoleStore::new(pool).into_dyn());
+        let org = format!("{ORG_PREFIX}acme");
+        let store = ctx.console.as_ref().unwrap();
+        store
+            .put_member(&org, "usr_admin", Role::Admin.as_str(), 0.0)
+            .await
+            .unwrap();
+        let admin = Caller {
+            tenant_id: org.clone(),
+            user_id: "usr_admin".into(),
+            role: Some(Role::Admin),
+            by: ConsoleCaller::Session {
+                session_id: "sess_admin".into(),
+            },
+        };
+        let _ = set_title(&ctx, &admin, &org, "Board").await;
+        assert!(store.get_member(&org, &org).await.unwrap().is_none());
+    }
 }

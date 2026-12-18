@@ -144,7 +144,7 @@ pub struct PreviewBody {
 
 async fn person(ctx: &AuthCtx, user_id: &str) -> Value {
     let name = match ctx.users.get_user_by_id(user_id).await {
-        Ok(Some(u)) => u.display_name.or(u.email),
+        Ok(Some(u)) => u.display_name,
         _ => None,
     };
     json!({ "user_id": user_id, "name": name })

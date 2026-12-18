@@ -160,6 +160,14 @@ async fn add_inner(
             "slug must be 2 to 32 lowercase letters, digits or -, starting with a letter",
         ));
     }
+    let founder = ctx
+        .users
+        .get_user_by_id(&me.tenant_id)
+        .await
+        .map_err(|e| internal("load founder", e))?;
+    if founder.is_some_and(|u| u.did_slug() == body.slug) {
+        return Err(fail(StatusCode::CONFLICT, "that slug is taken in this Org"));
+    }
     require_public_key(&body.public_key)?;
     let identity = identity_store(ctx)?;
     let bp = house_blueprint(identity.as_ref(), &me.tenant_id, "svc", "Services")

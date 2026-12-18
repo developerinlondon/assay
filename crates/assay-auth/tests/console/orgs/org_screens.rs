@@ -6,7 +6,7 @@
 use super::agent_joins::{ask, code, exec, join_status};
 use super::lab::{Auth, Lab, OWNER, Reply, STRANGER, TestState, public};
 use super::orgs::{create, join_org};
-use super::{THIRD, as_in, with_third_on};
+use super::{THIRD, as_in, join_as, with_third_on};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -113,6 +113,31 @@ async fn a_link_needs_both_sides(pg: bool) {
     let r = propose(&l, OWNER, &acme, &acme, "agents").await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "an Org links to itself");
     l.finish().await;
+}
+
+async fn only_an_org_is_a_link_peer(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let acme = create(&l, OWNER, "Acme").await;
+    let r = propose(&l, OWNER, &acme, STRANGER, "agents").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
+    assert!(
+        !r.body.to_string().contains("usr_other02@"),
+        "no name or email leaks: {:?}",
+        r.body
+    );
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn only_an_org_is_a_link_peer_sqlite() {
+    only_an_org_is_a_link_peer(false).await;
+}
+
+#[tokio::test]
+async fn only_an_org_is_a_link_peer_pg() {
+    only_an_org_is_a_link_peer(true).await;
 }
 
 #[tokio::test]
@@ -294,6 +319,51 @@ async fn services_are_published_and_listed_pg() {
     services_are_published_and_listed(true).await;
 }
 
+async fn a_service_cannot_take_the_founders_did(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    l.exec(
+        "UPDATE auth.users SET did_slug = 'alice' WHERE id = ?",
+        &[OWNER],
+    )
+    .await;
+    join_as(&l, OWNER, THIRD, "admin").await;
+    let r = add_service(&l, THIRD, OWNER, "alice", 81).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+
+    let r = add_service(&l, THIRD, OWNER, "board", 81).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let human = format!("did:web:agentid.rs:{OWNER}:alice");
+    l.exec(
+        "UPDATE auth.agent_instances SET slug = 'alice', did = ? WHERE did = ?",
+        &[&human, r.body["did"].as_str().unwrap()],
+    )
+    .await;
+    let doc = did_document(&l, &human).await;
+    assert_eq!(
+        doc["service"][0]["serviceEndpoint"],
+        format!("https://agentid.rs/{OWNER}/alice"),
+        "the founder's DID resolves to the human: {doc}"
+    );
+    let who = assay_auth::principal::resolve_did(&l.ctx, &human)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(who.kind, assay_auth::principal::PrincipalKind::Human);
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn a_service_cannot_take_the_founders_did_sqlite() {
+    a_service_cannot_take_the_founders_did(false).await;
+}
+
+#[tokio::test]
+async fn a_service_cannot_take_the_founders_did_pg() {
+    a_service_cannot_take_the_founders_did(true).await;
+}
+
 async fn resolve(l: &Lab, did: &str) -> (StatusCode, Vec<u8>) {
     let path = did
         .trim_start_matches("did:web:agentid.rs:")
@@ -435,6 +505,17 @@ async fn an_invite_previews_until_used(pg: bool) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["org"]["name"], "Acme");
     assert_eq!(r.body["inviter"]["user_id"], OWNER);
+    l.exec(
+        "UPDATE auth.users SET display_name = NULL WHERE id = ?",
+        &[OWNER],
+    )
+    .await;
+    let r = preview().await;
+    assert_eq!(
+        r.body["inviter"]["name"],
+        Value::Null,
+        "an unnamed inviter is not named by email"
+    );
     assert_eq!(
         (r.body["role"].clone(), r.body["email"].clone()),
         (json!("member"), json!(email))
@@ -509,6 +590,12 @@ async fn a_deleted_org_leaves_nothing_behind(pg: bool) {
     )
     .await;
     assert!(r.status.is_success(), "{:?}", r.body);
+    assert!(
+        link_with(&links(&l, STRANGER, &beta).await, &acme).is_none(),
+        "a deleted Org drops out of its peers' links before the purge"
+    );
+    assert_eq!(ask(&l, &unused, 57).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(resolve(&l, &acme_did).await.0, StatusCode::NOT_FOUND);
     exec(&l, "UPDATE auth.tenant_state SET delete_after = 1").await;
     let purged = assay_auth::console::routes::tenant::danger::purge_due(&l.ctx)
         .await

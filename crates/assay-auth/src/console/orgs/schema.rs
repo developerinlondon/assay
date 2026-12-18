@@ -103,28 +103,37 @@ pub(crate) async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()
     sqlx::query("PRAGMA foreign_keys = OFF")
         .execute(&mut *conn)
         .await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
     let result: anyhow::Result<()> = async {
-        for table in ["agent_blueprints", "agent_instances"] {
-            drop_users_reference(&mut conn, table).await?;
-        }
-        if applied == 0 {
-            for stmt in backfill("substr(u.email, 1, instr(u.email, '@') - 1)") {
-                sqlx::query(&stmt)
-                    .execute(&mut *conn)
-                    .await
-                    .context("auth orgs: backfill")?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        let body: anyhow::Result<()> = async {
+            for table in ["agent_blueprints", "agent_instances"] {
+                drop_users_reference(&mut conn, table).await?;
             }
+            if applied == 0 {
+                for stmt in backfill("substr(u.email, 1, instr(u.email, '@') - 1)") {
+                    sqlx::query(&stmt)
+                        .execute(&mut *conn)
+                        .await
+                        .context("auth orgs: backfill")?;
+                }
+            }
+            Ok(())
         }
-        Ok(())
+        .await;
+        let end = if body.is_ok() { "COMMIT" } else { "ROLLBACK" };
+        sqlx::query(end).execute(&mut *conn).await?;
+        body
     }
     .await;
-    let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
-    sqlx::query(end).execute(&mut *conn).await?;
-    sqlx::query("PRAGMA foreign_keys = ON")
+    let restored = sqlx::query("PRAGMA foreign_keys = ON")
         .execute(&mut *conn)
-        .await?;
-    result
+        .await;
+    // PRAGMA foreign_keys is a no-op inside an open transaction, so a
+    // connection that failed anywhere here never returns to the pool.
+    if result.is_err() || restored.is_err() {
+        conn.close_on_drop();
+    }
+    result.and(restored.map(drop).map_err(Into::into))
 }
 
 #[cfg(feature = "backend-sqlite")]
@@ -174,4 +183,45 @@ async fn drop_users_reference(
             .with_context(|| format!("auth orgs: rebuild {table}"))?;
     }
     Ok(())
+}
+
+#[cfg(all(test, feature = "backend-sqlite"))]
+mod tests {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, Executor};
+
+    #[tokio::test]
+    async fn a_failed_begin_leaves_foreign_keys_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine.db");
+        let auth = dir.path().join("auth.db");
+        let opts = SqliteConnectOptions::new()
+            .filename(dir.path().join("main.db"))
+            .create_if_missing(true)
+            .busy_timeout(std::time::Duration::ZERO);
+        let pool = crate::schema::attached_sqlite_pool(
+            opts,
+            engine.display().to_string(),
+            auth.display().to_string(),
+        )
+        .await;
+        crate::schema::migrate_sqlite(&pool).await.unwrap();
+
+        let mut writer =
+            sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&engine))
+                .await
+                .unwrap();
+        writer.execute("BEGIN IMMEDIATE").await.unwrap();
+        assert!(super::migrate_sqlite(&pool).await.is_err());
+        writer.execute("ROLLBACK").await.unwrap();
+
+        let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            on, 1,
+            "the pool hands out a connection with enforcement off"
+        );
+    }
 }

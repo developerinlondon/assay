@@ -10,7 +10,6 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{leaves_a_way_in, method_count};
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::me::passkey_rows;
 use crate::console::routes::{
@@ -167,16 +166,14 @@ async fn unlink_inner(
     if removing == 0 {
         return Err(fail(StatusCode::NOT_FOUND, "not linked"));
     }
-    let total = method_count(ctx, store.as_ref(), user)
+    if store
+        .unlink_upstream_keeping_a_way_in(user, provider)
         .await
-        .map_err(|e| internal("count sign-in methods", e))?;
-    if !leaves_a_way_in(total, removing) {
+        .map_err(|e| internal("unlink", e))?
+        .is_none()
+    {
         return Err(last_method());
     }
-    store
-        .unlink_upstream(user, provider)
-        .await
-        .map_err(|e| internal("unlink", e))?;
     record(
         ctx,
         Event::new(user, "account", "sign_in_method.unlink", &owner.actor()).subject(provider),

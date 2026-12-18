@@ -36,7 +36,7 @@ const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(*) FROM auth.tenant_members
 
 /// The statements one role change runs, in order, with their binds.
 fn change_statements(tenant: &str, c: &RoleChange) -> (&'static str, Option<String>) {
-    match (&c.role, c.user_id == tenant) {
+    match (&c.role, super::tenancy::is_founder(tenant, &c.user_id)) {
         (Some(role), _) => (UPSERT_MEMBER, Some(role.clone())),
         (None, true) => (UPSERT_MEMBER, Some("none".to_string())),
         (None, false) => (DELETE_MEMBER, None),

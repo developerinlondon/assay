@@ -4,8 +4,8 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use super::screens::{
-    AgentJoin, JOIN_PENDING, JOIN_REJECTED, JoinCode, OrgLink, OrgScreensStore, Redeemed,
-    ServiceListing,
+    AgentJoin, JOIN_PENDING, JOIN_REJECTED, JoinCode, OrgLink, OrgScreensStore,
+    PENDING_JOIN_TTL_SECS, Redeemed, ServiceListing,
 };
 use crate::console::tenancy_store::Invite;
 
@@ -245,6 +245,7 @@ macro_rules! org_screens_impl {
             }
 
             async fn revoke_join_code(&self, tenant_id: &str, id: &str, now: f64) -> Result<bool> {
+                let mut tx = self.pool.begin().await.context("begin revoke join code")?;
                 let res = sqlx::query(&$conv(
                     "UPDATE auth.agent_join_codes SET revoked_at = ?
                      WHERE tenant_id = ? AND id = ? AND revoked_at IS NULL",
@@ -252,9 +253,22 @@ macro_rules! org_screens_impl {
                 .bind(now)
                 .bind(tenant_id)
                 .bind(id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .context("auth.agent_join_codes revoke")?;
+                sqlx::query(&$conv(
+                    "UPDATE auth.agent_joins SET status = ?, decided_by = 'engine', decided_at = ?
+                     WHERE tenant_id = ? AND code_id = ? AND status = ?",
+                ))
+                .bind(JOIN_REJECTED)
+                .bind(now)
+                .bind(tenant_id)
+                .bind(id)
+                .bind(JOIN_PENDING)
+                .execute(&mut *tx)
+                .await
+                .context("auth.agent_joins reject on revoke")?;
+                tx.commit().await.context("commit revoke join code")?;
                 Ok(res.rows_affected() == 1)
             }
 
@@ -366,7 +380,7 @@ macro_rules! org_screens_impl {
             ) -> Result<bool> {
                 let res = sqlx::query(&$conv(
                     "UPDATE auth.agent_joins SET status = ?, decided_by = ?, decided_at = ?
-                     WHERE tenant_id = ? AND id = ? AND status = ?",
+                     WHERE tenant_id = ? AND id = ? AND status = ? AND created_at > ?",
                 ))
                 .bind(status)
                 .bind(decided_by)
@@ -374,6 +388,7 @@ macro_rules! org_screens_impl {
                 .bind(tenant_id)
                 .bind(id)
                 .bind(JOIN_PENDING)
+                .bind(now - PENDING_JOIN_TTL_SECS)
                 .execute(&self.pool)
                 .await
                 .context("auth.agent_joins decide")?;
