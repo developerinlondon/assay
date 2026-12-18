@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::owner::{account_changed, owner_at_epoch};
+use super::super::owner::{OwnerVia, account_changed, owner_at_epoch};
 use super::super::{
     Access, Owner, Reply, console_store, fail, flatten, internal, new_id, now_secs, owner,
 };
@@ -157,7 +157,22 @@ async fn create_invite_inner(
     headers: &HeaderMap,
     body: InviteBody,
 ) -> Reply {
+    let first = owner(headers, ctx, keys, Access::Admin).await?;
+    if matches!(first.via, OwnerVia::Agent { .. }) {
+        return create_invite_as(ctx, &first, None, body).await;
+    }
     let (owner, epoch) = owner_at_epoch(headers, ctx, keys, Access::Admin).await?;
+    create_invite_as(ctx, &owner, Some(epoch), body).await
+}
+
+/// Create an invite as `owner`. A user's write is guarded by `epoch`; an
+/// agent's has none, and its invite only redeems while the agent is live.
+pub async fn create_invite_as(
+    ctx: &AuthCtx,
+    owner: &Owner,
+    epoch: Option<i64>,
+    body: InviteBody,
+) -> Reply {
     let role = Role::parse(&body.role).ok_or_else(|| {
         fail(
             StatusCode::BAD_REQUEST,
@@ -219,16 +234,16 @@ async fn create_invite_inner(
         revoked_at: None,
         email,
     };
-    if !store
-        .create_invite_at_epoch(&invite, epoch)
-        .await
-        .map_err(|e| internal("create invite", e))?
-    {
+    let created = match epoch {
+        Some(epoch) => store.create_invite_at_epoch(&invite, epoch).await,
+        None => store.create_invite(&invite).await.map(|()| true),
+    };
+    if !created.map_err(|e| internal("create invite", e))? {
         return Err(account_changed());
     }
     member_event(
         ctx,
-        &owner,
+        owner,
         "member.invite",
         &invite.id,
         json!({ "role": invite.role }),
@@ -240,6 +255,18 @@ async fn create_invite_inner(
     r.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(r)
+}
+
+/// An invite an agent created dies with the agent's revocation.
+async fn creator_live(ctx: &AuthCtx, created_by: &str) -> Result<bool, Box<Response>> {
+    if !crate::agent_lifecycle::proof::is_agent_did(created_by) {
+        return Ok(true);
+    }
+    Ok(crate::agent_identity::identity_store(ctx)?
+        .get_instance_by_did(created_by)
+        .await
+        .map_err(|e| internal("look up invite creator", e))?
+        .is_some_and(|i| i.status == "active"))
 }
 
 pub async fn list_invites(
@@ -337,7 +364,7 @@ async fn accept_inner(
     let creator = effective_role(store.as_ref(), &tenant, &invite.created_by)
         .await
         .map_err(|e| internal("creator role", e))?;
-    if !may_grant(creator, granted) {
+    if !may_grant(creator, granted) || !creator_live(ctx, &invite.created_by).await? {
         return Err(invalid());
     }
     if lifecycle_block(store.as_ref(), &tenant)

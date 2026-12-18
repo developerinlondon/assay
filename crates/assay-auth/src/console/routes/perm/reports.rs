@@ -12,7 +12,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::model::{Fail, perm};
-use crate::console::routes::{Access, Reply, Scope, console_store, fail, flatten, internal, owner};
+use crate::console::routes::{
+    Access, Owner, Reply, Scope, console_store, fail, flatten, internal, owner,
+};
 use crate::console::tenancy::Role;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -158,6 +160,11 @@ async fn set_inner(
     body: SetBody,
 ) -> Reply {
     let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    set_as(ctx, &o, body).await
+}
+
+/// Set or clear whom `body.subject` reports to, as `o`.
+pub async fn set_as(ctx: &AuthCtx, o: &Owner, body: SetBody) -> Reply {
     let subjects = tenant_subjects(ctx, &o.tenant_id).await?;
     let known = |s: &str| subjects.iter().any(|(k, _)| k == s);
     if !known(&body.subject) {

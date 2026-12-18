@@ -233,6 +233,11 @@ async fn create_inner(
     body: GrantBody,
 ) -> Reply {
     let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    create_as(ctx, &owner, body).await
+}
+
+/// Write the grant `body` names as `owner`.
+pub async fn create_as(ctx: &AuthCtx, owner: &Owner, body: GrantBody) -> Reply {
     let tuple = validated_tuple(
         ctx,
         &owner.tenant_id,
@@ -242,7 +247,7 @@ async fn create_inner(
     )
     .await?;
     let expires_at = super::grant_flows::expiry(body.expires_in_days, None, false)?;
-    super::grant_flows::write_grant(ctx, &owner, "authz.grant.add", &tuple, expires_at, None)
+    super::grant_flows::write_grant(ctx, owner, "authz.grant.add", &tuple, expires_at, None)
         .await?;
     let mut out = tuple_json(&tuple, "in");
     out["expires_at"] = json!(expires_at);
@@ -265,6 +270,11 @@ async fn remove_inner(
     body: GrantBody,
 ) -> Reply {
     let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    remove_as(ctx, &owner, body).await
+}
+
+/// Delete the grant `body` names as `owner`.
+pub async fn remove_as(ctx: &AuthCtx, owner: &Owner, body: GrantBody) -> Reply {
     let (object, scope) =
         grant_object(ctx, &owner.tenant_id, &body.object, &body.relation, false).await?;
     let subject = SubjectRef::parse(body.subject.trim())
@@ -280,6 +290,6 @@ async fn remove_inner(
     if !removed {
         return Err(fail(StatusCode::NOT_FOUND, "grant not found"));
     }
-    grant_event(ctx, &owner, "authz.grant.remove", &tuple).await;
+    grant_event(ctx, owner, "authz.grant.remove", &tuple).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

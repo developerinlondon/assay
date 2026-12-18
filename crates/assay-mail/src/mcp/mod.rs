@@ -20,6 +20,7 @@ use assay_auth::oidc_provider::mcp::metadata::www_authenticate;
 use crate::principal::{Principal, PrincipalKind};
 use crate::types::MailCtx;
 
+mod admin_tools;
 mod endpoint_tools;
 mod files;
 mod grant_tools;
@@ -181,7 +182,7 @@ async fn dispatch(
         ("initialize", Era::Legacy) => Ok(initialize(&request.params)),
         ("server/discover", _) => Ok(discover()),
         ("ping", _) => Ok(json!({})),
-        ("tools/list", _) => Ok(tools::list()),
+        ("tools/list", _) => Ok(tools::list(admin_tools::allowed(auth, caller).await)),
         ("tools/call", _) => tools::call(ctx, auth, caller, &request.params).await,
         (other, _) => Err(RpcError::new(
             METHOD_NOT_FOUND,

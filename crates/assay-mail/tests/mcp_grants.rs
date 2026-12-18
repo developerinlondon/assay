@@ -4,6 +4,7 @@
 mod common;
 
 use assay_mail::MailLimits;
+use common::mcp::Framing;
 use common::{Who, World};
 use serde_json::{Value, json};
 
@@ -91,4 +92,116 @@ async fn grants_list_says_when_it_stopped_short() {
     let listed = ok(&listed);
     assert_eq!(listed["truncated"], true, "{}", listed["truncated"]);
     assert!(listed["incoming"].as_array().unwrap().len() >= 1000);
+}
+
+#[tokio::test]
+async fn admin_tools_are_for_admin_agents_only_and_run_the_console_functions() {
+    let world = World::with_mcp(MailLimits::default()).await;
+    world.add_owner("usr_a", "nayeem").await;
+    let paul = world.add_agent("usr_a", "paul00000001", "Paul").await;
+    let agent = world.connect_mcp_agent("usr_a", "Claude").await;
+    let names = |r: &Value| -> Vec<String> {
+        r["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    };
+    let list = world
+        .rpc(&agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert!(
+        !names(&list.body).iter().any(|n| n.starts_with("admin_")),
+        "a non-admin agent sees no admin tools"
+    );
+    let refused = world
+        .tool(
+            &agent.token,
+            "admin_agent_edit",
+            json!({ "id": paul, "display_name": "Nope" }),
+        )
+        .await;
+    assert_eq!(refused["isError"], true, "{refused}");
+
+    let console = world.auth.console.as_ref().unwrap();
+    console
+        .put_member("usr_a", &agent.did, "admin", 1.0)
+        .await
+        .unwrap();
+    let list = world
+        .rpc(&agent.token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert!(names(&list.body).contains(&"admin_agent_edit".to_string()));
+
+    let agents = world
+        .tool(&agent.token, "admin_agents_list", json!({}))
+        .await;
+    assert!(
+        ok(&agents)["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["did"] == paul.as_str())
+    );
+    let edited = world
+        .tool(
+            &agent.token,
+            "admin_agent_edit",
+            json!({ "id": paul, "display_name": "Paul Prime", "role": "writer", "runs_on": "lab" }),
+        )
+        .await;
+    assert_eq!(ok(&edited)["name"], "Paul Prime");
+    assert_eq!(ok(&edited)["role"], "writer");
+    assert_eq!(ok(&edited)["runs_on"], "lab");
+
+    let set = world
+        .tool(
+            &agent.token,
+            "admin_messaging_default_set",
+            json!({ "agent_messaging_default": "deny" }),
+        )
+        .await;
+    assert_eq!(ok(&set)["agent_messaging_default"], "deny");
+    let policy = world
+        .tool(&agent.token, "admin_messaging_policy_get", json!({}))
+        .await;
+    assert_eq!(ok(&policy)["agent_messaging_default"], "deny");
+
+    let invite = world
+        .tool(
+            &agent.token,
+            "admin_invite_create",
+            json!({ "role": "member" }),
+        )
+        .await;
+    assert_eq!(ok(&invite)["created_by"], agent.did.as_str());
+    let admin_invite = world
+        .tool(
+            &agent.token,
+            "admin_invite_create",
+            json!({ "role": "admin" }),
+        )
+        .await;
+    assert_eq!(
+        admin_invite["isError"], true,
+        "an admin agent cannot invite an admin"
+    );
+    let actors: Vec<String> = sqlx::query_scalar(
+        "SELECT actor FROM auth.tenant_audit WHERE action = 'agent.edited' AND tenant_id = 'usr_a'",
+    )
+    .fetch_all(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        actors,
+        vec![agent.did.clone()],
+        "the agent's DID is the actor"
+    );
+
+    console.delete_member("usr_a", &agent.did).await.unwrap();
+    let demoted = world
+        .tool(&agent.token, "admin_agents_list", json!({}))
+        .await;
+    assert_eq!(demoted["isError"], true, "demotion takes effect at once");
 }

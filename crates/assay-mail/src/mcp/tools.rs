@@ -55,6 +55,9 @@ pub async fn call(
         "whoami" => Ok(whoami(ctx, auth, caller).await),
         "set_delivery_endpoint" => super::endpoint_tools::set(ctx, me, args).await,
         "get_delivery_endpoint" => super::endpoint_tools::get(ctx, me).await,
+        n if super::admin_tools::NAMES.contains(&n) => {
+            super::admin_tools::call(auth, caller, n, args).await
+        }
         n if super::grant_tools::NAMES.contains(&n) => {
             super::grant_tools::call(auth, caller, n, args).await
         }
@@ -257,6 +260,10 @@ async fn reply(ctx: &MailCtx, auth: &AuthCtx, caller: &McpCaller, args: Value) -
 }
 
 /// `tools/list`, in a fixed order.
-pub fn list() -> Value {
-    json!({ "tools": super::schema::tools() })
+pub fn list(admin: bool) -> Value {
+    let mut tools = super::schema::tools();
+    if admin {
+        tools.extend(super::admin_tools::schemas());
+    }
+    json!({ "tools": tools })
 }

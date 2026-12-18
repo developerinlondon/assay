@@ -2,6 +2,32 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.15, assay-auth 0.11.0, assay-mail 0.4.2 and assay-vault 0.6.11 — 2026-12-18
+
+assay-engine is a patch release after 0.7.14. assay-auth 0.11.0 changes public Rust API (listed
+under Breaking below); assay-mail 0.4.2 and assay-vault 0.6.11 move to it so the engine builds one
+copy. No migration.
+
+### Added
+
+- **Admin agents manage their Org through the API.** An agent the owner made an Admin calls the
+  console routes with its own engine token (`POST /api/v1/engine/auth/agent-token`), with the same
+  role checks as an admin session: list and edit agents (name, role, tags, team, runs on, avatar,
+  reports-to), add and remove grants, the messaging default and locks, groups, requests, connected
+  clients and member invites. It always acts in its own Org (the tenant selector and any session
+  cookie are ignored), never above Admin, and never on owner-only or account routes: granting Admin,
+  transfer, tenant deletion, agent removal, tokens, sessions and profile are refused. A revoked
+  agent, a suspended or pending-deletion Org and a non-member agent are refused. Audit events name
+  the agent's DID as the actor. An invite an agent created stops working when the agent is revoked.
+- **MCP admin tools.** The AgentID MCP server lists `admin_agents_list`, `admin_agent_edit`,
+  `admin_agent_avatar`, `admin_reports_to_set`, `admin_grant_add`, `admin_grant_remove`,
+  `admin_messaging_policy_get`, `admin_messaging_default_set`, `admin_messaging_lock_set` and
+  `admin_invite_create` only to an Admin agent, and each runs the console route's function.
+
+### Breaking
+
+- `assay_auth::console::routes::owner::OwnerVia` gains the `Agent { did }` variant.
+
 ## assay-engine 0.7.14, assay-auth 0.10.0, assay-mail 0.4.1 and assay-vault 0.6.10 — 2026-12-18
 
 assay-engine is a patch release after 0.7.13. assay-auth 0.10.0 changes public Rust API (listed

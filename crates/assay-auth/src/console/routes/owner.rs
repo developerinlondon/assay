@@ -1,19 +1,21 @@
 //! Who may call a console route: a signed-in user with the route's role in
-//! the selected tenant, or that user's personal access token carrying the
-//! route's scope. Machine tokens, user JWTs and the admin api-key are
-//! refused, so an agent or an OAuth client can never manage a tenant.
+//! the selected tenant, that user's personal access token carrying the
+//! route's scope, or an agent's own engine token when the agent holds the
+//! role in its own tenant. An agent never passes the owner-only, account or
+//! member-session routes. User JWTs and the admin api-key are refused.
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 
 use super::{console_store, fail, internal, now_secs};
-use crate::agent_lifecycle::proof::sha256_hex;
+use crate::agent_lifecycle::proof::{AgentTokenClaims, agent_caller, is_agent_did, sha256_hex};
 use crate::console::tenancy::{Role, effective_role, lifecycle_block, selected_tenant};
 use crate::console::tenancy_store::TENANT_DELETED;
 use crate::ctx::AuthCtx;
 use crate::gate::bearer_token;
 use crate::session::{SESSION_COOKIE, SessionManager};
 use crate::state::AdminApiKeys;
+use crate::store::AgentInstance;
 
 pub const PAT_PREFIX: &str = "aid_pat_";
 
@@ -96,8 +98,17 @@ impl Access {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OwnerVia {
-    Session { session_id: String },
-    Token { token_id: String, tenant_id: String },
+    Session {
+        session_id: String,
+    },
+    Token {
+        token_id: String,
+        tenant_id: String,
+    },
+    /// An agent acting in its own tenant; `user_id` is its DID.
+    Agent {
+        did: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -117,13 +128,14 @@ impl Owner {
         match &self.via {
             OwnerVia::Session { .. } => format!("user:{}", self.user_id),
             OwnerVia::Token { token_id, .. } => format!("user:{}/token:{token_id}", self.user_id),
+            OwnerVia::Agent { did } => did.clone(),
         }
     }
 
     pub fn session_id(&self) -> Option<&str> {
         match &self.via {
             OwnerVia::Session { session_id } => Some(session_id),
-            OwnerVia::Token { .. } => None,
+            OwnerVia::Token { .. } | OwnerVia::Agent { .. } => None,
         }
     }
 }
@@ -143,6 +155,10 @@ pub async fn owner(
     keys: &AdminApiKeys,
     access: Access,
 ) -> Result<Owner, Box<Response>> {
+    if agent_bearer(headers, ctx) {
+        let agent = agent_caller(ctx, headers).await?;
+        return agent_owner(ctx, &agent.instance, access).await;
+    }
     let (user_id, via) = authenticate(headers, ctx, keys, access).await?;
     let pending = console_store(ctx)?
         .account_state(&user_id)
@@ -180,10 +196,78 @@ pub async fn owner(
             }
             tenant_id.clone()
         }
-        OwnerVia::Session { .. } => selected,
+        OwnerVia::Session { .. } | OwnerVia::Agent { .. } => selected,
     };
+    let role = role_in(ctx, &tenant, &user_id, needed, access).await?;
+    Ok(Owner {
+        tenant_id: tenant,
+        user_id,
+        role: Some(role),
+        via,
+    })
+}
+
+/// A bearer that is an engine-issued token for an agent DID. Such a caller
+/// is judged only as that agent, never by a session cookie sent alongside.
+fn agent_bearer(headers: &HeaderMap, ctx: &AuthCtx) -> bool {
+    let (Some(token), Some(jwt)) = (bearer_token(headers), ctx.jwt.as_ref()) else {
+        return false;
+    };
+    !token.starts_with(PAT_PREFIX)
+        && jwt
+            .verify::<AgentTokenClaims>(token)
+            .is_ok_and(|d| is_agent_did(&d.claims.sub))
+}
+
+/// The caller as `agent`, already verified live, for a route needing
+/// `access`: always in the agent's own tenant, with the role its membership
+/// row there gives it. Agents never pass [`Access::Owner`],
+/// [`Access::Account`], [`Access::Restore`] or [`Access::Member`].
+pub async fn agent_owner(
+    ctx: &AuthCtx,
+    agent: &AgentInstance,
+    access: Access,
+) -> Result<Owner, Box<Response>> {
+    let needed = match access {
+        Access::Read(_) | Access::Manage(_) | Access::Admin => access.role(),
+        _ => None,
+    }
+    .ok_or_else(|| fail(StatusCode::FORBIDDEN, "an agent cannot use this route"))?;
+    if agent.status != "active" {
+        return Err(fail(StatusCode::FORBIDDEN, "agent instance is not active"));
+    }
+    if lifecycle_block(console_store(ctx)?.as_ref(), &agent.tenant_id)
+        .await
+        .map_err(|e| internal("tenant state", e))?
+        .is_some()
+    {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "the agent's tenant is suspended",
+        ));
+    }
+    let role = role_in(ctx, &agent.tenant_id, &agent.did, needed, access).await?;
+    Ok(Owner {
+        tenant_id: agent.tenant_id.clone(),
+        user_id: agent.did.clone(),
+        role: Some(role.min(Role::Admin)),
+        via: OwnerVia::Agent {
+            did: agent.did.clone(),
+        },
+    })
+}
+
+/// `user`'s role in `tenant`, refused below `needed` or while the tenant's
+/// lifecycle blocks `access`.
+async fn role_in(
+    ctx: &AuthCtx,
+    tenant: &str,
+    user_id: &str,
+    needed: Role,
+    access: Access,
+) -> Result<Role, Box<Response>> {
     let store = console_store(ctx)?;
-    let role = effective_role(store.as_ref(), &tenant, &user_id)
+    let role = effective_role(store.as_ref(), tenant, user_id)
         .await
         .map_err(|e| internal("resolve role", e))?
         .ok_or_else(|| fail(StatusCode::FORBIDDEN, "not a member of that tenant"))?;
@@ -193,7 +277,7 @@ pub async fn owner(
             &format!("this needs the {} role", needed.as_str()),
         ));
     }
-    let blocked = lifecycle_block(store.as_ref(), &tenant)
+    let blocked = lifecycle_block(store.as_ref(), tenant)
         .await
         .map_err(|e| internal("tenant state", e))?;
     match blocked.as_deref() {
@@ -208,12 +292,7 @@ pub async fn owner(
         }
         _ => {}
     }
-    Ok(Owner {
-        tenant_id: tenant,
-        user_id,
-        role: Some(role),
-        via,
-    })
+    Ok(role)
 }
 
 /// [`owner`] plus the user's `auth_epoch`, for a write that grants access
@@ -226,6 +305,12 @@ pub async fn owner_at_epoch(
     access: Access,
 ) -> Result<(Owner, i64), Box<Response>> {
     let found = owner(headers, ctx, keys, access).await?;
+    if matches!(found.via, OwnerVia::Agent { .. }) {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "an agent cannot use this route",
+        ));
+    }
     let epoch = ctx
         .users
         .auth_epoch(&found.user_id)
