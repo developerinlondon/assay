@@ -486,6 +486,19 @@ impl TenancyStore for FailingStore {
     ) -> anyhow::Result<()> {
         self.inner.put_notification_prefs(user_id, prefs, now).await
     }
+    async fn messaging_default(&self, tenant_id: &str) -> anyhow::Result<Option<String>> {
+        self.inner.messaging_default(tenant_id).await
+    }
+    async fn put_messaging_default(
+        &self,
+        tenant_id: &str,
+        value: Option<&str>,
+        now: f64,
+    ) -> anyhow::Result<()> {
+        self.inner
+            .put_messaging_default(tenant_id, value, now)
+            .await
+    }
 }
 
 #[tokio::test]

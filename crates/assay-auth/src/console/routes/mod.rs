@@ -219,6 +219,14 @@ where
         )
         .route("/permissions/matrix", get(perm::matrix::view))
         .route(
+            "/permissions/messaging-policy",
+            get(perm::messaging_policy::get).put(perm::messaging_policy::put_default),
+        )
+        .route(
+            "/permissions/messaging-policy/locks",
+            put(perm::messaging_policy::put_lock),
+        )
+        .route(
             "/permissions/changes",
             get(perm::changes::list)
                 .post(perm::changes::stage)

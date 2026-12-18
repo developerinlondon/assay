@@ -194,6 +194,18 @@ pub async fn may_message(lab: &Lab, recipient: &str, sender: SubjectRef) -> bool
     )
 }
 
+pub async fn org_default(lab: &Lab, value: &str) {
+    let r = lab
+        .call(
+            "PUT",
+            "/api/permissions/messaging-policy",
+            Auth::Session(OWNER),
+            Some(json!({ "agent_messaging_default": value })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+}
+
 pub async fn grant(lab: &Lab, who: Auth<'_>, object: &str, subject: &str) -> StatusCode {
     lab.call(
         "POST",

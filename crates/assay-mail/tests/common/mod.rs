@@ -166,6 +166,10 @@ impl World {
             "definition agentid_group { relation member: agentid_agent }
              definition agentid_agent {
                  relation message_send: agentid_agent | agentid_group#member
+             }
+             definition agentid_org {
+                 relation messaging_lock_outbound: agentid_agent | agentid_group#member
+                 relation messaging_lock_inbound: agentid_agent | agentid_group#member
              }",
         )
         .expect("zanzibar schema")
@@ -353,6 +357,31 @@ impl World {
             .write_tuple(&tuple)
             .await
             .expect("write tuple");
+    }
+
+    /// The Org's `agent_messaging_default`, written straight to the store.
+    pub async fn org_default(&self, tenant: &str, value: &str) {
+        let store = self.auth.console.as_ref().expect("console store");
+        assay_auth::console::TenancyStore::put_messaging_default(
+            store.as_ref(),
+            tenant,
+            Some(value),
+            1.0,
+        )
+        .await
+        .expect("messaging default");
+    }
+
+    /// `relation` is `messaging_lock_outbound` or `messaging_lock_inbound`.
+    pub async fn lock(&self, tenant: &str, relation: &str, subject: SubjectRef) {
+        self.zanzibar
+            .write_tuple(&Tuple::direct(
+                ObjectRef::new("agentid_org", tenant),
+                relation,
+                subject,
+            ))
+            .await
+            .expect("write lock");
     }
 
     pub fn agent_subject(did: &str) -> SubjectRef {

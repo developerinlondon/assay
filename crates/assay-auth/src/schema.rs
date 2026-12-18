@@ -108,7 +108,9 @@ pub const MODULE_NAME: &str = "auth";
 /// V26: `claimed_by` and `claimed_at` on `auth.oidc_device_codes`, set when a
 ///      signed-in owner opens a device code, so the console can list the
 ///      requests waiting on that owner.
-pub const MIGRATION_VERSION: i32 = 26;
+/// V27: `auth.messaging_policy`, an Org's default for agent-to-agent
+///      messaging; no row means allow.
+pub const MIGRATION_VERSION: i32 = 27;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1283,6 +1285,23 @@ pub const SQLITE_DDL_V26_COLUMNS: &[(&str, &str)] = &[
     ),
 ];
 
+pub const PG_DDL_V27: &str = r#"
+CREATE TABLE IF NOT EXISTS auth.messaging_policy (
+    tenant_id               TEXT PRIMARY KEY,
+    agent_messaging_default TEXT NOT NULL,
+    updated_at              DOUBLE PRECISION NOT NULL
+);
+"#;
+
+pub const SQLITE_DDL_V27: &[(&str, &str)] = &[(
+    "messaging_policy",
+    "CREATE TABLE IF NOT EXISTS auth.messaging_policy (
+        tenant_id               TEXT PRIMARY KEY,
+        agent_messaging_default TEXT NOT NULL,
+        updated_at              REAL NOT NULL
+    )",
+)];
+
 pub const PG_DDL_V25: &str = r#"
 ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS created_by_tenant TEXT;
 ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS sent_to_email TEXT;
@@ -1328,7 +1347,7 @@ pub const SQLITE_DDL_V25: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 26] = [
+pub(crate) const PG_DDL_PACKS: [&str; 27] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1355,6 +1374,7 @@ pub(crate) const PG_DDL_PACKS: [&str; 26] = [
     crate::console::PG_DDL_PERM,
     PG_DDL_V25,
     PG_DDL_V26,
+    PG_DDL_V27,
 ];
 
 /// Postgres migration runner.
@@ -1506,6 +1526,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(crate::console::schema_v22::SQLITE_DDL_V22)
         .chain(crate::console::SQLITE_DDL_PERM)
         .chain(SQLITE_DDL_V25)
+        .chain(SQLITE_DDL_V27)
     {
         sqlx::query(stmt)
             .execute(pool)

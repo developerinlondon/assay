@@ -1,7 +1,6 @@
-//! The mail grant rule over `assay_auth::principal`: same tenant with the
-//! tenant's current owner on either side is allowed; otherwise zanzibar must hold
-//! `agentid_agent:<recipient-did>#message_send` for the sender's subject.
-//! A missing store, undefined namespace or backend error denies.
+//! The mail grant rule is `assay_auth::principal::messaging::decide`; this
+//! module gives it mail's shapes. A missing store, undefined namespace or
+//! backend error denies.
 
 use std::collections::HashMap;
 
@@ -9,10 +8,9 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 
 use assay_auth::AuthCtx;
-use assay_auth::console::tenancy::{Role, holds_own_tenant};
 use assay_auth::principal::CallerError;
+use assay_auth::principal::messaging::decide;
 use assay_auth::state::AdminApiKeys;
-use assay_auth::zanzibar::{CheckResult, Consistency, ObjectRef};
 
 pub use assay_auth::principal::{
     Principal, PrincipalKind, internal_issuer_asserts, parse_did, resolve_did, tenant_principals,
@@ -23,20 +21,7 @@ use crate::api::error::{ApiError, api_error, internal};
 pub const GRANT_OBJECT_TYPE: &str = assay_auth::principal::AGENT_TYPE;
 pub const GRANT_RELATION: &str = assay_auth::principal::MESSAGE_SEND;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Grant {
-    TenantOwner,
-    Tuple,
-}
-
-impl Grant {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Grant::TenantOwner => "tenant_owner",
-            Grant::Tuple => "tuple",
-        }
-    }
-}
+pub use assay_auth::principal::messaging::Grant;
 
 /// The authenticated caller as a principal, with mail's error shape.
 pub async fn caller_principal(
@@ -88,43 +73,39 @@ pub async fn authorize_send(
     sender: &Principal,
     recipient: &Principal,
 ) -> anyhow::Result<Option<Grant>> {
-    let human = [sender, recipient].into_iter().find(|p| p.is_owner());
-    if sender.tenant_id == recipient.tenant_id
-        && let Some(human) = human
-        && holds_own_tenant(auth.console.as_deref(), &human.tenant_id, Role::Owner).await?
-    {
-        return Ok(Some(Grant::TenantOwner));
-    }
-    let Some(zanzibar) = auth.zanzibar.as_ref() else {
-        return Ok(None);
-    };
-    let resource = ObjectRef::new(GRANT_OBJECT_TYPE, recipient.did.clone());
-    let verdict = zanzibar
-        .check(
-            &resource,
-            GRANT_RELATION,
-            &sender.subject(),
-            Consistency::Minimum,
-        )
-        .await?;
-    Ok(matches!(verdict, CheckResult::Allowed { .. }).then_some(Grant::Tuple))
+    Ok(decide(auth, sender, recipient).await?.grant())
 }
 
-/// DIDs of principals outside `sender`'s own tenant that zanzibar lets it
-/// message. Backend errors yield none: a directory must never list more than
-/// a send would accept.
-pub async fn granted_dids(auth: &AuthCtx, sender: &Principal) -> Vec<String> {
+/// DIDs of live principals outside `sender`'s own tenant that a send from
+/// `sender` would reach through a tuple, each re-checked with
+/// [`authorize_send`] so a lock never leaves one listed. Backend errors
+/// yield none: a directory must never list more than a send would accept.
+pub async fn granted_dids(auth: &AuthCtx, sender: &Principal) -> Vec<(Principal, Grant)> {
     let Some(zanzibar) = auth.zanzibar.as_ref() else {
         return Vec::new();
     };
-    match zanzibar
+    let objects = match zanzibar
         .lookup_resources(GRANT_OBJECT_TYPE, GRANT_RELATION, &sender.subject())
         .await
     {
-        Ok(objects) => objects.into_iter().map(|o| o.object_id).collect(),
+        Ok(objects) => objects,
         Err(e) => {
             tracing::warn!(error = %e, "mail directory: zanzibar lookup failed");
-            Vec::new()
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for o in objects {
+        let Ok(Some(peer)) = resolve_did(auth, &o.object_id).await else {
+            continue;
+        };
+        match authorize_send(auth, sender, &peer).await {
+            Ok(Some(grant)) => out.push((peer, grant)),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "mail directory: grant check failed; peer skipped")
+            }
         }
     }
+    out
 }

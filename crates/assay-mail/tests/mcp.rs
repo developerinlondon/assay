@@ -482,6 +482,7 @@ async fn whoami_names_the_stamped_instance_from_the_token() {
 #[tokio::test]
 async fn an_mcp_agent_exchanges_mail_with_its_owner_end_to_end() {
     let l = lab().await;
+    l.world.org_default("usr_a", "deny").await;
     let t = &l.agent.token;
 
     let dir = l.world.tool(t, "directory", json!({})).await;
@@ -563,6 +564,7 @@ async fn an_mcp_agent_exchanges_mail_with_its_owner_end_to_end() {
 #[tokio::test]
 async fn sending_to_a_peer_agent_needs_a_message_send_grant() {
     let l = lab().await;
+    l.world.org_default("usr_a", "deny").await;
     let t = &l.agent.token;
     let denied = l
         .world

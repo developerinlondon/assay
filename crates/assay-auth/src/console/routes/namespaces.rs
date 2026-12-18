@@ -18,6 +18,11 @@ definition agentid_service {
     relation consumer: agentid_agent | user | agentid_group#member
     permission use = consumer
 }
+
+definition agentid_org {
+    relation messaging_lock_outbound: agentid_agent | agentid_group#member
+    relation messaging_lock_inbound: agentid_agent | agentid_group#member
+}
 ";
 
 /// Returns the names it defined.

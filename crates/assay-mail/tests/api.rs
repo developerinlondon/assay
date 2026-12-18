@@ -259,6 +259,7 @@ async fn a_cross_tenant_tuple_grants_one_direction_only() {
 #[tokio::test]
 async fn agents_of_one_tenant_need_a_grant_but_the_owner_does_not() {
     let l = lab().await;
+    l.world.org_default("usr_a", "deny").await;
     let denied = l
         .world
         .send(Who::Token(&l.paul), json!({"to_did": l.ada, "body": "hey"}))
@@ -682,6 +683,7 @@ async fn every_state_change_lands_in_the_engine_event_outbox() {
 #[tokio::test]
 async fn directory_lists_exactly_who_the_caller_may_message() {
     let l = lab().await;
+    l.world.org_default("usr_a", "deny").await;
     let bob = l.world.add_agent("usr_b", "bob000000003", "Bob").await;
     let carol = l.world.add_agent("usr_c", "carol0000004", "Carol").await;
     l.world.allow(&bob, World::agent_subject(&l.paul)).await;

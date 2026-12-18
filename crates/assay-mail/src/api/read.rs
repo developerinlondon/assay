@@ -15,8 +15,7 @@ use super::flatten;
 use crate::events::{ACKED, READ, publish};
 use crate::ids::{is_ulid, now_secs};
 use crate::principal::{
-    Principal, PrincipalCache, authorize_send, caller_principal, granted_dids, resolve_did,
-    tenant_principals,
+    Principal, PrincipalCache, authorize_send, caller_principal, granted_dids, tenant_principals,
 };
 use crate::types::{
     AuditEntry, InboxCursor, MailCtx, STATE_ACKED, Stored, TASK_COMPLETED, TASK_FAILED,
@@ -418,14 +417,12 @@ pub(crate) async fn directory_as(
             }
         }
     }
-    for did in granted_dids(auth, caller).await {
-        if seen.contains(&did) {
+    for (peer, grant) in granted_dids(auth, caller).await {
+        if seen.contains(&peer.did) {
             continue;
         }
-        if let Ok(Some(peer)) = resolve_did(auth, &did).await {
-            seen.push(peer.did.clone());
-            principals.push(entry(auth, base, caller, &peer, "tuple").await);
-        }
+        seen.push(peer.did.clone());
+        principals.push(entry(auth, base, caller, &peer, grant.as_str()).await);
     }
     Ok(Json(json!({ "principals": principals })).into_response())
 }

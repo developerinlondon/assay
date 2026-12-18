@@ -1,5 +1,5 @@
 //! Persistence for tenant membership, invites, danger-zone confirmations,
-//! tenant state and notification preferences.
+//! tenant state, notification preferences and the messaging default.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -146,6 +146,16 @@ pub trait TenancyStore: Send + Sync + 'static {
         &self,
         user_id: &str,
         prefs: &Value,
+        now: f64,
+    ) -> anyhow::Result<()>;
+
+    /// The Org's stored `agent_messaging_default`; `None` when never set.
+    async fn messaging_default(&self, tenant_id: &str) -> anyhow::Result<Option<String>>;
+    /// `None` removes the row, which reads as the built-in default.
+    async fn put_messaging_default(
+        &self,
+        tenant_id: &str,
+        value: Option<&str>,
         now: f64,
     ) -> anyhow::Result<()>;
 }

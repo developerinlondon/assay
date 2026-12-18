@@ -13,6 +13,7 @@ use super::grants::{tuple_json, validated_tuple};
 use super::subjects::grant_object;
 use super::{Access, Owner, Reply, Scope, fail, flatten, internal, now_secs, owner, zanzibar};
 use crate::ctx::AuthCtx;
+use crate::principal::messaging::{DenyReason, Grant as MsgGrant, MessagingDecision};
 use crate::principal::{AGENT_TYPE, MESSAGE_SEND, SERVICE_CONSUMER, SERVICE_TYPE};
 use crate::state::AdminApiKeys;
 use crate::zanzibar::{CheckResult, Consistency, SubjectRef, Tuple, TupleFilter};
@@ -239,7 +240,10 @@ pub struct ExplainParams {
 }
 
 /// Owner only: whether `subject` holds `relation` on one of the tenant's
-/// objects, the tuples that grant it, and matching grants that expired.
+/// objects, the tuples that grant it, and matching grants that expired. For
+/// `message_send` between live principals, `decision` is the path mail takes;
+/// a lock, the owner rule or an allowing Org default sets `allowed` and
+/// `reason`, otherwise `reason` stays the tuple answer.
 pub async fn explain(
     State(ctx): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
@@ -285,6 +289,11 @@ async fn explain_inner(
     let owner_rule = p.relation == MESSAGE_SEND
         && subject.subject_type == crate::principal::USER_TYPE
         && subject.subject_id == owner.tenant_id;
+    let decision = if p.relation == MESSAGE_SEND {
+        messaging_decision(ctx, &object.object_id, &subject).await?
+    } else {
+        None
+    };
     let result = if owner_rule {
         CheckResult::Allowed {
             resolved_via: Vec::new(),
@@ -300,11 +309,51 @@ async fn explain_inner(
         CheckResult::Denied if !expired.is_empty() => (false, Vec::new(), "expired"),
         CheckResult::Denied => (false, Vec::new(), "no_tuple"),
     };
+    let (allowed, via, reason) = match decision {
+        None
+        | Some(MessagingDecision::Allow(MsgGrant::Tuple))
+        | Some(MessagingDecision::Deny(DenyReason::NoGrant | DenyReason::OrgDefaultDeny)) => {
+            (allowed, via, reason)
+        }
+        Some(d) => (d.grant().is_some(), Vec::new(), d.as_str()),
+    };
     let via: Vec<Value> = via.iter().map(|t| tuple_json(t, "in")).collect();
-    Ok(Json(
-        json!({ "allowed": allowed, "reason": reason, "resolved_via": via, "expired": expired }),
-    )
+    Ok(Json(json!({
+        "allowed": allowed,
+        "reason": reason,
+        "decision": decision.map(MessagingDecision::as_str),
+        "resolved_via": via,
+        "expired": expired,
+    }))
     .into_response())
+}
+
+/// The mail decision for a `message_send` question whose recipient and
+/// sender are both live principals; `None` for a group subject or anything
+/// that does not resolve.
+async fn messaging_decision(
+    ctx: &AuthCtx,
+    recipient_did: &str,
+    subject: &SubjectRef,
+) -> Result<Option<MessagingDecision>, Box<Response>> {
+    use crate::principal::{USER_TYPE, human_principal, resolve_did};
+    let lookup = |e| internal("resolve principal", e);
+    let Some(recipient) = resolve_did(ctx, recipient_did).await.map_err(lookup)? else {
+        return Ok(None);
+    };
+    let sender = match (subject.subject_type.as_str(), subject.is_direct()) {
+        (AGENT_TYPE, true) => resolve_did(ctx, &subject.subject_id).await,
+        (USER_TYPE, true) => human_principal(ctx, &subject.subject_id).await,
+        _ => return Ok(None),
+    }
+    .map_err(lookup)?;
+    let Some(sender) = sender else {
+        return Ok(None);
+    };
+    crate::principal::messaging::decide(ctx, &sender, &recipient)
+        .await
+        .map(Some)
+        .map_err(|e| internal("messaging decision", e))
 }
 
 /// The tenant an object belongs to: an agent or service DID, or a group's

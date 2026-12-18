@@ -510,6 +510,45 @@ macro_rules! tenancy_store_impl {
                 .context("auth.notification_prefs upsert")?;
                 Ok(())
             }
+
+            async fn messaging_default(&self, tenant_id: &str) -> Result<Option<String>> {
+                use sqlx::Row;
+                let row = sqlx::query(&$conv(
+                    "SELECT agent_messaging_default FROM auth.messaging_policy WHERE tenant_id = ?",
+                ))
+                .bind(tenant_id)
+                .fetch_optional(&self.pool)
+                .await
+                .context("auth.messaging_policy get")?;
+                Ok(row.map(|r| r.get("agent_messaging_default")))
+            }
+
+            async fn put_messaging_default(
+                &self,
+                tenant_id: &str,
+                value: Option<&str>,
+                now: f64,
+            ) -> Result<()> {
+                let sql = $conv(match value {
+                    Some(_) => {
+                        "INSERT INTO auth.messaging_policy
+                             (tenant_id, agent_messaging_default, updated_at)
+                         VALUES (?, ?, ?)
+                         ON CONFLICT (tenant_id) DO UPDATE
+                             SET agent_messaging_default = excluded.agent_messaging_default,
+                                 updated_at = excluded.updated_at"
+                    }
+                    None => "DELETE FROM auth.messaging_policy WHERE tenant_id = ?",
+                });
+                let mut q = sqlx::query(&sql).bind(tenant_id);
+                if let Some(v) = value {
+                    q = q.bind(v).bind(now);
+                }
+                q.execute(&self.pool)
+                    .await
+                    .context("auth.messaging_policy put")?;
+                Ok(())
+            }
         }
     };
 }

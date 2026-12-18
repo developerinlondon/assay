@@ -17,6 +17,8 @@ mod grant_flows;
 mod harness;
 #[path = "lifecycle/lab.rs"]
 mod lab;
+#[path = "console/messaging_policy.rs"]
+mod messaging_policy;
 
 use assay_auth::zanzibar::SubjectRef;
 use axum::http::StatusCode;

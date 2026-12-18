@@ -17,11 +17,17 @@ use super::subjects::{
 };
 use super::{Access, Reply, Scope, fail, flatten, internal, owner, zanzibar};
 use crate::ctx::AuthCtx;
-use crate::principal::{AGENT_TYPE, GROUP_TYPE, MEMBER_RELATION, MESSAGE_SEND, USER_TYPE};
+use crate::principal::messaging::{
+    LOCK_INBOUND, LOCK_OUTBOUND, ORG_TYPE, OrgDefault, locked, org_default,
+};
+use crate::principal::{
+    AGENT_TYPE, GROUP_TYPE, MEMBER_RELATION, MESSAGE_SEND, Principal, PrincipalKind, USER_TYPE,
+};
 use crate::state::AdminApiKeys;
 use crate::zanzibar::{MAX_DEPTH, ObjectRef, SubjectRef, ZanzibarStore};
 
 const TENANT_OWNER: &str = "tenant_owner";
+const ORG_DEFAULT: &str = "org_default";
 const DIRECT: &str = "direct";
 const OTHER: &str = "other";
 
@@ -144,13 +150,61 @@ async fn who_can_reach(ctx: &AuthCtx, tenant: &str, raw: &str, relation: &str) -
     } else {
         None
     };
+    let messaging = if relation == MESSAGE_SEND && scope == ObjectScope::Owned {
+        Some(messaging_overlay(ctx, z.as_ref(), tenant, &object, &subjects).await?)
+    } else {
+        None
+    };
     Ok(Json(json!({
         "object": object.render(),
         "relation": relation,
         "subjects": subjects,
         "expand": tree,
+        "messaging": messaging,
     }))
     .into_response())
+}
+
+/// What mail adds to the tuples for one of the Org's agents: the Org
+/// default for its other agents, whether the recipient is locked inbound,
+/// and which listed agent subjects are locked outbound.
+async fn messaging_overlay(
+    ctx: &AuthCtx,
+    z: &dyn ZanzibarStore,
+    tenant: &str,
+    object: &ObjectRef,
+    subjects: &[Value],
+) -> Result<Value, Box<Response>> {
+    let fault = |e| internal("messaging lock check", e);
+    let default = org_default(ctx, tenant).await.map_err(fault)?;
+    let as_principal = |did: &str| {
+        crate::principal::parse_did(did).map(|(t, _)| Principal {
+            did: did.to_string(),
+            tenant_id: t.to_string(),
+            kind: PrincipalKind::Agent,
+            name: String::new(),
+        })
+    };
+    let recipient_locked = match as_principal(&object.object_id) {
+        Some(p) => locked(z, &p, LOCK_INBOUND).await.map_err(fault)?,
+        None => false,
+    };
+    let mut outbound = Vec::new();
+    for s in subjects.iter().filter_map(|s| s["subject"].as_str()) {
+        let Some(did) = s.strip_prefix(&format!("{AGENT_TYPE}:")) else {
+            continue;
+        };
+        if let Some(p) = as_principal(did)
+            && locked(z, &p, LOCK_OUTBOUND).await.map_err(fault)?
+        {
+            outbound.push(s.to_string());
+        }
+    }
+    Ok(json!({
+        "agent_messaging_default": default.as_str(),
+        "recipient_locked_inbound": recipient_locked,
+        "sender_locked_outbound": outbound,
+    }))
 }
 
 /// Groups that contain `subject`, each with the trail from the subject up.
@@ -208,8 +262,9 @@ async fn what_can_do(ctx: &AuthCtx, tenant: &str, raw: &str) -> Reply {
     let z = zanzibar(ctx)?;
     let mut paths = Paths::new();
     grants_of(z.as_ref(), &subject, vec![DIRECT.to_string()], &mut paths).await?;
-    for (group, trail) in containing_groups(z.as_ref(), &subject).await? {
-        grants_of(z.as_ref(), &group, trail, &mut paths).await?;
+    let groups = containing_groups(z.as_ref(), &subject).await?;
+    for (group, trail) in &groups {
+        grants_of(z.as_ref(), group, trail.clone(), &mut paths).await?;
     }
     let mut enforced: Vec<String> = Vec::new();
     if subject.is_direct() {
@@ -229,9 +284,20 @@ async fn what_can_do(ctx: &AuthCtx, tenant: &str, raw: &str) -> Reply {
     }
     let mut implicit = Vec::new();
     match subject.subject_type.as_str() {
-        AGENT_TYPE => implicit.push(json!({
-            "object": format!("{USER_TYPE}:{tenant}"), "relation": MESSAGE_SEND, "via": [[TENANT_OWNER]],
-        })),
+        AGENT_TYPE => {
+            implicit.push(json!({
+                "object": format!("{USER_TYPE}:{tenant}"), "relation": MESSAGE_SEND, "via": [[TENANT_OWNER]],
+            }));
+            let default = org_default(ctx, tenant)
+                .await
+                .map_err(|e| internal("read messaging default", e))?;
+            implicit.push(json!({
+                "object": format!("{AGENT_TYPE}:*"), "relation": MESSAGE_SEND, "via": [[ORG_DEFAULT]],
+                "agent_messaging_default": default.as_str(),
+                "allowed": default == OrgDefault::Allow,
+                "note": "agents of the Org message each other unless its default is deny or a lock applies",
+            }));
+        }
         USER_TYPE => implicit.push(json!({
             "object": format!("{AGENT_TYPE}:*"), "relation": MESSAGE_SEND, "via": [[TENANT_OWNER]],
             "note": "the owner may message every agent of the tenant",
@@ -250,8 +316,39 @@ async fn what_can_do(ctx: &AuthCtx, tenant: &str, raw: &str) -> Reply {
             })
         })
         .collect();
-    Ok(
-        Json(json!({ "subject": subject.render(), "grants": grants, "implicit": implicit }))
-            .into_response(),
-    )
+    let locks = messaging_locks(z.as_ref(), tenant, &subject, &groups).await?;
+    Ok(Json(json!({
+        "subject": subject.render(),
+        "grants": grants,
+        "implicit": implicit,
+        "messaging_locks": locks,
+    }))
+    .into_response())
+}
+
+/// The Org's messaging locks that bind `subject`: on it directly, or on a
+/// group it is in, with the trail.
+async fn messaging_locks(
+    z: &dyn ZanzibarStore,
+    tenant: &str,
+    subject: &SubjectRef,
+    groups: &[(SubjectRef, Vec<String>)],
+) -> Result<Vec<Value>, Box<Response>> {
+    let org = ObjectRef::new(ORG_TYPE, tenant);
+    let mut paths = Paths::new();
+    for t in all_tuples(z, object_filter(&org, None)).await? {
+        let holder = t.subject();
+        if holder == *subject {
+            add(&mut paths, t.relation.clone(), vec![DIRECT.to_string()]);
+        }
+        for (group, trail) in groups {
+            if holder == *group {
+                add(&mut paths, t.relation.clone(), trail.clone());
+            }
+        }
+    }
+    Ok(paths
+        .into_iter()
+        .map(|(relation, via)| json!({ "object": org.render(), "relation": relation, "via": via }))
+        .collect())
 }

@@ -157,6 +157,7 @@ async fn a_human_sender_is_checked_as_a_user_subject() {
 #[tokio::test]
 async fn sends_and_refusals_land_in_the_senders_tenant_feed() {
     let l = lab().await;
+    l.world.org_default("usr_a", "deny").await;
     for _ in 0..2 {
         let r = l
             .world

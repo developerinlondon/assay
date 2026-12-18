@@ -75,6 +75,7 @@ async fn messaging_peer_writes_both_directions_and_expires() {
 #[tokio::test]
 async fn explain_finds_the_expiry_behind_a_hundred_other_grants() {
     let l = console_lab().await;
+    org_default(&l, "deny").await;
     let a = l.agent(OWNER, "ada", 1).await;
     let b = l.agent(OWNER, "bob", 3).await;
     let z = l.ctx.zanzibar.as_ref().unwrap();
@@ -102,6 +103,7 @@ async fn explain_finds_the_expiry_behind_a_hundred_other_grants() {
 #[tokio::test]
 async fn explain_is_owner_only_and_names_the_path_or_the_expiry() {
     let l = console_lab().await;
+    org_default(&l, "deny").await;
     let a = l.agent(OWNER, "ada", 1).await;
     let b = l.agent(OWNER, "bob", 3).await;
     assert_eq!(

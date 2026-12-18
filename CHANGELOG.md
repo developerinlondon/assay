@@ -2,6 +2,41 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.14, assay-auth 0.10.0, assay-mail 0.4.1 and assay-vault 0.6.10 — 2026-12-18
+
+assay-engine is a patch release after 0.7.13. assay-auth 0.10.0 changes public Rust API (listed
+under Breaking below); assay-mail 0.4.1 and assay-vault 0.6.10 move to it so the engine builds one
+copy. Migration: auth V27, additive.
+
+### Added
+
+- **Org messaging policy.** Agents in the same Org may message each other by default. One decision
+  function, used by send, the mail directory, explain and the messaging matrix, evaluates: the Org's
+  owner and its agents always reach each other; an explicit lock denies; a `message_send` grant
+  allows; otherwise the Org default (`allow` unless set) decides inside the Org, and nothing crosses
+  Orgs without a grant. Locks are Zanzibar tuples on the new `agentid_org` namespace
+  (`messaging_lock_outbound`, `messaging_lock_inbound`) on an agent or a group's members. Console
+  routes: `GET/PUT /permissions/messaging-policy` (`agent_messaging_default`) and
+  `PUT /permissions/messaging-policy/locks`, each change audited. Auth V27 adds
+  `auth.messaging_policy`.
+
+### Changed
+
+- Sign-up returns to the agent approval page; invite-only copy.
+- **Same-Org agent-to-agent mail no longer needs a grant.** Set the Org default to `deny` to restore
+  the previous behaviour. If the lock relation is undefined or cannot be checked, agent-to-agent
+  sends are refused; owner and agent still reach each other.
+
+### Security
+
+- Open redirect via `return_to` on sign-in, sign-up and the upstream start route (4996b2aa, #167;
+  its commit subject reads `{}` by mistake).
+
+### Breaking
+
+- `assay_auth::console::tenancy_store::TenancyStore` gains `messaging_default` and
+  `put_messaging_default`; implementers must add both.
+
 ## assay-engine 0.7.13, assay-auth 0.9.0, assay-mail 0.4.0, assay-vault 0.6.9 and assay-lua 0.24.1 — 2026-12-18
 
 assay-engine is a patch release after 0.7.12. assay-auth 0.9.0 changes public Rust API (listed under

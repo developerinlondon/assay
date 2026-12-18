@@ -737,6 +737,8 @@ async fn claim_leaves_no_tenant_settings(
          VALUES ('usr_claim_cfg', 1, 1.0)",
         "INSERT INTO auth.grant_request_blocks (tenant_id, blocked_tenant, created_at)
          VALUES ('usr_claim_cfg', 'usr_store01', 1.0)",
+        "INSERT INTO auth.messaging_policy (tenant_id, agent_messaging_default, updated_at)
+         VALUES ('usr_claim_cfg', 'deny', 1.0)",
     ] {
         exec(stmt).await;
     }
@@ -748,6 +750,7 @@ async fn claim_leaves_no_tenant_settings(
         ("audit sink", "audit_sinks"),
         ("audit settings", "audit_settings"),
         ("grant request blocks", "grant_request_blocks"),
+        ("messaging policy", "messaging_policy"),
     ] {
         assert!(revoked.contains(&(label, 1)), "{label}: {revoked:?}");
         let left = count(&format!(

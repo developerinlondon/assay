@@ -138,6 +138,10 @@ const REVOKE: &[(&str, &str)] = &[
         "grant request blocks",
         "DELETE FROM auth.grant_request_blocks WHERE tenant_id = :u",
     ),
+    (
+        "messaging policy",
+        "DELETE FROM auth.messaging_policy WHERE tenant_id = :u",
+    ),
 ];
 
 /// Runs first: the row lock it takes makes a login that checks the epoch

@@ -1,6 +1,7 @@
-//! The messaging matrix: who may message whom, resolved from the same
-//! tuples `authorize_send` checks, with the audit trail's last grant per
-//! pair for the cell tooltip.
+//! The messaging matrix: the `message_send` tuples between the tenant's
+//! agents, with the audit trail's last grant per pair for the cell tooltip,
+//! and `messaging`, what mail's own decision answers for every ordered pair
+//! of active agents (the Org default and locks included).
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -13,7 +14,8 @@ use super::model::{Directory, Via};
 use crate::console::routes::{Access, Reply, Scope, console_store, flatten, internal, owner};
 use crate::console::store::AuditQuery;
 use crate::ctx::AuthCtx;
-use crate::principal::AGENT_TYPE;
+use crate::principal::messaging::{decide, org_default};
+use crate::principal::{AGENT_TYPE, resolve_did};
 use crate::state::AdminApiKeys;
 
 const HISTORY_ROWS: i64 = 1000;
@@ -133,10 +135,12 @@ async fn view_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         )
     });
     let n = dir.agents.len();
+    let messaging = effective(ctx, &o.tenant_id, &dir).await?;
     Ok(Json(json!({
         "agents": agents,
         "teams": teams,
         "edges": edges,
+        "messaging": messaging,
         "stats": {
             "agents": n,
             "directed_pairs": n * n.saturating_sub(1),
@@ -145,4 +149,33 @@ async fn view_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         },
     }))
     .into_response())
+}
+
+/// Mail's decision for every ordered pair of agents send would resolve.
+async fn effective(ctx: &AuthCtx, tenant: &str, dir: &Directory) -> Result<Value, Box<Response>> {
+    let default = org_default(ctx, tenant)
+        .await
+        .map_err(|e| internal("read messaging default", e))?;
+    let mut principals = Vec::new();
+    for a in dir.agents.iter().filter(|a| a.active()) {
+        let live = resolve_did(ctx, &a.instance.did)
+            .await
+            .map_err(|e| internal("resolve agent", e))?;
+        principals.extend(live);
+    }
+    let mut pairs = Vec::new();
+    for from in &principals {
+        for to in principals.iter().filter(|p| p.did != from.did) {
+            let d = decide(ctx, from, to)
+                .await
+                .map_err(|e| internal("messaging decision", e))?;
+            pairs.push(json!({
+                "from": from.did,
+                "to": to.did,
+                "allowed": d.grant().is_some(),
+                "path": d.as_str(),
+            }));
+        }
+    }
+    Ok(json!({ "agent_messaging_default": default.as_str(), "pairs": pairs }))
 }

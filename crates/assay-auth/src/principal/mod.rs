@@ -14,6 +14,9 @@ use crate::state::AdminApiKeys;
 #[cfg(feature = "auth-zanzibar")]
 use crate::zanzibar::SubjectRef;
 
+#[cfg(feature = "auth-zanzibar")]
+pub mod messaging;
+
 pub const AGENT_TYPE: &str = "agentid_agent";
 pub const USER_TYPE: &str = "user";
 pub const GROUP_TYPE: &str = "agentid_group";

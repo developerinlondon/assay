@@ -3,6 +3,8 @@
 //! grant held through a group.
 
 mod common;
+#[path = "grants/messaging_policy.rs"]
+mod messaging_policy;
 
 use assay_auth::zanzibar::{ObjectRef, SubjectRef, Tuple};
 use assay_mail::outbound::{Guard, SecretBox};
