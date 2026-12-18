@@ -37,6 +37,7 @@ forward!(OrgScreensStore, org_screens, "Org screens" {
     fn links_touching(&self, tenant_id: &str) -> Vec<OrgLink>;
     fn put_link(&self, link: &OrgLink) -> ();
     fn delete_link(&self, tenant_id: &str, peer_id: &str) -> u64;
+    fn purge_org(&self, tenant_id: &str, now: f64) -> ();
     fn list_blocks(&self, tenant_id: &str) -> Vec<(String, f64)>;
     fn invite_by_hash(&self, code_hash: &str) -> Option<Invite>;
     fn create_join_code(&self, code: &JoinCode) -> ();

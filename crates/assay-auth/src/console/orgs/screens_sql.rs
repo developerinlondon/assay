@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use super::screens::{
-    AgentJoin, JOIN_PENDING, JoinCode, OrgLink, OrgScreensStore, Redeemed, ServiceListing,
+    AgentJoin, JOIN_PENDING, JOIN_REJECTED, JoinCode, OrgLink, OrgScreensStore, Redeemed,
+    ServiceListing,
 };
 use crate::console::tenancy_store::Invite;
 
@@ -137,6 +138,44 @@ macro_rules! org_screens_impl {
                 .await
                 .context("auth.org_links delete")?;
                 Ok(res.rows_affected())
+            }
+
+            async fn purge_org(&self, tenant_id: &str, now: f64) -> Result<()> {
+                let mut tx = self.pool.begin().await.context("begin purge org")?;
+                sqlx::query(&$conv(
+                    "DELETE FROM auth.org_links WHERE tenant_id = ? OR peer_id = ?",
+                ))
+                .bind(tenant_id)
+                .bind(tenant_id)
+                .execute(&mut *tx)
+                .await
+                .context("auth.org_links purge")?;
+                sqlx::query(&$conv(
+                    "UPDATE auth.agent_join_codes SET revoked_at = ?
+                     WHERE tenant_id = ? AND revoked_at IS NULL",
+                ))
+                .bind(now)
+                .bind(tenant_id)
+                .execute(&mut *tx)
+                .await
+                .context("auth.agent_join_codes purge")?;
+                sqlx::query(&$conv(
+                    "UPDATE auth.agent_joins SET status = ?, decided_by = 'engine', decided_at = ?
+                     WHERE tenant_id = ? AND status = ?",
+                ))
+                .bind(JOIN_REJECTED)
+                .bind(now)
+                .bind(tenant_id)
+                .bind(JOIN_PENDING)
+                .execute(&mut *tx)
+                .await
+                .context("auth.agent_joins purge")?;
+                sqlx::query(&$conv("DELETE FROM auth.tenants WHERE tenant_id = ?"))
+                    .bind(tenant_id)
+                    .execute(&mut *tx)
+                    .await
+                    .context("auth.tenants purge")?;
+                tx.commit().await.context("commit purge org")
             }
 
             async fn list_blocks(&self, tenant_id: &str) -> Result<Vec<(String, f64)>> {

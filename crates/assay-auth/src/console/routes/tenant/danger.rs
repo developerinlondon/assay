@@ -435,7 +435,8 @@ pub async fn purge_due(ctx: &AuthCtx) -> anyhow::Result<usize> {
     Ok(purged)
 }
 
-/// Revoke the tenant's agents, drop its groups and their tuples and its
+/// Revoke the tenant's agents, drop its groups and their tuples, its
+/// Org links and join codes, and its
 /// messaging policy, close invites, and mark it deleted. Accounts stay.
 /// `false` when the claim fails: the deletion was cancelled or someone else
 /// is purging it.
@@ -458,6 +459,9 @@ pub async fn purge_tenant(ctx: &AuthCtx, due: TenantState) -> anyhow::Result<boo
         .map_err(flat)?;
     for i in store.list_invites(&tenant).await? {
         store.revoke_invite(&tenant, &i.id, now).await?;
+    }
+    if let Some(orgs) = store.org_screens() {
+        orgs.purge_org(&tenant, now).await?;
     }
     store
         .put_tenant_state(&TenantState {

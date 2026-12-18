@@ -14,7 +14,7 @@ async fn new_code(l: &Lab, user: &str, org: &str, body: Value) -> Reply {
     as_in(l, user, org, "POST", "/api/agent-joins/codes", Some(body)).await
 }
 
-async fn code(l: &Lab, org: &str, max_uses: i64) -> (String, String) {
+pub(super) async fn code(l: &Lab, org: &str, max_uses: i64) -> (String, String) {
     let r = new_code(l, OWNER, org, json!({ "max_uses": max_uses })).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     (
@@ -37,7 +37,7 @@ async fn redeem(l: &Lab, body: Value) -> Reply {
         .await
 }
 
-async fn ask(l: &Lab, code: &str, seed: u8) -> Reply {
+pub(super) async fn ask(l: &Lab, code: &str, seed: u8) -> Reply {
     let key = SigningKey::from_bytes(&[seed; 32]);
     redeem(l, request(code, &key, code)).await
 }
@@ -47,7 +47,7 @@ async fn agent_count(l: &Lab, org: &str) -> i64 {
     r.body["agent_count"].as_i64().unwrap()
 }
 
-async fn join_status(l: &Lab, id: &str) -> Value {
+pub(super) async fn join_status(l: &Lab, id: &str) -> Value {
     l.call("GET", &format!("/api/agent-joins/{id}"), Auth::None, None)
         .await
         .body
@@ -161,7 +161,7 @@ async fn a_join_waits_for_an_admin_pg() {
     a_join_waits_for_an_admin(true).await;
 }
 
-async fn exec(l: &Lab, sql: &str) {
+pub(super) async fn exec(l: &Lab, sql: &str) {
     #[cfg(feature = "backend-postgres")]
     if let Some(db) = &l.pg {
         sqlx::query(sql).execute(&db.pool).await.unwrap();

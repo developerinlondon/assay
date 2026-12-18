@@ -3,6 +3,7 @@
 //! and blocks stop proposals; members read, admins act; nobody outside an
 //! Org reaches any of it.
 
+use super::agent_joins::{ask, code, exec, join_status};
 use super::lab::{Auth, Lab, OWNER, Reply, STRANGER, TestState, public};
 use super::orgs::{create, join_org};
 use super::{THIRD, as_in, with_third_on};
@@ -309,7 +310,7 @@ async fn services_are_published_and_listed_pg() {
     services_are_published_and_listed(true).await;
 }
 
-async fn did_document(l: &Lab, did: &str) -> Value {
+async fn resolve(l: &Lab, did: &str) -> (StatusCode, Vec<u8>) {
     let path = did
         .trim_start_matches("did:web:agentid.rs:")
         .replace(':', "/");
@@ -325,8 +326,17 @@ async fn did_document(l: &Lab, did: &str) -> Value {
         .body(Body::empty())
         .unwrap();
     let resp = publisher.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap()
+    let status = resp.status();
+    (
+        status,
+        to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec(),
+    )
+}
+
+async fn did_document(l: &Lab, did: &str) -> Value {
+    let (status, body) = resolve(l, did).await;
+    assert_eq!(status, StatusCode::OK);
+    serde_json::from_slice(&body).unwrap()
 }
 
 async fn profiles_and_member_of(pg: bool) {
@@ -478,4 +488,75 @@ async fn an_invite_previews_until_used_sqlite() {
 #[tokio::test]
 async fn an_invite_previews_until_used_pg() {
     an_invite_previews_until_used(true).await;
+}
+
+async fn a_deleted_org_leaves_nothing_behind(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let acme = create(&l, OWNER, "Acme").await;
+    let beta = create(&l, STRANGER, "Beta").await;
+    propose(&l, OWNER, &acme, &beta, "agents").await;
+    let acme_did = format!("did:web:agentid.rs:{acme}");
+    let r = propose(&l, STRANGER, &beta, &acme_did, "humans").await;
+    assert_eq!(r.body["status"], "active", "{:?}", r.body);
+    let r = add_service(&l, OWNER, &acme, "board", 54).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let service = format!("{acme_did}:board");
+    let (_, unused) = code(&l, &acme, 5).await;
+    let (_, asked) = code(&l, &acme, 1).await;
+    let pending = ask(&l, &asked, 55).await;
+    assert_eq!(pending.status, StatusCode::ACCEPTED, "{:?}", pending.body);
+    let join = pending.body["id"].as_str().unwrap().to_string();
+    assert_eq!(resolve(&l, &acme_did).await.0, StatusCode::OK);
+
+    let path = format!("/api/orgs/{acme}");
+    let r = l
+        .call("DELETE", &path, Auth::Session(OWNER), Some(json!({})))
+        .await;
+    let token = r.body["confirm_token"].as_str().unwrap().to_string();
+    let r = as_in(
+        &l,
+        OWNER,
+        &acme,
+        "POST",
+        "/api/danger/delete-tenant/confirm",
+        Some(json!({ "confirm_token": token })),
+    )
+    .await;
+    assert!(r.status.is_success(), "{:?}", r.body);
+    exec(&l, "UPDATE auth.tenant_state SET delete_after = 1").await;
+    let purged = assay_auth::console::routes::tenant::danger::purge_due(&l.ctx)
+        .await
+        .unwrap();
+    assert_eq!(purged, 1);
+
+    assert!(
+        link_with(&links(&l, STRANGER, &beta).await, &acme).is_none(),
+        "the peer no longer sees the link"
+    );
+    let r = as_in(
+        &l,
+        STRANGER,
+        &beta,
+        "GET",
+        "/api/org-services/directory",
+        None,
+    )
+    .await;
+    assert!(!has_did(&r.body["services"], &service), "{:?}", r.body);
+    assert_eq!(ask(&l, &unused, 56).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(join_status(&l, &join).await["status"], "rejected");
+    assert_eq!(resolve(&l, &acme_did).await.0, StatusCode::NOT_FOUND);
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn a_deleted_org_leaves_nothing_behind_sqlite() {
+    a_deleted_org_leaves_nothing_behind(false).await;
+}
+
+#[tokio::test]
+async fn a_deleted_org_leaves_nothing_behind_pg() {
+    a_deleted_org_leaves_nothing_behind(true).await;
 }
