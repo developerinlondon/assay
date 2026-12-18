@@ -35,9 +35,21 @@ const FAULT_BODY_LIMIT: usize = 64 * 1024;
 /// Log a server-side failure at ERROR under a short reference the caller can
 /// quote back to the operator, and return that reference.
 pub(crate) fn log_fault(context: &str, error: &dyn std::fmt::Display) -> String {
-    let reference = format!("{:08x}", rand::random::<u32>());
+    let reference = new_reference();
     let error = format!("{error:#}");
     tracing::error!(reference = %reference, context, error, "request failed");
+    reference
+}
+
+fn new_reference() -> String {
+    format!("{:08x}", rand::random::<u32>())
+}
+
+/// Log a refused request (not a server fault) at WARN under a reference,
+/// and return that reference.
+pub(crate) fn log_refusal(context: &str, code: &str) -> String {
+    let reference = new_reference();
+    tracing::warn!(reference = %reference, context, error = code, "request refused");
     reference
 }
 

@@ -194,6 +194,15 @@ pub(super) async fn harness_with(idp: &Idp, trust_email: bool) -> Harness {
 /// `auto_provision = false` is the invite-only regime: upstream sign-in only
 /// reaches accounts that already exist.
 pub(super) async fn harness_opts(idp: &Idp, trust_email: bool, auto_provision: bool) -> Harness {
+    harness_cfg(idp, trust_email, auto_provision, false).await
+}
+
+pub(super) async fn harness_cfg(
+    idp: &Idp,
+    trust_email: bool,
+    auto_provision: bool,
+    invite_required: bool,
+) -> Harness {
     let pool = super::setup_sqlite().await;
     let provider = OidcProviderConfig::new(
         PUBLIC_URL,
@@ -206,7 +215,8 @@ pub(super) async fn harness_opts(idp: &Idp, trust_email: bool, auto_provision: b
         SqliteOidcConsentStore::new(pool.clone()).into_dyn(),
         SqliteOidcUpstreamStateStore::new(pool.clone()).into_dyn(),
     )
-    .with_auto_provision(auto_provision);
+    .with_auto_provision(auto_provision)
+    .with_upstream_signup_invite_required(invite_required);
     let registry = OidcRegistry::new();
     registry
         .add(
@@ -246,7 +256,7 @@ pub(super) async fn harness_opts(idp: &Idp, trust_email: bool, auto_provision: b
     Harness { app, ctx, pool }
 }
 
-async fn get(app: &Router, uri: &str, cookie: Option<&str>) -> Reply {
+pub(super) async fn get(app: &Router, uri: &str, cookie: Option<&str>) -> Reply {
     let mut req = Request::get(uri);
     if let Some(c) = cookie {
         req = req.header(header::COOKIE, c);

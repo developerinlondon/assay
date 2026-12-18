@@ -68,6 +68,29 @@ pub async fn authorize_get(
     peer: super::mcp::PeerIp,
     Query(req): Query<AuthorizeRequest>,
 ) -> Response {
+    authorize(ctx, headers, peer, req, authz::LoginNotice::default()).await
+}
+
+/// The routed `/authorize`: [`authorize_get`] plus the upstream sign-in error
+/// to show on the login form.
+pub(crate) async fn authorize_routed(
+    State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
+    peer: super::mcp::PeerIp,
+    Query(req): Query<AuthorizeRequest>,
+    notice: Result<Query<authz::LoginNotice>, axum::extract::rejection::QueryRejection>,
+) -> Response {
+    let notice = notice.map(|q| q.0).unwrap_or_default();
+    authorize(ctx, headers, peer, req, notice).await
+}
+
+async fn authorize(
+    ctx: AuthCtx,
+    headers: HeaderMap,
+    peer: super::mcp::PeerIp,
+    req: AuthorizeRequest,
+    notice: authz::LoginNotice,
+) -> Response {
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
         None => return server_misconfigured("oidc_provider is not enabled"),
@@ -102,10 +125,19 @@ pub async fn authorize_get(
     };
     match authz::validate_for(&req, &client, agent_flow) {
         AuthorizeValidation::Ok { scopes } if agent_flow => {
-            agent_authorize(ctx.clone(), &headers, req, client, scopes, may_redirect).await
+            agent_authorize(
+                ctx.clone(),
+                &headers,
+                req,
+                client,
+                scopes,
+                may_redirect,
+                &notice,
+            )
+            .await
         }
         AuthorizeValidation::Ok { scopes } => {
-            authorize_post_validate(ctx.clone(), &headers, req, client, scopes).await
+            authorize_post_validate(ctx.clone(), &headers, req, client, scopes, &notice).await
         }
         AuthorizeValidation::Fatal { reason } => error_html(StatusCode::BAD_REQUEST, &reason),
         AuthorizeValidation::Redirect { error, description } if may_redirect => {
@@ -173,6 +205,7 @@ async fn agent_authorize(
     client: super::types::OidcClient,
     scopes: Vec<String>,
     may_redirect: bool,
+    notice: &authz::LoginNotice,
 ) -> Response {
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return server_misconfigured("oidc_provider is not enabled");
@@ -197,7 +230,7 @@ async fn agent_authorize(
     };
     let Some(session) = session else {
         let original = rebuild_authorize_url(&ctx, &req);
-        return Redirect::to(&authz::return_to_for(&original)).into_response();
+        return Redirect::to(&authz::login_url(&original, notice)).into_response();
     };
     let resume = encode_resume(&req);
     let mut response = super::mcp::consent::render_for_authorize(
@@ -226,6 +259,7 @@ async fn authorize_post_validate(
     req: AuthorizeRequest,
     client: super::types::OidcClient,
     scopes: Vec<String>,
+    notice: &authz::LoginNotice,
 ) -> Response {
     // Resolve the session cookie.
     let session_id = parse_cookie(headers, crate::session::SESSION_COOKIE);
@@ -240,7 +274,7 @@ async fn authorize_post_validate(
     // No session → redirect to login with the original URL stashed.
     let Some(session) = session else {
         let original = rebuild_authorize_url(&ctx, &req);
-        return Redirect::to(&authz::return_to_for(&original)).into_response();
+        return Redirect::to(&authz::login_url(&original, notice)).into_response();
     };
 
     // Authenticated. Decide whether consent is required.
@@ -1548,16 +1582,27 @@ fn append_clear_signup_invite_cookie(response: &mut Response, public_url: &url::
 }
 
 fn with_error_param(target: &str, error: &str) -> String {
+    with_query_param(target, "error", error)
+}
+
+fn with_query_param(target: &str, key: &str, value: &str) -> String {
     let sep = if target.contains('?') { '&' } else { '?' };
-    format!("{target}{sep}error={error}")
+    format!("{target}{sep}{key}={value}")
 }
 
 fn invite_required_response(return_to: Option<&str>) -> Response {
+    let reference = crate::error::log_refusal("upstream sign-in", "invite_required");
     match return_to {
-        Some(target) => Redirect::to(&with_error_param(target, "invite_required")).into_response(),
+        Some(target) => {
+            let target = with_error_param(target, "invite_required");
+            let target = with_query_param(&target, "error_reference", &reference);
+            Redirect::to(&target).into_response()
+        }
         None => error_html(
             StatusCode::FORBIDDEN,
-            "A valid invite code is required to create a new account.",
+            &format!(
+                "A valid invite code is required to create a new account. Reference: {reference}"
+            ),
         ),
     }
 }

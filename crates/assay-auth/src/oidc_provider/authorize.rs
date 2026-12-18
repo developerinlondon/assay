@@ -50,6 +50,14 @@ pub struct AuthorizeRequest {
     pub resource: Option<String>,
 }
 
+/// What the upstream callback appends to the authorize URL when a sign-in
+/// ended in an error; only carried on to the login form, never acted on.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct LoginNotice {
+    pub error: Option<String>,
+    pub error_reference: Option<String>,
+}
+
 /// Validation outcome for an authorize request before any DB write.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AuthorizeValidation {
@@ -206,6 +214,27 @@ pub fn redirect_with_error(
 /// RFC 9207: name the issuer on every authorization response.
 pub fn append_iss(redirect: &str, issuer: &str) -> String {
     format!("{redirect}&iss={}", url_encode(issuer))
+}
+
+/// Login URL for a request with no session. An upstream sign-in error rides
+/// along as a code of letters and underscores and a short hex reference;
+/// anything else is dropped so no caller text reaches the login page.
+pub(crate) fn login_url(authorize_url: &str, notice: &LoginNotice) -> String {
+    let mut url = return_to_for(authorize_url);
+    let code = notice.error.as_deref().filter(|c| {
+        !c.is_empty() && c.len() <= 40 && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+    });
+    if let Some(code) = code {
+        url.push_str(&format!("&error={code}"));
+        let reference = notice
+            .error_reference
+            .as_deref()
+            .filter(|r| (1..=16).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit()));
+        if let Some(reference) = reference {
+            url.push_str(&format!("&error_reference={reference}"));
+        }
+    }
+    url
 }
 
 pub fn return_to_for(authorize_url: &str) -> String {
@@ -433,5 +462,37 @@ mod tests {
         assert!(r.starts_with("/auth/login?return_to="));
         // Make sure it round-trips cleanly through a percent-decoder.
         assert!(r.contains("%3F"));
+    }
+
+    fn req_with(error: Option<&str>, reference: Option<&str>) -> LoginNotice {
+        LoginNotice {
+            error: error.map(str::to_string),
+            error_reference: reference.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn login_url_carries_a_known_shaped_error_and_reference() {
+        let url = login_url(
+            "https://idp.example.com/authorize",
+            &req_with(Some("invite_required"), Some("0a1b2c3d")),
+        );
+        assert!(
+            url.ends_with("&error=invite_required&error_reference=0a1b2c3d"),
+            "{url}"
+        );
+    }
+
+    #[test]
+    fn login_url_drops_error_text_that_is_not_a_plain_code() {
+        for bad in ["<script>alert(1)</script>", "a b", "x&y=1", "UPPER", ""] {
+            let url = login_url("https://idp/authorize", &req_with(Some(bad), Some("ab12")));
+            assert!(!url.contains("error"), "{bad}: {url}");
+        }
+        let url = login_url(
+            "https://idp/authorize",
+            &req_with(Some("invite_required"), Some("<b>zz")),
+        );
+        assert!(url.ends_with("&error=invite_required"), "{url}");
     }
 }

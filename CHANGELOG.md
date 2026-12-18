@@ -2,7 +2,13 @@
 
 All notable changes to Assay are documented here.
 
-## assay-engine 0.7.10, assay-auth 0.7.8, assay-mail 0.2.5, assay-domain 0.2.6, assay-workflow 0.4.10 and assay-vault 0.6.7 — unreleased
+## assay-engine 0.7.11, assay-auth 0.7.9 and assay-dashboard 0.6.4 — unreleased
+
+### Fixed
+
+- **The login form says why an upstream sign-in failed.** With `upstream_signup_invite_required` on, an upstream (for example Google) sign-in for an email with no account and no invite bounced through `/authorize` to a blank login form and dropped the error. The callback now logs the refusal at WARN under a reference, `/authorize` carries the error code and reference to `/auth/login`, and the form shows a fixed plain-language message with that reference. Unknown codes show a generic message; nothing from the query string is reflected.
+
+## assay-engine 0.7.10, assay-auth 0.7.8, assay-mail 0.2.5, assay-domain 0.2.6, assay-workflow 0.4.10 and assay-vault 0.6.7 — 2026-12-17
 
 ### Fixed
 

@@ -267,7 +267,7 @@ where
             get(discovery::discovery_handler),
         )
         .route("/.well-known/jwks.json", get(jwks::jwks_handler))
-        .route("/authorize", get(handlers::authorize_get))
+        .route("/authorize", get(handlers::authorize_routed))
         .route(
             "/authorize/consent",
             get(consent_preview).post(handlers::consent_post),

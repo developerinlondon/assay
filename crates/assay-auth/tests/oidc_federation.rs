@@ -629,5 +629,7 @@ mod callback;
 mod email_claim;
 #[path = "federation/hardening.rs"]
 mod hardening;
+#[path = "federation/login_notice.rs"]
+mod login_notice;
 #[path = "federation/logs.rs"]
 mod logs;

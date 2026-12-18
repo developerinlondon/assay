@@ -160,10 +160,47 @@ async fn landing_index() -> impl IntoResponse {
     )
 }
 
-async fn login_index() -> impl IntoResponse {
-    // The login template carries its own literal title token
-    // (`Sign in · __BRAND_NAME__`), so we don't need the brittle
-    // post-render `.replace(...)` the admin index uses.
+const GENERIC_SIGN_IN_ERROR: &str =
+    "Sign-in did not complete. Try again, or ask the operator of this service for help.";
+
+fn sign_in_error_message(code: &str) -> &'static str {
+    match code {
+        "invite_required" => {
+            "This account needs an invite before it can sign in with this provider. \
+             Ask the person who invited you for an invite link."
+        }
+        _ => GENERIC_SIGN_IN_ERROR,
+    }
+}
+
+/// The banner for an upstream sign-in that ended in an error. Only fixed
+/// messages and a hex reference are ever written, so nothing from the
+/// query string is reflected.
+fn login_notice(query: &std::collections::HashMap<String, String>) -> String {
+    let Some(code) = query.get("error") else {
+        return String::new();
+    };
+    let reference = query
+        .get("error_reference")
+        .filter(|r| (1..=16).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit()));
+    let reference = reference
+        .map(|r| format!(" Reference: <code>{r}</code>"))
+        .unwrap_or_default();
+    format!(
+        r#"<p class="login-status login-status-error" id="sign-in-notice" role="alert">{}{reference}</p>"#,
+        sign_in_error_message(code)
+    )
+}
+
+async fn login_index(
+    query: Result<
+        axum::extract::Query<std::collections::HashMap<String, String>>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> impl IntoResponse {
+    let query = query.map(|q| q.0).unwrap_or_default();
+    // The title token is literal in the template; only the sign-in notice
+    // is substituted after rendering.
     let body = {
         let asset_version = env!("CARGO_PKG_VERSION");
         crate::whitelabel::render_index(
@@ -171,6 +208,7 @@ async fn login_index() -> impl IntoResponse {
             asset_version,
             &crate::whitelabel::WHITELABEL,
         )
+        .replace("__LOGIN_NOTICE__", &login_notice(&query))
     };
     (
         StatusCode::OK,
@@ -257,6 +295,53 @@ mod tests {
         assert!(AUTH_LANDING_HTML.contains("href=\"/auth/recovery\""));
         assert!(!AUTH_LANDING_HTML.contains("/workflow/"));
         assert!(!AUTH_LANDING_HTML.contains("admin_api_keys"));
+    }
+
+    async fn login_page(query: &str) -> String {
+        let reply = public_router()
+            .oneshot(
+                Request::get(format!("/auth/login{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body = to_bytes(reply.into_body(), 256 * 1024).await.unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    #[tokio::test]
+    async fn login_form_explains_an_invite_required_sign_in_with_its_reference() {
+        let page =
+            login_page("?return_to=%2F&error=invite_required&error_reference=0a1b2c3d").await;
+        assert!(
+            page.contains("needs an invite before it can sign in with this provider"),
+            "{page}"
+        );
+        assert!(page.contains("Reference: <code>0a1b2c3d</code>"), "{page}");
+        assert!(!page.contains("__LOGIN_NOTICE__"));
+        assert!(!login_page("").await.contains("sign-in-notice"));
+    }
+
+    #[tokio::test]
+    async fn login_form_shows_a_generic_message_for_an_unknown_error_and_reflects_nothing() {
+        let page =
+            login_page("?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E&error_reference=%3Cb%3Ezz")
+                .await;
+        assert!(page.contains("Sign-in did not complete"), "{page}");
+        for reflected in ["<script>alert", "<b>zz", "alert(1)"] {
+            assert!(!page.contains(reflected), "{reflected}");
+        }
+        assert!(!page.contains("Reference:"));
+    }
+
+    #[tokio::test]
+    async fn login_form_renders_for_a_malformed_query_string() {
+        for query in ["?%ZZ=%&&=&error", "?error=%FF%FE", "?a=b=c&&&%"] {
+            let page = login_page(query).await;
+            assert!(page.contains("id=\"password-login\""), "{query}");
+        }
     }
 
     #[tokio::test]
