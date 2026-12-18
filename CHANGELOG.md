@@ -37,11 +37,11 @@ people. Additive only: no public item changed or removed, no migration.
 - assay-mail moves `tower` 0.5.3 (`util`) from dev-dependencies to dependencies, to run the console
   router in process.
 
-## assay-engine 0.7.17 and assay-auth 0.10.3 — unreleased
+## Unreleased: assay-auth and assay-engine
 
-Patch release. Orgs become first-class tenants, with the screens' backend, Org-scoped sign-in to
-apps, and account sign-in methods. Additive public API. Migrations: auth V28 to V31; V28 backfills
-existing tenants once.
+Versions are assigned by the release that carries this. Orgs become first-class tenants, with the
+screens' backend, Org-scoped sign-in to apps, and account sign-in methods. Additive public API.
+Migrations: auth V28 to V31; V28 backfills existing tenants once.
 
 ### Added
 

@@ -87,6 +87,9 @@ pub trait OrgScreensStore: Send + Sync + 'static {
     async fn put_link(&self, link: &OrgLink) -> anyhow::Result<()>;
     /// Remove both sides of the link; the number of rows removed.
     async fn delete_link(&self, tenant_id: &str, peer_id: &str) -> anyhow::Result<u64>;
+    /// In one transaction: drop both sides of every link, revoke the join
+    /// codes, reject pending joins and remove the `auth.tenants` row.
+    async fn purge_org(&self, tenant_id: &str, now: f64) -> anyhow::Result<()>;
     /// Tenants `tenant_id` blocks, with when.
     async fn list_blocks(&self, tenant_id: &str) -> anyhow::Result<Vec<(String, f64)>>;
 
