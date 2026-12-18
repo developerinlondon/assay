@@ -5,7 +5,6 @@
 //! DID and registered public key. Owner scope comes only from the
 //! verified caller — never a request parameter.
 
-use crate::console::orgs::OrgStore;
 use std::sync::Arc;
 
 use axum::Router;
@@ -769,7 +768,7 @@ async fn tenant_did_document_handler(
         Err(_) => return *err(StatusCode::NOT_FOUND, "not found"),
     }
     let org = match ctx.console.as_ref() {
-        Some(store) => store.get_org(&tenant).await.ok().flatten(),
+        Some(store) => crate::console::orgs::screens::live_org(store.as_ref(), &tenant).await,
         None => None,
     };
     match org {

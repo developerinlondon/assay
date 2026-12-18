@@ -115,6 +115,31 @@ async fn a_link_needs_both_sides(pg: bool) {
     l.finish().await;
 }
 
+async fn only_an_org_is_a_link_peer(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let acme = create(&l, OWNER, "Acme").await;
+    let r = propose(&l, OWNER, &acme, STRANGER, "agents").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
+    assert!(
+        !r.body.to_string().contains("usr_other02@"),
+        "no name or email leaks: {:?}",
+        r.body
+    );
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn only_an_org_is_a_link_peer_sqlite() {
+    only_an_org_is_a_link_peer(false).await;
+}
+
+#[tokio::test]
+async fn only_an_org_is_a_link_peer_pg() {
+    only_an_org_is_a_link_peer(true).await;
+}
+
 #[tokio::test]
 async fn a_link_needs_both_sides_sqlite() {
     a_link_needs_both_sides(false).await;
@@ -480,6 +505,17 @@ async fn an_invite_previews_until_used(pg: bool) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["org"]["name"], "Acme");
     assert_eq!(r.body["inviter"]["user_id"], OWNER);
+    l.exec(
+        "UPDATE auth.users SET display_name = NULL WHERE id = ?",
+        &[OWNER],
+    )
+    .await;
+    let r = preview().await;
+    assert_eq!(
+        r.body["inviter"]["name"],
+        Value::Null,
+        "an unnamed inviter is not named by email"
+    );
     assert_eq!(
         (r.body["role"].clone(), r.body["email"].clone()),
         (json!("member"), json!(email))
@@ -554,6 +590,12 @@ async fn a_deleted_org_leaves_nothing_behind(pg: bool) {
     )
     .await;
     assert!(r.status.is_success(), "{:?}", r.body);
+    assert!(
+        link_with(&links(&l, STRANGER, &beta).await, &acme).is_none(),
+        "a deleted Org drops out of its peers' links before the purge"
+    );
+    assert_eq!(ask(&l, &unused, 57).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(resolve(&l, &acme_did).await.0, StatusCode::NOT_FOUND);
     exec(&l, "UPDATE auth.tenant_state SET delete_after = 1").await;
     let purged = assay_auth::console::routes::tenant::danger::purge_due(&l.ctx)
         .await

@@ -114,6 +114,13 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
     }
     let mut links = Vec::with_capacity(peers.len());
     for peer in peers {
+        if crate::console::tenancy::lifecycle_block(store.as_ref(), peer)
+            .await
+            .map_err(|e| internal("peer state", e))?
+            .is_some()
+        {
+            continue;
+        }
         let mine = rows
             .iter()
             .find(|r| &r.tenant_id == tenant && r.peer_id == peer);
@@ -228,7 +235,9 @@ async fn known_peer(
             "an Org cannot link to itself",
         ));
     }
-    if org_label(ctx, store, &peer).await?.is_none() {
+    if !peer.starts_with(crate::console::orgs::ORG_PREFIX)
+        || org_label(ctx, store, &peer).await?.is_none()
+    {
         return Err(fail(StatusCode::NOT_FOUND, "no such Org"));
     }
     Ok(peer)

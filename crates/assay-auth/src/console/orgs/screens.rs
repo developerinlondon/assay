@@ -40,6 +40,8 @@ pub struct JoinCode {
 pub const JOIN_PENDING: &str = "pending";
 pub const JOIN_APPROVED: &str = "approved";
 pub const JOIN_REJECTED: &str = "rejected";
+/// A pending join older than this can no longer be decided.
+pub const PENDING_JOIN_TTL_SECS: f64 = 7.0 * 24.0 * 3600.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct AgentJoin {
@@ -136,6 +138,18 @@ pub trait OrgScreensStore: Send + Sync + 'static {
 }
 
 /// The DIDs of the Orgs `user_id` belongs to, when it publishes them.
+/// The Org `id`, unless it is unknown or deleted.
+pub async fn live_org(
+    store: &dyn crate::console::store::ConsoleStore,
+    id: &str,
+) -> Option<super::Org> {
+    let org = store.get_org(id).await.ok()??;
+    match crate::console::tenancy::lifecycle_block(store, id).await {
+        Ok(None) => Some(org),
+        _ => None,
+    }
+}
+
 pub async fn member_of(
     store: &dyn crate::console::store::ConsoleStore,
     user_id: &str,
@@ -150,7 +164,7 @@ pub async fn member_of(
                 crate::console::tenancy::effective_role(store, &m.tenant_id, user_id).await,
                 Ok(Some(_))
             )
-            && let Ok(Some(org)) = store.get_org(&m.tenant_id).await
+            && let Some(org) = live_org(store, &m.tenant_id).await
         {
             dids.push(org.did);
         }

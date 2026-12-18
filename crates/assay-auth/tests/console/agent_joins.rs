@@ -73,9 +73,9 @@ async fn a_join_waits_for_an_admin(pg: bool) {
     let r = new_code(&l, OWNER, &acme, json!({})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let code = r.body["code"].as_str().unwrap().to_string();
-    let url = format!("https://agentid.rs/install.md?join={code}");
+    let url = format!("https://agentid.rs/install.md#join={code}");
     assert_eq!(r.body["url"], url.as_str());
-    assert_eq!(r.body["join"], format!("install.md?join={code}"));
+    assert_eq!(r.body["join"], format!("install.md#join={code}"));
     assert_eq!(
         r.body["line"],
         format!("Read {url} and follow it to join Acme on AgentID")
@@ -168,6 +168,94 @@ pub(super) async fn exec(l: &Lab, sql: &str) {
         return;
     }
     sqlx::query(sql).execute(&l.pool).await.unwrap();
+}
+
+async fn revoked_and_stale_joins_cannot_be_approved(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let acme = create(&l, OWNER, "Acme").await;
+    let r = new_code(&l, OWNER, &acme, json!({ "max_uses": 1 })).await;
+    let url = r.body["url"].as_str().unwrap();
+    assert!(
+        url.contains("#join=") && !url.contains('?'),
+        "the code stays out of the request line: {url}"
+    );
+
+    let (id, revoked) = code(&l, &acme, 1).await;
+    let r = ask(&l, &revoked, 91).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let first = r.body["id"].as_str().unwrap().to_string();
+    let r = as_in(
+        &l,
+        OWNER,
+        &acme,
+        "DELETE",
+        &format!("/api/agent-joins/codes/{id}"),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(join_status(&l, &first).await["status"], "rejected");
+
+    let (_, stale) = code(&l, &acme, 1).await;
+    let r = ask(&l, &stale, 92).await;
+    let second = r.body["id"].as_str().unwrap().to_string();
+    l.exec(
+        "UPDATE auth.agent_joins SET created_at = 1 WHERE id = ?",
+        &[&second],
+    )
+    .await;
+    let r = decide(&l, OWNER, &acme, &second, "approve").await;
+    assert_ne!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(agent_count(&l, &acme).await, 0);
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn revoked_and_stale_joins_cannot_be_approved_sqlite() {
+    revoked_and_stale_joins_cannot_be_approved(false).await;
+}
+
+#[tokio::test]
+async fn revoked_and_stale_joins_cannot_be_approved_pg() {
+    revoked_and_stale_joins_cannot_be_approved(true).await;
+}
+
+async fn a_join_records_no_spoofed_address(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let acme = create(&l, OWNER, "Acme").await;
+    let (_, c) = code(&l, &acme, 1).await;
+    let key = SigningKey::from_bytes(&[93; 32]);
+    let req = axum::http::Request::post("/api/agent-joins")
+        .header("content-type", "application/json")
+        .header("x-real-ip", "203.0.113.9")
+        .header("cf-connecting-ip", "203.0.113.9")
+        .body(axum::body::Body::from(request(&c, &key, &c).to_string()))
+        .unwrap();
+    let r = tower::ServiceExt::oneshot(l.app.clone(), req)
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::ACCEPTED);
+    let r = as_in(&l, OWNER, &acme, "GET", "/api/agent-joins", None).await;
+    assert!(
+        !r.body.to_string().contains("203.0.113.9"),
+        "an untrusted header is not the asker's address: {:?}",
+        r.body
+    );
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn a_join_records_no_spoofed_address_sqlite() {
+    a_join_records_no_spoofed_address(false).await;
+}
+
+#[tokio::test]
+async fn a_join_records_no_spoofed_address_pg() {
+    a_join_records_no_spoofed_address(true).await;
 }
 
 async fn codes_are_bounded(pg: bool) {

@@ -21,7 +21,6 @@ use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{
     Role, TENANT_HEADER, effective_role, lifecycle_block, selected_tenant,
 };
-use crate::console::tenancy_store::TENANT_DELETED;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -66,10 +65,9 @@ async fn member_role(store: &dyn ConsoleStore, tenant: &str, user: &str) -> Fall
     let role = effective_role(store, tenant, user)
         .await
         .map_err(|e| internal("role", e))?;
-    let deleted = lifecycle_block(store, tenant)
+    let deleted = crate::console::tenancy::is_deleted(store, tenant)
         .await
-        .map_err(|e| internal("tenant state", e))?
-        .is_some_and(|s| s == TENANT_DELETED);
+        .map_err(|e| internal("tenant state", e))?;
     match role {
         Some(r) if !deleted => Ok(r),
         _ => Err(fail(StatusCode::NOT_FOUND, "no such Org")),
@@ -110,10 +108,9 @@ pub(crate) async fn org_label(
             Err(e) => return Err(internal("look up tenant", e)),
         },
     };
-    let deleted = lifecycle_block(store, tenant)
+    let deleted = crate::console::tenancy::is_deleted(store, tenant)
         .await
-        .map_err(|e| internal("tenant state", e))?
-        .is_some_and(|s| s == TENANT_DELETED);
+        .map_err(|e| internal("tenant state", e))?;
     Ok((!deleted).then(|| json!({ "id": tenant, "name": name, "did": did })))
 }
 

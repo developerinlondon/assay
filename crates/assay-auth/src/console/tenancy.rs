@@ -130,6 +130,13 @@ pub async fn owners(store: &dyn ConsoleStore, tenant: &str) -> anyhow::Result<Ve
 }
 
 /// `Some(status)` when the tenant is scheduled for deletion or deleted.
+/// Whether `tenant` has been deleted and waits for its purge.
+pub async fn is_deleted(store: &dyn ConsoleStore, tenant: &str) -> anyhow::Result<bool> {
+    Ok(lifecycle_block(store, tenant)
+        .await?
+        .is_some_and(|s| s == super::tenancy_store::TENANT_DELETED))
+}
+
 pub async fn lifecycle_block(
     store: &dyn ConsoleStore,
     tenant: &str,

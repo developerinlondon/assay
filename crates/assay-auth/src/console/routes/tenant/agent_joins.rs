@@ -25,6 +25,7 @@ use crate::console::orgs::screens::{
     AgentJoin, JOIN_APPROVED, JOIN_PENDING, JOIN_REJECTED, JoinCode, Redeemed,
 };
 use crate::ctx::AuthCtx;
+use crate::session::client_ip::PeerIp;
 use crate::state::AdminApiKeys;
 use crate::store::lifecycle::ProfileUpdate;
 use crate::store::{AgentIdentityStore, Blueprint, CUSTODY_CLIENT};
@@ -158,11 +159,11 @@ async fn create_code_inner(
     let org = org_label(ctx, store.as_ref(), &me.tenant_id)
         .await?
         .unwrap_or_else(|| json!({ "name": me.tenant_id }));
-    let url = format!("https://{AGENT_DID_DOMAIN}/install.md?join={code}");
+    let url = format!("https://{AGENT_DID_DOMAIN}/install.md#join={code}");
     let out = json!({
         "id": row.id,
         "code": code,
-        "join": format!("install.md?join={code}"),
+        "join": format!("install.md#join={code}"),
         "url": url,
         "line": format!("Read {url} and follow it to join {} on AgentID", org["name"].as_str().unwrap_or_default()),
         "expires_at": row.expires_at,
@@ -264,20 +265,22 @@ pub struct RedeemBody {
     pub signature: String,
 }
 
-fn asked_from(headers: &HeaderMap) -> Option<String> {
-    ["cf-connecting-ip", "x-real-ip"]
-        .iter()
-        .find_map(|h| headers.get(*h)?.to_str().ok())
-        .map(|v| v.chars().take(64).collect())
+fn asked_from(ctx: &AuthCtx, headers: &HeaderMap, peer: &PeerIp) -> Option<String> {
+    ctx.login_guard
+        .client_ip()
+        .resolve(headers, peer)
+        .map(|ip| ip.to_string())
 }
 
 /// Unauthenticated: the agent asks to join, proving it holds the key.
 pub async fn redeem(
     State(ctx): State<AuthCtx>,
+    peer: PeerIp,
     headers: HeaderMap,
     Json(body): Json<RedeemBody>,
 ) -> Response {
-    flatten(redeem_inner(&ctx, &headers, body).await)
+    let asked_from = asked_from(&ctx, &headers, &peer);
+    flatten(redeem_inner(&ctx, asked_from, body).await)
 }
 
 fn checked_request(body: &RedeemBody, now: f64) -> Result<(String, Option<String>), Box<Response>> {
@@ -315,10 +318,23 @@ fn checked_request(body: &RedeemBody, now: f64) -> Result<(String, Option<String
     Ok((name, runtime))
 }
 
-async fn redeem_inner(ctx: &AuthCtx, headers: &HeaderMap, body: RedeemBody) -> Reply {
+async fn redeem_inner(ctx: &AuthCtx, asked_from: Option<String>, body: RedeemBody) -> Reply {
     let now = now_secs();
     let (display_name, runtime) = checked_request(&body, now)?;
     let store = console_store(ctx)?;
+    let hash = code_hash(&body.code);
+    let code = store
+        .join_code_by_hash(&hash)
+        .await
+        .map_err(|e| internal("join code", e))?;
+    if let Some(code) = code
+        && crate::console::tenancy::lifecycle_block(store.as_ref(), &code.tenant_id)
+            .await
+            .map_err(|e| internal("org state", e))?
+            .is_some()
+    {
+        return Err(fail(StatusCode::NOT_FOUND, SPENT));
+    }
     let join = AgentJoin {
         id: new_id("ajn"),
         tenant_id: String::new(),
@@ -326,7 +342,7 @@ async fn redeem_inner(ctx: &AuthCtx, headers: &HeaderMap, body: RedeemBody) -> R
         display_name,
         public_key: body.public_key,
         runtime,
-        asked_from: asked_from(headers),
+        asked_from,
         status: JOIN_PENDING.to_string(),
         instance_id: None,
         did: None,
@@ -335,7 +351,7 @@ async fn redeem_inner(ctx: &AuthCtx, headers: &HeaderMap, body: RedeemBody) -> R
         created_at: now,
     };
     let join = match store
-        .redeem_join_code(&code_hash(&body.code), join, MAX_PENDING_JOINS, now)
+        .redeem_join_code(&hash, join, MAX_PENDING_JOINS, now)
         .await
         .map_err(|e| internal("redeem join code", e))?
     {
