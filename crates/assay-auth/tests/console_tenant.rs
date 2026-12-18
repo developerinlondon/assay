@@ -47,7 +47,7 @@ async fn only_an_invite_lets_someone_in_and_only_once() {
     let r = as_in(&l, STRANGER, OWNER, "GET", "/api/members", None).await;
     assert_eq!(
         r.status,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "no membership without an invite"
     );
     let r = as_in(&l, STRANGER, OWNER, "GET", "/api/agent-instances", None).await;
@@ -100,7 +100,7 @@ async fn only_an_invite_lets_someone_in_and_only_once() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "members do not write");
     let r = as_in(&l, THIRD, OWNER, "GET", "/api/groups", None).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -245,7 +245,7 @@ async fn roles_gate_agents_invites_and_role_changes() {
         "an admin removes a member"
     );
     let r = as_in(&l, THIRD, OWNER, "GET", "/api/members", None).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "removal is immediate");
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "removal is immediate");
 }
 
 #[tokio::test]

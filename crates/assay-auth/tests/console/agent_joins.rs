@@ -328,7 +328,7 @@ async fn outsiders_reach_nothing(pg: bool) {
         let r = as_in(&l, STRANGER, &acme, method, uri, body.clone()).await;
         assert_eq!(
             r.status,
-            StatusCode::FORBIDDEN,
+            StatusCode::NOT_FOUND,
             "{method} {uri}: {:?}",
             r.body
         );

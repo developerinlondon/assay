@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
 use super::super::owner::{account_changed, caller_at_epoch, still_live};
+use crate::authz::gate;
 use super::super::{
     Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
@@ -76,7 +77,7 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .member_sign_ins(&owner.tenant_id)
         .await
         .map_err(|e| internal("member sign-ins", e))?;
-    let sees_activity = owner.role >= Some(Role::Admin);
+    let sees_activity = gate::allows(ctx, &owner, "members.activity").await?;
     let mut out = Vec::with_capacity(rows.len());
     for m in rows {
         let last = sign_ins.iter().find(|s| s.user_id == m.user_id);
@@ -171,11 +172,8 @@ async fn create_invite_inner(
             "role must be member, admin or owner",
         )
     })?;
-    if !may_grant(owner.role, role) {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "only an owner can invite an admin or owner",
-        ));
+    if role > Role::Member {
+        gate::require(ctx, &owner, "roles.elevate").await?;
     }
     let hours = body.expires_in_hours.unwrap_or(DEFAULT_INVITE_HOURS);
     let email = body
@@ -480,8 +478,8 @@ pub async fn patch_member(
     flatten(
         async {
             let owner = caller(&headers, &ctx, &keys, Access::Member).await?;
-            if body.role.is_some() && owner.role != Some(Role::Owner) {
-                return Err(fail(StatusCode::FORBIDDEN, "this needs the owner role"));
+            if body.role.is_some() {
+                gate::require(&ctx, &owner, "members.role").await?;
             }
             let store = console_store(&ctx)?;
             let current = effective_role(store.as_ref(), &owner.tenant_id, &user_id)
@@ -537,11 +535,8 @@ async fn set_title(
     user_id: &str,
     raw: &str,
 ) -> Result<Option<String>, Box<Response>> {
-    if user_id != owner.user_id && owner.role < Some(Role::Admin) {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "only an admin or owner titles another member",
-        ));
+    if user_id != owner.user_id {
+        gate::require(ctx, owner, "members.title").await?;
     }
     let title = raw.trim();
     if title.chars().count() > MAX_TITLE_CHARS {
@@ -597,15 +592,13 @@ pub async fn remove(
                 .await
                 .map_err(|e| internal("role", e))?
                 .ok_or_else(|| fail(StatusCode::NOT_FOUND, "not a member"))?;
-            let me = owner.role.unwrap_or(Role::Member);
-            let allowed = user_id == owner.user_id
-                || me == Role::Owner
-                || (me == Role::Admin && target <= Role::Member);
-            if !allowed {
-                return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    "your role cannot remove that member",
-                ));
+            if user_id != owner.user_id {
+                let needs = if target <= Role::Member {
+                    "members.evict"
+                } else {
+                    "members.evict_admin"
+                };
+                gate::require(&ctx, &owner, needs).await?;
             }
             keep_an_owner(store.as_ref(), &owner.tenant_id, &user_id, None).await?;
             crate::console::routes::perm::reports::reparent_on_removal(

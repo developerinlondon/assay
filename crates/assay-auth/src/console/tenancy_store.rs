@@ -4,6 +4,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::authz::catalogue::role_policy;
+use crate::authz::{Grant, scope_of};
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Member {
     pub tenant_id: String,
@@ -158,4 +161,38 @@ pub trait TenancyStore: Send + Sync + 'static {
         value: Option<&str>,
         now: f64,
     ) -> anyhow::Result<()>;
+
+    /// Every grant `principal` holds. Without a grants table each role row
+    /// grants that role's bundle at its Org.
+    async fn principal_grants(&self, principal: &str) -> anyhow::Result<Vec<Grant>> {
+        Ok(self
+            .memberships(principal)
+            .await?
+            .into_iter()
+            .filter_map(|m| {
+                let role = crate::console::tenancy::Role::parse(&m.role)?;
+                Some(Grant::new(
+                    principal,
+                    &m.tenant_id,
+                    &scope_of(&m.tenant_id, None),
+                    &role_policy(role),
+                ))
+            })
+            .collect())
+    }
+    /// Every grant at or under Org `org`.
+    async fn org_grants(&self, org: &str) -> anyhow::Result<Vec<Grant>> {
+        let _ = org;
+        anyhow::bail!("this console store keeps no grants")
+    }
+    /// Store `grant`; `false` when it was already held.
+    async fn put_grant(&self, grant: &Grant, granted_by: &str, now: f64) -> anyhow::Result<bool> {
+        let _ = (grant, granted_by, now);
+        anyhow::bail!("this console store keeps no grants")
+    }
+    /// Revoke `grant`; `false` when it was not held.
+    async fn delete_grant(&self, grant: &Grant) -> anyhow::Result<bool> {
+        let _ = grant;
+        anyhow::bail!("this console store keeps no grants")
+    }
 }

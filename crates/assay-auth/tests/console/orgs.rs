@@ -150,7 +150,7 @@ async fn a_stranger_cannot_see_or_act_in_an_org(pg: bool) {
         );
     }
     let r = as_in(&l, STRANGER, &org, "GET", "/api/members", None).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
     let r = as_in(
         &l,
         STRANGER,
@@ -160,7 +160,7 @@ async fn a_stranger_cannot_see_or_act_in_an_org(pg: bool) {
         Some(json!({ "role": "member" })),
     )
     .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
     let r = blueprint(&l, STRANGER, &org).await;
     assert!(
         r.status == StatusCode::FORBIDDEN || r.status == StatusCode::NOT_FOUND,
@@ -175,7 +175,7 @@ async fn a_stranger_cannot_see_or_act_in_an_org(pg: bool) {
     let r = as_in(&l, THIRD, OWNER, "GET", "/api/members", None).await;
     assert_eq!(
         r.status,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "but not the creator's own tenant"
     );
     assert_eq!(orgs(&l, THIRD, None).await.len(), 2);
@@ -577,7 +577,7 @@ async fn naming_the_personal_org_takes_its_owner_and_records_its_did() {
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
     assert_eq!(
         name(OWNER, "Taken").await,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "a founder who left names it no more"
     );
     assert_eq!(

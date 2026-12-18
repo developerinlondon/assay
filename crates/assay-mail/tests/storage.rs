@@ -125,7 +125,7 @@ async fn settings_writes_need_a_session_or_a_storage_write_pat() {
     };
     assert_eq!(
         put(Who::Token(&l.phone)).await.status,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     assert_eq!(put(Who::Session("usr_a")).await.status, StatusCode::OK);
     let read = pat(&l, "usr_a", &["storage:read"]).await;
@@ -213,7 +213,7 @@ async fn caps_and_quota_hold_and_agents_see_only_headroom() {
             .call(Who::Token(&l.phone), "GET", "/storage/usage", None)
             .await
             .status,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -395,7 +395,7 @@ async fn increase_requests_flow_and_stale_approvals_fail() {
             .call(Who::Token(&l.phone), "POST", &approve, None)
             .await
             .status,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
     for verb in ["", "/approve", "/deny"] {
         let p = format!("/storage/requests/{id}{verb}");

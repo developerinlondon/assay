@@ -17,7 +17,7 @@ async fn every_console_route_refuses_an_agent_without_a_role() {
     let stray = l.agent(OWNER, "stray", 9).await;
     let token = l.token(&stray.did, &stray.key).await;
     assert!(ROUTES.len() > 90, "the route table lists every route");
-    for (method, path) in ROUTES {
+    for (method, path, ..) in ROUTES {
         let own_behalf = SELF_ROUTES.contains(path);
         let concrete: String = path
             .split('/')

@@ -121,7 +121,7 @@ async fn nobody_else_sees_an_agents_mail_through_the_owner_view() {
     for who in [Who::Token(&l.paul), Who::Admin, Who::Nobody] {
         let r = l.world.call(who, "GET", &path, None).await;
         assert!(
-            r.status == StatusCode::FORBIDDEN || r.status == StatusCode::UNAUTHORIZED,
+            matches!(r.status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND) || r.status == StatusCode::UNAUTHORIZED,
             "{:?}",
             r.status
         );

@@ -4,7 +4,7 @@
 
 use assay_auth::AuthCtx;
 use assay_auth::console::routes as console;
-use assay_auth::console::tenancy::effective_role;
+use assay_auth::console::tenancy::TENANT_HEADER;
 use assay_auth::state::AdminApiKeys;
 use axum::Router;
 use axum::body::Body;
@@ -21,7 +21,7 @@ use crate::types::MailCtx;
 struct Table {
     prefix: &'static str,
     mount: &'static str,
-    routes: &'static [(&'static str, &'static str)],
+    routes: &'static [console::Route],
     router: fn() -> Router<Surface>,
 }
 
@@ -68,8 +68,8 @@ fn entries() -> impl Iterator<Item = (&'static Table, &'static str, &'static str
     TABLES.iter().flat_map(|t| {
         t.routes
             .iter()
-            .filter(|(_, p)| !BINARY.contains(p))
-            .map(move |&(m, p)| (t, m, p))
+            .filter(|(_, p, ..)| !BINARY.contains(p))
+            .map(move |&(m, p, ..)| (t, m, p))
     })
 }
 
@@ -94,15 +94,14 @@ pub(super) fn is_console(tool: &str) -> bool {
     route(tool).is_some()
 }
 
-/// Listed only to an agent with a role in its own tenant.
+/// Listed only to an agent holding a grant in some Org.
 pub(super) async fn listed(auth: &AuthCtx, caller: &McpCaller) -> bool {
     let Some(console) = auth.console.as_deref() else {
         return false;
     };
-    let me = &caller.principal;
     matches!(
-        effective_role(console, &me.tenant_id, &me.did).await,
-        Ok(Some(_))
+        console.principal_grants(&caller.principal.did).await,
+        Ok(grants) if !grants.is_empty()
     )
 }
 
@@ -119,10 +118,14 @@ pub(super) fn schemas() -> Vec<Value> {
                 json!({ "type": "object", "additionalProperties": { "type": "string" } }),
             );
             props.insert("body".into(), json!({ "type": "object" }));
+            props.insert(
+                "org".into(),
+                json!({ "type": "string", "description": "the Org to act in; your home Org when absent" }),
+            );
             json!({
                 "name": name(table, method, path),
                 "description": format!(
-                    "{} {}{path} as yourself; the route decides by your role in your Org, \
+                    "{} {}{path} as yourself; the route decides by your grants in the Org, \
                      as over REST.",
                     method.to_uppercase(),
                     table.mount
@@ -170,6 +173,9 @@ pub(super) async fn call(
         .uri(&url[url::Position::BeforePath..]);
     if let Some(bearer) = headers.get(header::AUTHORIZATION) {
         request = request.header(header::AUTHORIZATION, bearer);
+    }
+    if let Some(org) = args.get("org").and_then(Value::as_str) {
+        request = request.header(TENANT_HEADER, org);
     }
     let body = match args.get("body") {
         Some(b) => {

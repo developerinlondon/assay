@@ -245,6 +245,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "askama",
+ "assay-authz",
  "assay-domain",
  "async-trait",
  "axum",

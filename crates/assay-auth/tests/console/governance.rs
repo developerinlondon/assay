@@ -57,8 +57,8 @@ async fn verify_detects_a_changed_or_missing_row_and_checks_signed_heads() {
     }
     let good = verify(&l, json!({})).await;
     assert_eq!(good["ok"], true, "{good}");
-    assert_eq!(good["checked"], 5);
-    assert_eq!(good["head"]["seq"], 5);
+    assert_eq!(good["checked"], 6);
+    assert_eq!(good["head"]["seq"], 6);
     let signed = good["signed_head"].as_str().unwrap().to_string();
     let r3 = store.audit_chain(OWNER, 2, 1).await.unwrap()[0].clone();
 
@@ -124,8 +124,8 @@ async fn verify_detects_a_changed_or_missing_row_and_checks_signed_heads() {
         .await;
     assert_eq!(
         member.body["checked"].as_i64().unwrap_or(0),
-        0,
-        "another tenant verifies only its own chain"
+        1,
+        "another tenant verifies only its own chain: the check of its own call"
     );
 }
 
@@ -395,12 +395,12 @@ async fn the_sink_needs_an_outbound_key_and_signs_each_batch() {
         assay_auth::console::governance::sink::sink_pass(&ctx)
             .await
             .unwrap(),
-        3
+        4
     );
     let (headers, raw) = hits.lock().unwrap()[0].clone();
     let body: Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(headers["webhook-id"], format!("audit_{OWNER}_1_3").as_str());
-    assert_eq!(body["events"].as_array().unwrap().len(), 3);
+    assert_eq!(headers["webhook-id"], format!("audit_{OWNER}_1_4").as_str());
+    assert_eq!(body["events"].as_array().unwrap().len(), 4);
     assert!(body["signed_head"].as_str().is_some());
     let ts: i64 = headers["webhook-timestamp"]
         .to_str()
@@ -416,7 +416,7 @@ async fn the_sink_needs_an_outbound_key_and_signs_each_batch() {
     ));
     assert_eq!(
         store.audit_sink(OWNER).await.unwrap().unwrap().cursor_seq,
-        3,
+        4,
         "cursor moved on 2xx"
     );
     assert_eq!(

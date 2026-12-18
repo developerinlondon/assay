@@ -534,12 +534,7 @@ pub async fn set_admin(
     flatten(
         async {
             let o = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
-            if !crate::console::tenancy::may_grant(o.role, Role::Admin) {
-                return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    "only an owner can make an agent an admin",
-                ));
-            }
+            crate::authz::gate::require(&ctx, &o, "roles.elevate").await?;
             let dir = Directory::load(&ctx, &o.tenant_id).await?;
             let agent = dir
                 .by_ref(&id)

@@ -37,11 +37,14 @@ async fn only_the_owner_session_or_a_scoped_token_gets_in() {
     let machine = l.token(&agent.did, &agent.key).await;
     let r = l.call("GET", "/api/groups", Auth::None, None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    for (who, label) in [(ADMIN_KEY, "admin key"), (machine.as_str(), "agent token")] {
+    for (who, label, refused) in [
+        (ADMIN_KEY, "admin key", StatusCode::FORBIDDEN),
+        (machine.as_str(), "agent token", StatusCode::NOT_FOUND),
+    ] {
         let r = l.call("GET", "/api/groups", Auth::Bearer(who), None).await;
-        assert_eq!(r.status, StatusCode::FORBIDDEN, "{label}");
+        assert_eq!(r.status, refused, "{label}");
         let r = l.call("GET", "/api/audit", Auth::Bearer(who), None).await;
-        assert_eq!(r.status, StatusCode::FORBIDDEN, "{label}");
+        assert_eq!(r.status, refused, "{label}");
     }
 }
 
@@ -388,7 +391,7 @@ async fn the_audit_feed_pages_and_exports_safe_csv() {
     )
     .unwrap();
     assert!(csv.starts_with("id,created_at,"));
-    assert_eq!(csv.lines().count(), 5, "header plus four events");
+    assert_eq!(csv.lines().count(), 9, "header plus four events and their four permission checks");
 }
 
 async fn entitled(l: &lab::Lab, tenant: &str, slug: &str) -> usize {

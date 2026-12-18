@@ -4,6 +4,8 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::authz::Grant;
+
 use super::tenancy_store::{
     Confirmation, Invite, Member, RoleChange, STALE_PURGE_SECS, TenancyStore, TenantState,
 };
@@ -15,6 +17,11 @@ const UPSERT_MEMBER: &str =
          SET role = excluded.role, updated_at = excluded.updated_at";
 const MEMBER_ROLE: &str =
     "SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
+const SELECT_GRANTS: &str = "SELECT principal, org, scope, policy FROM auth.authz_grants";
+const INSERT_GRANT: &str =
+    "INSERT INTO auth.authz_grants (principal, org, scope, policy, source, granted_by, granted_at)
+     VALUES (?, ?, ?, ?, 'grant', ?, ?)
+     ON CONFLICT (principal, scope, policy) DO NOTHING";
 const DELETE_MEMBER: &str = "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
 /// A re-enrol code is spent by whoever redeems it, so it must not outlive
 /// its issuer's role in the tenant.
@@ -97,6 +104,16 @@ macro_rules! tenancy_store_impl {
                 created_at: row.get("created_at"),
                 updated_at: row.get("updated_at"),
             }
+        }
+
+        fn map_grant(row: &$row) -> Grant {
+            use sqlx::Row;
+            Grant::new(
+                row.get("principal"),
+                row.get("org"),
+                row.get("scope"),
+                row.get("policy"),
+            )
         }
 
         fn map_invite(row: &$row) -> Invite {
@@ -234,6 +251,53 @@ macro_rules! tenancy_store_impl {
                 .await
                 .context("auth.tenant_members memberships")?;
                 Ok(rows.iter().map(map_member).collect())
+            }
+
+            async fn principal_grants(&self, principal: &str) -> Result<Vec<Grant>> {
+                let rows = sqlx::query(&$conv(&format!("{SELECT_GRANTS} WHERE principal = ?")))
+                    .bind(principal)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("auth.authz_grants of principal")?;
+                Ok(rows.iter().map(map_grant).collect())
+            }
+
+            async fn org_grants(&self, org: &str) -> Result<Vec<Grant>> {
+                let rows = sqlx::query(&$conv(&format!(
+                    "{SELECT_GRANTS} WHERE org = ? ORDER BY principal, scope, policy"
+                )))
+                .bind(org)
+                .fetch_all(&self.pool)
+                .await
+                .context("auth.authz_grants of org")?;
+                Ok(rows.iter().map(map_grant).collect())
+            }
+
+            async fn put_grant(&self, g: &Grant, granted_by: &str, now: f64) -> Result<bool> {
+                let res = sqlx::query(&$conv(INSERT_GRANT))
+                    .bind(&g.principal)
+                    .bind(&g.org)
+                    .bind(&g.scope)
+                    .bind(&g.policy)
+                    .bind(granted_by)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await
+                    .context("auth.authz_grants put")?;
+                Ok(res.rows_affected() == 1)
+            }
+
+            async fn delete_grant(&self, g: &Grant) -> Result<bool> {
+                let res = sqlx::query(&$conv(
+                    "DELETE FROM auth.authz_grants WHERE principal = ? AND scope = ? AND policy = ?",
+                ))
+                .bind(&g.principal)
+                .bind(&g.scope)
+                .bind(&g.policy)
+                .execute(&self.pool)
+                .await
+                .context("auth.authz_grants delete")?;
+                Ok(res.rows_affected() == 1)
             }
 
             async fn create_invite(&self, i: &Invite) -> Result<()> {

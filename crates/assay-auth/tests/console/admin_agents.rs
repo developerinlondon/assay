@@ -89,13 +89,13 @@ async fn an_agent_without_the_admin_role_is_refused() {
     let plain = l.agent(OWNER, "plain", 3).await;
     let token = l.token(&plain.did, &plain.key).await;
     let r = edit(&l, &token, &ada.id, json!({ "display_name": "Nope" })).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
     let listed = l
         .call("GET", &format!("{BASE}/agents"), Auth::Bearer(&token), None)
         .await;
     assert_eq!(
         listed.status,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "a non-member agent reads nothing"
     );
 
@@ -500,7 +500,7 @@ async fn agents_reach_the_org_routes_by_their_role_in_their_own_org() {
     let member_token = l.token(&member.did, &member.key).await;
     assert_eq!(
         code(member_token).await.status,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "join codes need the admin role"
     );
 }

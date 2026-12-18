@@ -12,7 +12,12 @@ use super::{console_store, fail, internal, now_secs};
 use crate::agent_lifecycle::proof::{
     AgentTokenClaims, LiveAgent, agent_caller, is_agent_did, live_agent, sha256_hex,
 };
-use crate::console::tenancy::{Role, effective_role, lifecycle_block, selected_tenant};
+use crate::authz::catalogue::{OPEN, SELF};
+use crate::authz::gate::{self, Ask};
+use crate::authz::need;
+use crate::console::tenancy::{
+    Role, TENANT_HEADER, effective_role, lifecycle_block, selected_tenant,
+};
 use crate::console::tenancy_store::TENANT_DELETED;
 use crate::ctx::AuthCtx;
 use crate::gate::bearer_token;
@@ -198,8 +203,61 @@ pub async fn caller(
     keys: &AdminApiKeys,
     access: Access,
 ) -> Result<Caller, Box<Response>> {
+    resolve(headers, ctx, keys, access, None).await
+}
+
+/// [`caller`] checking `action` instead of the route's own permission, for
+/// a handler that asks about a second permission.
+pub async fn caller_as(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+    action: &'static str,
+) -> Result<Caller, Box<Response>> {
+    resolve(headers, ctx, keys, access, Some(action)).await
+}
+
+/// The permission and Org a call is checked against: the route's, else a
+/// role-level permission for `access`. `explicit` replaces the action.
+fn ask_for(access: Access, explicit: Option<&'static str>) -> (Ask, Option<String>) {
+    let need = need::current().filter(|n| n.action != SELF && n.action != OPEN);
+    let (mut ask, org) = match need {
+        Some(n) => (Ask::from_need(&n), n.org),
+        None => (
+            Ask {
+                action: coarse(access),
+                object: None,
+                write: false,
+            },
+            None,
+        ),
+    };
+    if let Some(action) = explicit {
+        ask.action = action;
+        ask.object = None;
+    }
+    (ask, org)
+}
+
+fn coarse(access: Access) -> &'static str {
+    match access.role() {
+        Some(Role::Viewer) => "org.read",
+        Some(Role::Member) => "org.member",
+        Some(Role::Admin) => "org.admin",
+        _ => "org.owner",
+    }
+}
+
+async fn resolve(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+    explicit: Option<&'static str>,
+) -> Result<Caller, Box<Response>> {
     if let Some(agent) = agent_of(headers, ctx).await? {
-        return as_agent(ctx, agent, access).await;
+        return as_agent(ctx, headers, agent, access, explicit).await;
     }
     let (user_id, by) = authenticate(headers, ctx, keys, access).await?;
     let pending = console_store(ctx)?
@@ -217,7 +275,7 @@ pub async fn caller(
             },
         ));
     }
-    let Some(needed) = access.role() else {
+    if access.role().is_none() {
         return Ok(Caller {
             tenant_id: user_id.clone(),
             user_id,
@@ -225,12 +283,12 @@ pub async fn caller(
             by,
         });
     };
-    let selected = selected_tenant(headers, &user_id);
+    let (ask, named) = ask_for(access, explicit);
+    let named_any = named.is_some() || headers.contains_key(TENANT_HEADER);
+    let selected = named.unwrap_or_else(|| selected_tenant(headers, &user_id));
     let tenant = match &by {
         ConsoleCaller::Token { tenant_id, .. } => {
-            if headers.contains_key(crate::console::tenancy::TENANT_HEADER)
-                && selected != *tenant_id
-            {
+            if named_any && selected != *tenant_id {
                 return Err(fail(
                     StatusCode::FORBIDDEN,
                     "this token is bound to another tenant",
@@ -240,11 +298,11 @@ pub async fn caller(
         }
         _ => selected,
     };
-    let role = role_in(ctx, &tenant, &user_id, needed, access).await?;
+    let role = role_in(ctx, &tenant, &user_id, &ask, access).await?;
     Ok(Caller {
         tenant_id: tenant,
         user_id,
-        role: Some(role),
+        role,
         by,
     })
 }
@@ -309,33 +367,34 @@ async fn agent_of(
     )
 }
 
-/// `agent` for a route needing `access`: always in its own tenant, with the
-/// role its membership row there gives it. An agent has no account of its
-/// own, so the account routes do not apply to it.
+/// `agent` for a route needing `access`, in the Org the call names, else
+/// its home Org, by its grants there. An agent has no account of its own,
+/// so the account routes do not apply to it.
 async fn as_agent(
     ctx: &AuthCtx,
+    headers: &HeaderMap,
     agent: AgentInstance,
     access: Access,
+    explicit: Option<&'static str>,
 ) -> Result<Caller, Box<Response>> {
-    let needed = access
-        .role()
-        .ok_or_else(|| fail(StatusCode::NOT_FOUND, "not applicable to agents"))?;
-    agent_with(ctx, agent, needed, access).await
-}
-
-async fn agent_with(
-    ctx: &AuthCtx,
-    agent: AgentInstance,
-    needed: Role,
-    access: Access,
-) -> Result<Caller, Box<Response>> {
-    let role = role_in(ctx, &agent.tenant_id, &agent.did, needed, access).await?;
+    if access.role().is_none() {
+        return Err(fail(StatusCode::NOT_FOUND, "not applicable to agents"));
+    }
+    let (ask, named) = ask_for(access, explicit);
+    let tenant = named
+        .or_else(|| header_tenant(headers))
+        .unwrap_or_else(|| agent.tenant_id.clone());
+    let role = role_in(ctx, &tenant, &agent.did, &ask, access).await?;
     Ok(Caller {
-        tenant_id: agent.tenant_id,
+        tenant_id: tenant,
         user_id: agent.did.clone(),
-        role: Some(role),
+        role,
         by: ConsoleCaller::Agent { did: agent.did },
     })
+}
+
+fn header_tenant(headers: &HeaderMap) -> Option<String> {
+    Some(selected_tenant(headers, "")).filter(|t| !t.is_empty())
 }
 
 /// The caller of a route about one named Org: a person by their account,
@@ -346,10 +405,7 @@ pub(crate) async fn org_caller(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
 ) -> Result<Caller, Box<Response>> {
-    if let Some(agent) = agent_of(headers, ctx).await? {
-        return agent_with(ctx, agent, Role::Viewer, Access::Member).await;
-    }
-    caller(headers, ctx, keys, Access::Account).await
+    caller(headers, ctx, keys, Access::Member).await
 }
 
 /// The calling agent itself, for a route an agent uses only on its own
@@ -374,26 +430,17 @@ pub(crate) async fn still_live(ctx: &AuthCtx, principal: &str) -> Result<bool, B
         .is_some_and(|i| i.status == "active"))
 }
 
-/// `user`'s role in `tenant`, refused below `needed` or while the tenant's
-/// lifecycle blocks `access`.
+/// `principal`'s membership role in `tenant` once [`gate::decide`] allows
+/// `ask` there, refused while the tenant's lifecycle blocks `access`.
 async fn role_in(
     ctx: &AuthCtx,
     tenant: &str,
-    user_id: &str,
-    needed: Role,
+    principal: &str,
+    ask: &Ask,
     access: Access,
-) -> Result<Role, Box<Response>> {
+) -> Result<Option<Role>, Box<Response>> {
+    gate::decide(ctx, principal, tenant, ask).await?;
     let store = console_store(ctx)?;
-    let role = effective_role(store.as_ref(), tenant, user_id)
-        .await
-        .map_err(|e| internal("resolve role", e))?
-        .ok_or_else(|| fail(StatusCode::FORBIDDEN, "not a member of that tenant"))?;
-    if role < needed {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            &format!("this needs the {} role", needed.as_str()),
-        ));
-    }
     let blocked = lifecycle_block(store.as_ref(), tenant)
         .await
         .map_err(|e| internal("tenant state", e))?;
@@ -409,7 +456,9 @@ async fn role_in(
         }
         _ => {}
     }
-    Ok(role)
+    effective_role(store.as_ref(), tenant, principal)
+        .await
+        .map_err(|e| internal("resolve role", e))
 }
 
 /// [`caller`] plus a user's `auth_epoch`, for a write that grants access to

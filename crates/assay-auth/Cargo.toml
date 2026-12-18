@@ -53,6 +53,7 @@ backend-postgres = ["dep:sqlx", "sqlx/postgres", "assay-domain/backend-postgres"
 backend-sqlite = ["dep:sqlx", "sqlx/sqlite"]
 
 [dependencies]
+assay-authz = { path = "../assay-authz", version = "0.1.0" }
 assay-domain = { path = "../assay-domain", version = "0.2.6" }
 
 # Shared primitives — small, used unconditionally
