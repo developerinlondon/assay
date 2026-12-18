@@ -9,11 +9,11 @@
     feature = "auth-zanzibar"
 ))]
 
-#[path = "console/act_for.rs"]
+#[path = "console/agents/act_for.rs"]
 mod act_for;
-#[path = "console/agent_joins.rs"]
+#[path = "console/orgs/agent_joins.rs"]
 mod agent_joins;
-#[path = "console/backfill.rs"]
+#[path = "console/agents/backfill.rs"]
 mod backfill;
 mod common;
 #[path = "console/governance.rs"]
@@ -26,9 +26,9 @@ mod lab;
 mod members_view;
 #[path = "console/signin/org_consent.rs"]
 mod org_consent;
-#[path = "console/org_screens.rs"]
+#[path = "console/orgs/org_screens.rs"]
 mod org_screens;
-#[path = "console/orgs.rs"]
+#[path = "console/orgs/orgs.rs"]
 mod orgs;
 #[path = "console/tenant_kit.rs"]
 mod tenant_kit;

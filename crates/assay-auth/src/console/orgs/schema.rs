@@ -184,3 +184,44 @@ async fn drop_users_reference(
     }
     Ok(())
 }
+
+#[cfg(all(test, feature = "backend-sqlite"))]
+mod tests {
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{Connection, Executor};
+
+    #[tokio::test]
+    async fn a_failed_begin_leaves_foreign_keys_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = dir.path().join("engine.db");
+        let auth = dir.path().join("auth.db");
+        let opts = SqliteConnectOptions::new()
+            .filename(dir.path().join("main.db"))
+            .create_if_missing(true)
+            .busy_timeout(std::time::Duration::ZERO);
+        let pool = crate::schema::attached_sqlite_pool(
+            opts,
+            engine.display().to_string(),
+            auth.display().to_string(),
+        )
+        .await;
+        crate::schema::migrate_sqlite(&pool).await.unwrap();
+
+        let mut writer =
+            sqlx::SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&engine))
+                .await
+                .unwrap();
+        writer.execute("BEGIN IMMEDIATE").await.unwrap();
+        assert!(super::migrate_sqlite(&pool).await.is_err());
+        writer.execute("ROLLBACK").await.unwrap();
+
+        let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            on, 1,
+            "the pool hands out a connection with enforcement off"
+        );
+    }
+}
