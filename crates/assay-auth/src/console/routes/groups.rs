@@ -14,7 +14,8 @@ use super::subjects::{
     subject_in_tenant, valid_slug,
 };
 use super::{
-    Access, Reply, Scope, console_store, fail, flatten, internal, new_id, now_secs, owner, zanzibar,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, new_id, now_secs,
+    zanzibar,
 };
 use crate::console::store::Group;
 use crate::ctx::AuthCtx;
@@ -66,7 +67,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let z = zanzibar(&ctx)?;
             let groups = console_store(&ctx)?
                 .list_groups(&owner.tenant_id)
@@ -90,7 +91,7 @@ pub async fn get_one(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let g = find(&ctx, &owner.tenant_id, &slug).await?;
             Ok(Json(render(zanzibar(&ctx)?.as_ref(), &g).await?).into_response())
         }
@@ -119,7 +120,7 @@ async fn create_inner(
     headers: &HeaderMap,
     body: CreateBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let slug = body.slug.trim().to_string();
     if !valid_slug(&slug) {
         return Err(fail(
@@ -188,7 +189,7 @@ pub async fn rename(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             if !valid_name(&body.name) {
                 return Err(fail(
                     StatusCode::BAD_REQUEST,
@@ -254,7 +255,7 @@ pub async fn remove(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let g = find(&ctx, &owner.tenant_id, &slug).await?;
             let removed = purge_group(&ctx, &g).await?;
             let object = group_object(&g.tenant_id, &g.slug);
@@ -318,7 +319,7 @@ async fn check_nesting(
 
 async fn member_event(
     ctx: &AuthCtx,
-    owner: &super::Owner,
+    owner: &super::Caller,
     action: &str,
     object: &ObjectRef,
     subject: &SubjectRef,
@@ -370,7 +371,7 @@ pub async fn add_member(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let g = find(&ctx, &owner.tenant_id, &slug).await?;
             let subject = live_subject(&ctx, &owner.tenant_id, &body.subject).await?;
             let z = zanzibar(&ctx)?;
@@ -407,7 +408,7 @@ pub async fn remove_member(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let g = find(&ctx, &owner.tenant_id, &slug).await?;
             let subject = SubjectRef::parse(body.subject.trim())
                 .filter(|s| subject_in_tenant(s, &owner.tenant_id))

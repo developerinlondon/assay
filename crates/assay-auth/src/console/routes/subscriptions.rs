@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::json;
 
 use super::audit::{Event, record};
-use super::{Access, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::{Access, Reply, caller, console_store, fail, flatten, internal, now_secs};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -41,7 +41,7 @@ async fn transition(
     from: &str,
     to: &str,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Admin).await?;
+    let owner = caller(headers, ctx, keys, Access::Admin).await?;
     let identity = crate::agent_identity::identity_store(ctx)?;
     let existing = identity
         .get_subscription(&owner.tenant_id, id)

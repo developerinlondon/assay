@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::audit::{Event, record};
 use super::{
-    Access, Reply, Scope, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::console::store::{GrantRequest, REQUEST_PENDING};
 use crate::ctx::AuthCtx;
@@ -170,7 +170,7 @@ async fn set_block(
     other: &str,
     blocked: bool,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     if other == owner.tenant_id || other.is_empty() || other.len() > 64 {
         return Err(fail(StatusCode::BAD_REQUEST, "name another tenant"));
     }

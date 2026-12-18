@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use assay_auth::AuthCtx;
 use assay_auth::console::routes::audit::{Event, record};
-use assay_auth::console::routes::{Access, Owner, Scope, owner};
+use assay_auth::console::routes::{Access, Caller, Scope, caller};
 use assay_auth::state::AdminApiKeys;
 
 use super::error::{ApiError, api_error, api_error_code, internal, rate_limited};
@@ -51,7 +51,7 @@ async fn list_inner(
     keys: &AdminApiKeys,
     headers: &HeaderMap,
 ) -> Result<Response, Box<Response>> {
-    let owner = owner(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
+    let owner = caller(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
     let now = now_secs();
     let (instances, _) = tenant_parties(auth, &owner).await?;
     let settings: HashMap<String, DeliverySettings> = ctx
@@ -193,7 +193,7 @@ fn text(
 }
 
 fn merged(
-    owner: &Owner,
+    owner: &Caller,
     did: &str,
     body: PutBody,
     before: Option<DeliverySettings>,
@@ -266,7 +266,7 @@ pub(super) async fn put(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Admin).await?;
             let agent = agent_of(&auth, &owner, &instance_id).await?;
             let before = ctx
                 .store
@@ -327,7 +327,7 @@ pub(super) async fn test(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Admin).await?;
             let agent = agent_of(&auth, &owner, &instance_id).await?;
             let endpoint = ctx
                 .store
@@ -380,7 +380,7 @@ pub(super) async fn contacts(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Manage(Scope::MailRead)).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Manage(Scope::MailRead)).await?;
             let agent = agent_of(&auth, &owner, &instance_id).await?;
             let (_, parties) = tenant_parties(&auth, &owner).await?;
             let known: HashMap<String, Party> =
@@ -456,7 +456,7 @@ pub(super) async fn set_wake(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Admin).await?;
             let agent = agent_of(&auth, &owner, &instance_id).await?;
             if !contact_did.starts_with("did:") || contact_did.len() > 512 {
                 return Err(bad("contact must be a DID"));

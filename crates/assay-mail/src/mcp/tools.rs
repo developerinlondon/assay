@@ -2,6 +2,7 @@
 //! as the principal the access token names, so grants, limits and audit are
 //! shared with `/api/v1/engine/messages`.
 
+use axum::http::HeaderMap;
 use axum::response::Response;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -37,6 +38,7 @@ pub async fn call(
     ctx: &MailCtx,
     auth: &AuthCtx,
     caller: &McpCaller,
+    headers: &HeaderMap,
     params: &Value,
 ) -> Result<Value, RpcError> {
     let name = params
@@ -57,8 +59,8 @@ pub async fn call(
         "get_delivery_endpoint" => super::endpoint_tools::get(ctx, me).await,
         "set_avatar" => super::avatar_tools::set(auth, me, args).await,
         "clear_avatar" => super::avatar_tools::clear(auth, me).await,
-        n if super::admin_tools::NAMES.contains(&n) => {
-            super::admin_tools::call(auth, caller, n, args).await
+        n if super::console_tools::is_console(n) => {
+            super::console_tools::call(auth, headers, n, args).await
         }
         n if super::grant_tools::NAMES.contains(&n) => {
             super::grant_tools::call(auth, caller, n, args).await
@@ -261,11 +263,11 @@ async fn reply(ctx: &MailCtx, auth: &AuthCtx, caller: &McpCaller, args: Value) -
     unpack(send::reply_as(ctx, auth, &caller.principal, &a.id, a.content, "mcp").await).await
 }
 
-/// `tools/list`, in a fixed order.
-pub fn list(admin: bool) -> Value {
+/// `tools/list`, in a fixed order; the console tools only when `console`.
+pub fn list(console: bool) -> Value {
     let mut tools = super::schema::tools();
-    if admin {
-        tools.extend(super::admin_tools::schemas());
+    if console {
+        tools.extend(super::console_tools::schemas());
     }
     json!({ "tools": tools })
 }

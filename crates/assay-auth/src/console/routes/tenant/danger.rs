@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
 use super::super::groups::purge_group;
-use super::super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs,
+};
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::tenancy::{Role, effective_role};
 use crate::console::tenancy_store::RoleChange;
@@ -43,7 +45,7 @@ fn bad(msg: &str) -> Box<Response> {
 /// confirmation stores.
 async fn validate(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     action: &str,
     body: &Value,
 ) -> Result<Value, Box<Response>> {
@@ -101,7 +103,7 @@ async fn request_inner(
     action: &str,
     body: Value,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     if !ACTIONS.contains(&action) {
         return Err(fail(StatusCode::NOT_FOUND, "unknown action"));
     }
@@ -137,7 +139,7 @@ async fn request_inner(
 
 /// A user named by the action goes in the subject, which an erasure can
 /// redact; the detail never carries a user id.
-async fn danger_event(ctx: &AuthCtx, owner: &Owner, action: &str, which: &str, mut detail: Value) {
+async fn danger_event(ctx: &AuthCtx, owner: &Caller, action: &str, which: &str, mut detail: Value) {
     let named = ["to_user_id", "owner"]
         .iter()
         .find_map(|k| detail.as_object_mut().and_then(|d| d.remove(*k)))
@@ -178,7 +180,7 @@ async fn confirm_inner(
     action: &str,
     body: ConfirmBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     let spent = console_store(ctx)?
         .consume_confirmation(
             &sha256_hex(body.confirm_token.trim()),
@@ -284,7 +286,7 @@ pub(crate) async fn revoke_agents(ctx: &AuthCtx, tenant: &str) -> Result<usize, 
     Ok(revoked)
 }
 
-async fn transfer(ctx: &AuthCtx, owner: &Owner, params: &Value) -> Result<Value, Box<Response>> {
+async fn transfer(ctx: &AuthCtx, owner: &Caller, params: &Value) -> Result<Value, Box<Response>> {
     let to = params["to_user_id"].as_str().unwrap_or_default();
     let store = console_store(ctx)?;
     let changes = [
@@ -319,7 +321,7 @@ async fn transfer(ctx: &AuthCtx, owner: &Owner, params: &Value) -> Result<Value,
 
 async fn schedule_delete(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     params: &Value,
 ) -> Result<Value, Box<Response>> {
     let days = params["grace_days"].as_u64().unwrap_or(DEFAULT_GRACE_DAYS);
@@ -345,7 +347,7 @@ pub async fn cancel_delete(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let cleared = console_store(&ctx)?
                 .clear_tenant_state(&owner.tenant_id, TENANT_PENDING_DELETION)
                 .await
@@ -367,7 +369,7 @@ pub async fn state(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let store = console_store(&ctx)?;
             let state = store
                 .tenant_state(&owner.tenant_id)

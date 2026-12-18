@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::{Map, Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::{Access, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{Access, Reply, caller, console_store, fail, flatten, internal, now_secs};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -145,7 +145,7 @@ pub async fn get(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             Ok(respond(load(&ctx, &owner.user_id).await?))
         }
         .await,
@@ -162,7 +162,7 @@ pub async fn put(
 }
 
 async fn put_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, body: Value) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     let mut prefs = load(ctx, &owner.user_id).await?;
     merge(&mut prefs, &body)?;
     console_store(ctx)?

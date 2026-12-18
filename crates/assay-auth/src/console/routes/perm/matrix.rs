@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::{Value, json};
 
 use super::model::{Directory, Via};
-use crate::console::routes::{Access, Reply, Scope, console_store, flatten, internal, owner};
+use crate::console::routes::{Access, Reply, Scope, caller, console_store, flatten, internal};
 use crate::console::store::AuditQuery;
 use crate::ctx::AuthCtx;
 use crate::principal::messaging::{decide, org_default};
@@ -75,7 +75,7 @@ fn detail_str<'a>(detail: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 async fn view_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
+    let o = caller(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
     let dir = Directory::load(ctx, &o.tenant_id).await?;
     let history = history(ctx, &o.tenant_id).await?;
     let agents: Vec<Value> = dir

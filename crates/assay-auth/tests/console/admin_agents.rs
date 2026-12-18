@@ -1,6 +1,7 @@
-//! An agent the owner made an Admin manages its Org through the console API
-//! with its own engine token, exactly as an admin session would, and never
-//! passes an owner-only, account or other-tenant route.
+//! An agent reaches the console with its own engine token and passes exactly
+//! what its tenant role allows a human member: an Admin manages, an Owner
+//! also transfers and deletes, nobody raises its own role, and account
+//! routes do not apply to agents.
 
 use super::harness::*;
 use super::lab::{self, Agent, Auth, Lab, OWNER, STRANGER};
@@ -114,23 +115,79 @@ async fn an_agent_without_the_admin_role_is_refused() {
     );
 }
 
-#[tokio::test]
-async fn an_admin_agent_is_refused_on_owner_only_and_account_routes() {
-    let l = console_lab().await;
-    let ada = l.agent(OWNER, "ada", 1).await;
-    let (adm, token) = admin_agent(&l).await;
-    let promote = l
+async fn put_role(l: &Lab, member: &str, role: &str) {
+    l.ctx
+        .console
+        .as_ref()
+        .unwrap()
+        .put_member(OWNER, member, role, 1.0)
+        .await
+        .unwrap();
+}
+
+async fn set_role(l: &Lab, token: &str, member: &str, role: &str) -> lab::Reply {
+    l.call(
+        "PATCH",
+        &format!("/api/members/{member}"),
+        Auth::Bearer(token),
+        Some(json!({ "role": role })),
+    )
+    .await
+}
+
+async fn set_admin(l: &Lab, token: &str, a: &Agent) -> lab::Reply {
+    l.call(
+        "PUT",
+        &format!("{BASE}/agents/{}/admin", a.id),
+        Auth::Bearer(token),
+        Some(json!({ "admin": true })),
+    )
+    .await
+}
+
+/// Ask for and confirm a danger action as the bearer of `token`.
+async fn danger(l: &Lab, token: &str, action: &str, params: Value) -> lab::Reply {
+    let asked = l
         .call(
-            "PUT",
-            &format!("{BASE}/agents/{}/admin", ada.id),
-            Auth::Bearer(&token),
-            Some(json!({ "admin": true })),
+            "POST",
+            &format!("/api/danger/{action}"),
+            Auth::Bearer(token),
+            Some(params),
         )
         .await;
+    if asked.status != StatusCode::OK {
+        return asked;
+    }
+    l.call(
+        "POST",
+        &format!("/api/danger/{action}/confirm"),
+        Auth::Bearer(token),
+        Some(json!({ "confirm_token": asked.body["confirm_token"] })),
+    )
+    .await
+}
+
+async fn role_of(l: &Lab, member: &str) -> Value {
+    let r = l
+        .call("GET", "/api/members", Auth::Session(OWNER), None)
+        .await;
+    r.body["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["user_id"] == member)
+        .map_or(Value::Null, |m| m["role"].clone())
+}
+
+#[tokio::test]
+async fn an_admin_agent_is_refused_on_owner_routes_and_account_routes_do_not_apply() {
+    let l = console_lab().await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let (_adm, token) = admin_agent(&l).await;
     assert_eq!(
-        promote.status,
+        set_admin(&l, &token, &ada).await.status,
         StatusCode::FORBIDDEN,
-        "an admin agent cannot grant Admin"
+        "an admin cannot grant Admin"
     );
     let admin_invite = l
         .call(
@@ -141,58 +198,102 @@ async fn an_admin_agent_is_refused_on_owner_only_and_account_routes() {
         )
         .await;
     assert_eq!(admin_invite.status, StatusCode::FORBIDDEN);
-    l.ctx
-        .console
-        .as_ref()
-        .unwrap()
-        .put_member(OWNER, &adm.did, "owner", 1.0)
-        .await
-        .unwrap();
-    let as_owner_row = l
-        .call(
-            "PUT",
-            &format!("{BASE}/agents/{}/admin", ada.id),
-            Auth::Bearer(&token),
-            Some(json!({ "admin": true })),
-        )
+    assert_eq!(
+        set_role(&l, &token, &ada.did, "admin").await.status,
+        StatusCode::FORBIDDEN
+    );
+    for action in ["transfer-ownership", "delete-tenant", "revoke-agents"] {
+        let r = danger(&l, &token, action, json!({ "to_user_id": STRANGER })).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{action}: {:?}", r.body);
+    }
+    for path in ["/api/me/tokens", "/api/me/sessions"] {
+        let r = l.call("GET", path, Auth::Bearer(&token), None).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{path}: {:?}", r.body);
+        assert_eq!(r.body["error"], "not applicable to agents");
+    }
+    let members = l
+        .call("GET", "/api/members", Auth::Bearer(&token), None)
         .await;
     assert_eq!(
-        as_owner_row.status,
-        StatusCode::FORBIDDEN,
-        "an agent never acts above Admin, even holding an owner row"
+        members.status,
+        StatusCode::OK,
+        "member routes are open to agents: {:?}",
+        members.body
     );
-    for (method, path, body) in [
-        (
-            "POST",
-            "/api/danger/transfer-ownership",
-            json!({ "to_user_id": STRANGER }),
-        ),
-        ("POST", "/api/danger/delete-tenant", json!({})),
-        ("POST", "/api/danger/revoke-agents", json!({})),
-        ("GET", "/api/me/tokens", Value::Null),
-        (
-            "POST",
-            "/api/me/tokens",
-            json!({ "name": "x", "scopes": ["grants:read"] }),
-        ),
-        ("GET", "/api/me/sessions", Value::Null),
-        ("GET", "/api/members", Value::Null),
-    ] {
-        let r = l
-            .call(
-                method,
-                path,
-                Auth::Bearer(&token),
-                (!body.is_null()).then_some(body),
-            )
-            .await;
-        assert_eq!(
-            r.status,
-            StatusCode::FORBIDDEN,
-            "{method} {path}: {:?}",
-            r.body
-        );
-    }
+}
+
+#[tokio::test]
+async fn an_agent_cannot_raise_its_own_role() {
+    let l = console_lab().await;
+    let (adm, token) = admin_agent(&l).await;
+    let r = set_role(&l, &token, &adm.did, "owner").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    assert_eq!(role_of(&l, &adm.did).await, "admin");
+
+    let plain = l.agent(OWNER, "plain", 3).await;
+    put_role(&l, &plain.did, "member").await;
+    let token = l.token(&plain.did, &plain.key).await;
+    assert_eq!(
+        set_admin(&l, &token, &plain).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        set_role(&l, &token, &plain.did, "admin").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(role_of(&l, &plain.did).await, "member");
+}
+
+#[tokio::test]
+async fn an_owner_agent_promotes_agents_transfers_and_runs_owner_actions() {
+    let l = console_lab().await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let boss = l.agent(OWNER, "boss", 2).await;
+    put_role(&l, &boss.did, "owner").await;
+    let token = l.token(&boss.did, &boss.key).await;
+
+    assert_eq!(
+        set_admin(&l, &token, &ada).await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(role_of(&l, &ada.did).await, "admin");
+    let r = set_role(&l, &token, &ada.did, "owner").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(role_of(&l, &ada.did).await, "owner");
+
+    put_role(&l, STRANGER, "member").await;
+    let r = danger(
+        &l,
+        &token,
+        "transfer-ownership",
+        json!({ "to_user_id": STRANGER }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(role_of(&l, STRANGER).await, "owner");
+    assert_eq!(role_of(&l, &boss.did).await, "admin");
+    let r = danger(&l, &token, "delete-tenant", json!({})).await;
+    assert_eq!(
+        r.status,
+        StatusCode::FORBIDDEN,
+        "the old owner lost the danger zone"
+    );
+
+    let ada_token = l.token(&ada.did, &ada.key).await;
+    let r = danger(&l, &ada_token, "delete-tenant", json!({})).await;
+    assert_eq!(
+        r.body["error"], "only the founder can delete a personal tenant",
+        "the founder rule binds every co-owner alike: {:?}",
+        r.body
+    );
+    let r = danger(&l, &ada_token, "rotate-keys", json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let events = audit(&l, Auth::Session(OWNER), "").await;
+    let deleted = events
+        .iter()
+        .find(|e| e["action"] == "danger.rotate-keys")
+        .expect("rotation audited");
+    assert_eq!(deleted["actor"], ada.did.as_str());
 }
 
 /// A member invite from `OWNER`'s admin agent, redeemed by `STRANGER`

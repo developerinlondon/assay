@@ -6,7 +6,6 @@ use axum::Router;
 use axum::extract::FromRef;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use axum::routing::{delete, get, patch, post, put};
 use serde_json::json;
 
 use crate::ctx::AuthCtx;
@@ -37,7 +36,7 @@ pub mod subscriptions;
 pub mod tenant;
 pub mod tokens;
 
-pub use owner::{Access, Owner, Scope, owner};
+pub use owner::{Access, Caller, ConsoleCaller, Owner, Scope, caller, owner};
 
 pub(crate) type Reply = Result<Response, Box<Response>>;
 
@@ -86,182 +85,125 @@ pub(crate) fn now_secs() -> f64 {
     crate::agent_identity::now_secs()
 }
 
-/// Every console route, mounted under `/api/v1/engine/auth`.
-pub fn router<S>() -> Router<S>
-where
-    S: Clone + Send + Sync + 'static,
-    AuthCtx: FromRef<S>,
-    AdminApiKeys: FromRef<S>,
-{
-    Router::new()
-        .route("/groups", get(groups::list).post(groups::create))
-        .route(
-            "/groups/{slug}",
-            get(groups::get_one)
-                .patch(groups::rename)
-                .delete(groups::remove),
-        )
-        .route(
-            "/groups/{slug}/members",
-            post(groups::add_member).delete(groups::remove_member),
-        )
-        .route(
-            "/grants",
-            get(grants::list)
-                .post(grants::create)
-                .delete(grants::remove),
-        )
-        .route("/grants/vocabulary", get(grants::vocabulary))
-        .route("/grants/presets/{name}", post(grant_flows::apply_preset))
-        .route(
-            "/grants/blocks/{tenant}",
-            axum::routing::put(cross_requests::block).delete(cross_requests::unblock),
-        )
-        .route("/access/explain", get(grant_flows::explain))
-        .route("/grants/requests", get(requests::list))
-        .route("/grants/requests/{id}/approve", post(requests::approve))
-        .route("/grants/requests/{id}/deny", post(requests::deny))
-        .route("/grant-requests", post(requests::create))
-        .route("/access", get(access::view))
-        .route("/audit", get(audit::list))
-        .route("/audit/summary", get(audit::summary))
-        .route("/audit/facets", get(audit::facets))
-        .route(
-            "/audit/verify",
-            post(crate::console::governance::verify::verify),
-        )
-        .route(
-            "/audit/retention",
-            get(crate::console::governance::retention::get)
-                .put(crate::console::governance::retention::put),
-        )
-        .route(
-            "/audit/retention/pending",
-            axum::routing::delete(crate::console::governance::retention::cancel),
-        )
-        .route(
-            "/audit/sink",
-            get(crate::console::governance::sink::get)
-                .put(crate::console::governance::sink::put)
-                .delete(crate::console::governance::sink::delete),
-        )
-        .route(
-            "/audit/sink/test",
-            post(crate::console::governance::sink::test),
-        )
-        .route("/me/sessions", get(me::sessions).delete(me::revoke_others))
-        .route("/me/sessions/{id}", delete(me::revoke_session))
-        .route("/me/passkeys", get(me::passkeys))
-        .route(
-            "/me/passkeys/{id}",
-            patch(me::rename_passkey).delete(me::remove_passkey),
-        )
-        .route("/me/tokens", get(tokens::list).post(tokens::create))
-        .route("/me/tokens/{id}", delete(tokens::revoke))
-        .route("/me/clients", get(clients::list))
-        .route("/me/clients/pending", get(clients::pending))
-        .route(
-            "/me/clients/pending/{id}/{verb}",
-            post(clients::decide_pending),
-        )
-        .route("/me/clients/{client_id}", delete(clients::disconnect))
-        .route("/signup-invites", get(invites::list).post(invites::mint))
-        .route("/signup-invites/send", post(invites::send))
-        .route("/signup-invites/{id}", delete(invites::revoke))
-        .route("/me/org", get(org::get_name).put(org::set_name))
-        .route("/members", get(tenant::members::list))
-        .route(
-            "/members/{user_id}",
-            patch(tenant::members::change_role).delete(tenant::members::remove),
-        )
-        .route(
-            "/members/invites",
-            get(tenant::members::list_invites).post(tenant::members::create_invite),
-        )
-        .route(
-            "/members/invites/{id}",
-            delete(tenant::members::revoke_invite),
-        )
-        .route("/members/accept", post(tenant::members::accept))
-        .route("/me/tenants", get(tenant::members::my_tenants))
-        .route(
-            "/me/notifications",
-            get(tenant::notifications::get).put(tenant::notifications::put),
-        )
-        .route("/danger", get(tenant::danger::state))
-        .route(
-            "/danger/delete-tenant/cancel",
-            post(tenant::danger::cancel_delete),
-        )
-        .route("/danger/{action}", post(tenant::danger::request))
-        .route("/danger/{action}/confirm", post(tenant::danger::confirm))
-        .route("/permissions/agents", get(perm::agents::list))
-        .route(
-            "/permissions/agents/{id}",
-            get(perm::agents::get_one).put(perm::agents::edit),
-        )
-        .route(
-            "/agents/me/avatar",
-            put(perm::agents::set_own_avatar).delete(perm::agents::clear_own_avatar),
-        )
-        .route(
-            "/permissions/agents/{id}/avatar",
-            put(perm::agents::set_avatar).delete(perm::agents::clear_avatar),
-        )
-        .route(
-            "/permissions/agents/{id}/admin",
-            put(perm::agents::set_admin),
-        )
-        .route("/permissions/agents/{id}/grants", get(perm::grants::view))
-        .route(
-            "/permissions/vocabulary",
-            get(perm::grants::services_vocabulary),
-        )
-        .route(
-            "/permissions/reports-to",
-            get(perm::reports::list).put(perm::reports::set),
-        )
-        .route("/permissions/matrix", get(perm::matrix::view))
-        .route(
-            "/permissions/messaging-policy",
-            get(perm::messaging_policy::get).put(perm::messaging_policy::put_default),
-        )
-        .route(
-            "/permissions/messaging-policy/locks",
-            put(perm::messaging_policy::put_lock),
-        )
-        .route(
-            "/permissions/changes",
-            get(perm::changes::list)
-                .post(perm::changes::stage)
-                .delete(perm::changes::discard_all),
-        )
-        .route("/permissions/changes/review", get(perm::changes::review))
-        .route("/permissions/changes/apply", post(perm::changes::apply))
-        .route("/permissions/changes/{id}", delete(perm::changes::discard))
-        .route("/audit/search", get(perm::audit_view::search))
-        .route("/audit/actions", get(perm::audit_view::facets))
-        .route("/me/export", post(deletion::export::export))
-        .route(
-            "/me/photo",
-            axum::routing::put(profile::put_photo).delete(profile::delete_photo),
-        )
-        .route("/agent-instances/{id}/name", patch(profile::rename_agent))
-        .route("/me/delete", post(deletion::account::request))
-        .route("/me/delete/confirm", post(deletion::account::confirm))
-        .route("/me/delete/cancel", post(deletion::account::cancel))
-        .route(
-            "/audit/erasure-holds/{user_id}",
-            axum::routing::put(deletion::account::hold).delete(deletion::account::hold),
-        )
-        .route(
-            "/agent-instances/{id}/remove",
-            post(deletion::agent::request),
-        )
-        .route(
-            "/agent-instances/{id}/remove/confirm",
-            post(deletion::agent::confirm),
-        )
-        .route("/subscriptions/{id}/pause", post(subscriptions::pause))
-        .route("/subscriptions/{id}/resume", post(subscriptions::resume))
+macro_rules! console_routes {
+    ($($method:ident $path:literal => $handler:path,)*) => {
+        /// Every console route as `(method, path)`, mounted under
+        /// `/api/v1/engine/auth`: the one list [`router`] and the MCP console
+        /// tools are both built from.
+        pub const ROUTES: &[(&str, &str)] = &[$((stringify!($method), $path)),*];
+
+        /// Every console route, mounted under `/api/v1/engine/auth`.
+        pub fn router<S>() -> Router<S>
+        where
+            S: Clone + Send + Sync + 'static,
+            AuthCtx: FromRef<S>,
+            AdminApiKeys: FromRef<S>,
+        {
+            Router::new()$(.route($path, axum::routing::$method($handler)))*
+        }
+    };
+}
+
+console_routes! {
+    get "/groups" => groups::list,
+    post "/groups" => groups::create,
+    get "/groups/{slug}" => groups::get_one,
+    patch "/groups/{slug}" => groups::rename,
+    delete "/groups/{slug}" => groups::remove,
+    post "/groups/{slug}/members" => groups::add_member,
+    delete "/groups/{slug}/members" => groups::remove_member,
+    get "/grants" => grants::list,
+    post "/grants" => grants::create,
+    delete "/grants" => grants::remove,
+    get "/grants/vocabulary" => grants::vocabulary,
+    post "/grants/presets/{name}" => grant_flows::apply_preset,
+    put "/grants/blocks/{tenant}" => cross_requests::block,
+    delete "/grants/blocks/{tenant}" => cross_requests::unblock,
+    get "/access/explain" => grant_flows::explain,
+    get "/grants/requests" => requests::list,
+    post "/grants/requests/{id}/approve" => requests::approve,
+    post "/grants/requests/{id}/deny" => requests::deny,
+    post "/grant-requests" => requests::create,
+    get "/access" => access::view,
+    get "/audit" => audit::list,
+    get "/audit/summary" => audit::summary,
+    get "/audit/facets" => audit::facets,
+    post "/audit/verify" => crate::console::governance::verify::verify,
+    get "/audit/retention" => crate::console::governance::retention::get,
+    put "/audit/retention" => crate::console::governance::retention::put,
+    delete "/audit/retention/pending" => crate::console::governance::retention::cancel,
+    get "/audit/sink" => crate::console::governance::sink::get,
+    put "/audit/sink" => crate::console::governance::sink::put,
+    delete "/audit/sink" => crate::console::governance::sink::delete,
+    post "/audit/sink/test" => crate::console::governance::sink::test,
+    get "/me/sessions" => me::sessions,
+    delete "/me/sessions" => me::revoke_others,
+    delete "/me/sessions/{id}" => me::revoke_session,
+    get "/me/passkeys" => me::passkeys,
+    patch "/me/passkeys/{id}" => me::rename_passkey,
+    delete "/me/passkeys/{id}" => me::remove_passkey,
+    get "/me/tokens" => tokens::list,
+    post "/me/tokens" => tokens::create,
+    delete "/me/tokens/{id}" => tokens::revoke,
+    get "/me/clients" => clients::list,
+    get "/me/clients/pending" => clients::pending,
+    post "/me/clients/pending/{id}/{verb}" => clients::decide_pending,
+    delete "/me/clients/{client_id}" => clients::disconnect,
+    get "/signup-invites" => invites::list,
+    post "/signup-invites" => invites::mint,
+    post "/signup-invites/send" => invites::send,
+    delete "/signup-invites/{id}" => invites::revoke,
+    get "/me/org" => org::get_name,
+    put "/me/org" => org::set_name,
+    get "/members" => tenant::members::list,
+    patch "/members/{user_id}" => tenant::members::change_role,
+    delete "/members/{user_id}" => tenant::members::remove,
+    get "/members/invites" => tenant::members::list_invites,
+    post "/members/invites" => tenant::members::create_invite,
+    delete "/members/invites/{id}" => tenant::members::revoke_invite,
+    post "/members/accept" => tenant::members::accept,
+    get "/me/tenants" => tenant::members::my_tenants,
+    get "/me/notifications" => tenant::notifications::get,
+    put "/me/notifications" => tenant::notifications::put,
+    get "/danger" => tenant::danger::state,
+    post "/danger/delete-tenant/cancel" => tenant::danger::cancel_delete,
+    post "/danger/{action}" => tenant::danger::request,
+    post "/danger/{action}/confirm" => tenant::danger::confirm,
+    get "/permissions/agents" => perm::agents::list,
+    get "/permissions/agents/{id}" => perm::agents::get_one,
+    put "/permissions/agents/{id}" => perm::agents::edit,
+    put "/agents/me/avatar" => perm::agents::set_own_avatar,
+    delete "/agents/me/avatar" => perm::agents::clear_own_avatar,
+    put "/permissions/agents/{id}/avatar" => perm::agents::set_avatar,
+    delete "/permissions/agents/{id}/avatar" => perm::agents::clear_avatar,
+    put "/permissions/agents/{id}/admin" => perm::agents::set_admin,
+    get "/permissions/agents/{id}/grants" => perm::grants::view,
+    get "/permissions/vocabulary" => perm::grants::services_vocabulary,
+    get "/permissions/reports-to" => perm::reports::list,
+    put "/permissions/reports-to" => perm::reports::set,
+    get "/permissions/matrix" => perm::matrix::view,
+    get "/permissions/messaging-policy" => perm::messaging_policy::get,
+    put "/permissions/messaging-policy" => perm::messaging_policy::put_default,
+    put "/permissions/messaging-policy/locks" => perm::messaging_policy::put_lock,
+    get "/permissions/changes" => perm::changes::list,
+    post "/permissions/changes" => perm::changes::stage,
+    delete "/permissions/changes" => perm::changes::discard_all,
+    get "/permissions/changes/review" => perm::changes::review,
+    post "/permissions/changes/apply" => perm::changes::apply,
+    delete "/permissions/changes/{id}" => perm::changes::discard,
+    get "/audit/search" => perm::audit_view::search,
+    get "/audit/actions" => perm::audit_view::facets,
+    post "/me/export" => deletion::export::export,
+    put "/me/photo" => profile::put_photo,
+    delete "/me/photo" => profile::delete_photo,
+    patch "/agent-instances/{id}/name" => profile::rename_agent,
+    post "/me/delete" => deletion::account::request,
+    post "/me/delete/confirm" => deletion::account::confirm,
+    post "/me/delete/cancel" => deletion::account::cancel,
+    put "/audit/erasure-holds/{user_id}" => deletion::account::hold,
+    delete "/audit/erasure-holds/{user_id}" => deletion::account::hold,
+    post "/agent-instances/{id}/remove" => deletion::agent::request,
+    post "/agent-instances/{id}/remove/confirm" => deletion::agent::confirm,
+    post "/subscriptions/{id}/pause" => subscriptions::pause,
+    post "/subscriptions/{id}/resume" => subscriptions::resume,
 }

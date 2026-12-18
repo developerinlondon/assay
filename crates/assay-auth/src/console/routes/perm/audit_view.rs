@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::model::perm;
 use crate::console::perm_store::AuditSearch;
-use crate::console::routes::{Access, Reply, Scope, fail, flatten, internal, owner};
+use crate::console::routes::{Access, Reply, Scope, caller, fail, flatten, internal};
 use crate::console::store::{AuditRecord, OUTCOME_DENIED};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -177,7 +177,7 @@ async fn search_inner(
     headers: &HeaderMap,
     p: SearchParams,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
+    let o = caller(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
     let actor_kind = match nonempty(p.actor_type).as_deref() {
         None | Some("all") => None,
         Some(k @ ("human" | "agent")) => Some(k.to_string()),
@@ -247,7 +247,7 @@ pub async fn facets(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Read(Scope::AuditRead)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Read(Scope::AuditRead)).await?;
             let counts = perm(&ctx)?
                 .audit_action_counts(&o.tenant_id)
                 .await

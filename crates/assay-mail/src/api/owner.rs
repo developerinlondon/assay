@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use assay_auth::AuthCtx;
 use assay_auth::console::routes::audit::{Event, record};
-use assay_auth::console::routes::{Access, Owner, Scope, owner};
+use assay_auth::console::routes::{Access, Caller, Scope, caller};
 use assay_auth::state::AdminApiKeys;
 use assay_auth::store::AgentInstance;
 
@@ -25,7 +25,7 @@ const VIEW_AUDIT_WINDOW_SECS: f64 = 3600.0;
 
 pub(super) async fn agent_of(
     auth: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     instance_id: &str,
 ) -> Result<AgentInstance, Box<Response>> {
     let identity = assay_auth::agent_identity::identity_store(auth)?;
@@ -46,7 +46,7 @@ fn as_principal(i: &AgentInstance) -> Principal {
 }
 
 /// One collapsed row per agent and hour, so browsing does not flood the feed.
-async fn viewed(auth: &AuthCtx, owner: &Owner, agent: &AgentInstance) {
+async fn viewed(auth: &AuthCtx, owner: &Caller, agent: &AgentInstance) {
     record(
         auth,
         Event::new(
@@ -66,8 +66,8 @@ async fn resolve(
     keys: &AdminApiKeys,
     headers: &HeaderMap,
     instance_id: &str,
-) -> Result<(Owner, AgentInstance), Box<Response>> {
-    let owner = owner(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
+) -> Result<(Caller, AgentInstance), Box<Response>> {
+    let owner = caller(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
     let agent = agent_of(auth, &owner, instance_id).await?;
     viewed(auth, &owner, &agent).await;
     Ok((owner, agent))
@@ -153,7 +153,7 @@ pub(super) async fn unread(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Manage(Scope::MailRead)).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Manage(Scope::MailRead)).await?;
             let identity = assay_auth::agent_identity::identity_store(&auth)?;
             let agents = identity
                 .list_instances(&owner.tenant_id, None)

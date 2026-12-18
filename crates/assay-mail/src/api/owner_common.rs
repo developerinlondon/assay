@@ -6,7 +6,7 @@ use axum::response::Response;
 use serde_json::{Value, json};
 
 use assay_auth::AuthCtx;
-use assay_auth::console::routes::Owner;
+use assay_auth::console::routes::Caller;
 use assay_auth::store::AgentInstance;
 
 use super::error::internal;
@@ -50,7 +50,7 @@ fn agent_party(i: &AgentInstance) -> Party {
 /// The tenant's agents (every status) followed by its human owner.
 pub async fn tenant_parties(
     auth: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
 ) -> Result<(Vec<AgentInstance>, Vec<Party>), Box<Response>> {
     let identity = assay_auth::agent_identity::identity_store(auth)?;
     let instances = identity

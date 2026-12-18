@@ -11,7 +11,7 @@ use serde_json::json;
 use super::audit::{Event, record};
 use super::owner::{PAT_PREFIX, account_changed, owner_at_epoch};
 use super::{
-    Access, Reply, Scope, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::store::PersonalToken;
@@ -162,7 +162,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let rows = console_store(&ctx)?
                 .list_tokens(&owner.tenant_id)
                 .await
@@ -181,7 +181,7 @@ pub async fn revoke(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let revoked = console_store(&ctx)?
                 .revoke_token(&owner.tenant_id, &id, now_secs())
                 .await

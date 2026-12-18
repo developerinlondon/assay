@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use assay_auth::AuthCtx;
 use assay_auth::console::routes::audit::{Event, record};
-use assay_auth::console::routes::{Access, Scope, owner};
+use assay_auth::console::routes::{Access, Scope, caller};
 use assay_auth::state::AdminApiKeys;
 
 use super::envelope::envelope;
@@ -92,7 +92,7 @@ async fn inbox_inner(
     headers: &HeaderMap,
     params: Params,
 ) -> Result<Response, Box<Response>> {
-    let owner = owner(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
+    let owner = caller(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
     let folder = match params.folder.as_deref() {
         None | Some("") => Folder::All,
         Some(raw) => Folder::parse(raw).ok_or_else(|| bad("unknown folder"))?,
@@ -270,7 +270,7 @@ async fn message_inner(
     headers: &HeaderMap,
     id: &str,
 ) -> Result<Response, Box<Response>> {
-    let owner = owner(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
+    let owner = caller(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
     let not_found = || api_error(ApiError::NotFound, "message not found");
     if !is_ulid(id) {
         return Err(not_found());
@@ -363,7 +363,7 @@ async fn thread_inner(
     headers: &HeaderMap,
     thread_id: &str,
 ) -> Result<Response, Box<Response>> {
-    let owner = owner(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
+    let owner = caller(headers, auth, keys, Access::Manage(Scope::MailRead)).await?;
     let now = now_secs();
     let ids = if is_ulid(thread_id) {
         ctx.store
@@ -424,7 +424,7 @@ pub(super) async fn ack(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Admin).await?;
             let not_found = || api_error(ApiError::NotFound, "message not found");
             if !is_ulid(&id) {
                 return Err(not_found());

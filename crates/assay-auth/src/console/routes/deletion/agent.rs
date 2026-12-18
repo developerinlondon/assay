@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::json;
 
 use super::super::tenant::danger::{CONFIRM_PREFIX, CONFIRM_TTL_SECS, ConfirmBody};
-use super::super::{Access, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{Access, Reply, caller, console_store, fail, flatten, internal, now_secs};
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::tenancy_store::Confirmation;
 use crate::ctx::AuthCtx;
@@ -48,7 +48,7 @@ async fn revoked_instance(
 }
 
 async fn request_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, id: &str) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     let inst = revoked_instance(ctx, &owner.tenant_id, id).await?;
     let token = format!(
         "{CONFIRM_PREFIX}{}",
@@ -97,7 +97,7 @@ async fn confirm_inner(
     id: &str,
     body: ConfirmBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     let refused = || {
         fail(
             StatusCode::FORBIDDEN,

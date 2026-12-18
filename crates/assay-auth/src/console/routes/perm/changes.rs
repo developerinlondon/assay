@@ -15,7 +15,7 @@ use crate::console::routes::audit::{Event, record};
 use crate::console::routes::grants::validated_tuple;
 use crate::console::routes::subjects::{grant_object, live_subject};
 use crate::console::routes::{
-    Access, Owner, Reply, Scope, fail, flatten, internal, new_id, now_secs, owner, zanzibar,
+    Access, Caller, Reply, Scope, caller, fail, flatten, internal, new_id, now_secs, zanzibar,
 };
 use crate::console::services::{MESSAGE_SEND_ACTION, MESSAGING, action_def};
 use crate::ctx::AuthCtx;
@@ -163,7 +163,7 @@ async fn stage_inner(
     headers: &HeaderMap,
     body: StageBody,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     if body.changes.is_empty() || body.changes.len() > MAX_STAGE_BATCH {
         return Err(bad("stage between 1 and 200 changes at a time"));
     }
@@ -213,7 +213,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             Ok(Json(list_json(&ctx, &o, false).await?).into_response())
         }
         .await,
@@ -227,7 +227,7 @@ pub async fn review(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             Ok(Json(list_json(&ctx, &o, true).await?).into_response())
         }
         .await,
@@ -242,7 +242,7 @@ pub async fn discard(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let gone = perm(&ctx)?
                 .delete_staged(&o.tenant_id, &id)
                 .await
@@ -263,7 +263,7 @@ pub async fn discard_all(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let n = perm(&ctx)?
                 .clear_staged(&o.tenant_id)
                 .await
@@ -580,7 +580,7 @@ fn agent_json(dir: &Directory, did: &str) -> Value {
     }
 }
 
-async fn list_json(ctx: &AuthCtx, o: &Owner, with_impact: bool) -> Result<Value, Fail> {
+async fn list_json(ctx: &AuthCtx, o: &Caller, with_impact: bool) -> Result<Value, Fail> {
     let staged = perm(ctx)?
         .list_staged(&o.tenant_id)
         .await
@@ -663,7 +663,7 @@ async fn apply_inner(
     headers: &HeaderMap,
     body: ApplyBody,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let note = body.note.trim().to_string();
     if note.is_empty() {
         return Err(bad("a note for the audit log is required"));
@@ -710,7 +710,7 @@ async fn apply_inner(
 
 async fn apply_one(
     ctx: &AuthCtx,
-    o: &Owner,
+    o: &Caller,
     dir: &Directory,
     c: &StagedChange,
     row: &Value,

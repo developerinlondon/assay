@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::audit::{Event, record};
 use super::grants::{tuple_json, validated_tuple};
 use super::subjects::grant_object;
-use super::{Access, Owner, Reply, Scope, fail, flatten, internal, now_secs, owner, zanzibar};
+use super::{Access, Caller, Reply, Scope, caller, fail, flatten, internal, now_secs, zanzibar};
 use crate::ctx::AuthCtx;
 use crate::principal::messaging::{DenyReason, Grant as MsgGrant, MessagingDecision};
 use crate::principal::{AGENT_TYPE, MESSAGE_SEND, SERVICE_CONSUMER, SERVICE_TYPE};
@@ -95,7 +95,7 @@ fn change(previous: Option<Option<f64>>, next: Option<f64>) -> &'static str {
 /// Create or re-time a grant and audit what changed.
 pub async fn write_grant(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     action: &str,
     tuple: &Tuple,
     expires_at: Option<f64>,
@@ -210,7 +210,7 @@ async fn preset_inner(
     name: &str,
     body: PresetBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let expires_at = expiry(body.expires_in_days, None, false)?;
     let (own, ask) = preset_tuples(ctx, &owner.tenant_id, name, &body).await?;
     // Filing is what gets refused, and refiling returns the open request, so
@@ -259,7 +259,7 @@ async fn explain_inner(
     headers: &HeaderMap,
     p: ExplainParams,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     let (object, _) = grant_object(ctx, &owner.tenant_id, &p.object, &p.relation, false).await?;
     let subject = SubjectRef::parse(p.subject.trim())
         .ok_or_else(|| fail(StatusCode::BAD_REQUEST, "malformed subject"))?;

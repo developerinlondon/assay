@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::audit::{Event, record};
-use super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::{Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs};
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -36,8 +36,8 @@ async fn me(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     headers: &HeaderMap,
-) -> Result<Owner, Box<Response>> {
-    owner(headers, ctx, keys, Access::Account).await
+) -> Result<Caller, Box<Response>> {
+    caller(headers, ctx, keys, Access::Account).await
 }
 
 pub async fn sessions(
@@ -76,7 +76,7 @@ pub async fn sessions(
     )
 }
 
-async fn session_event(ctx: &AuthCtx, owner: &Owner, action: &str, count: usize) {
+async fn session_event(ctx: &AuthCtx, owner: &Caller, action: &str, count: usize) {
     record(
         ctx,
         Event::new(&owner.tenant_id, "account", action, &owner.actor())
@@ -253,7 +253,7 @@ pub async fn rename_passkey(
     )
 }
 
-async fn passkey_event(ctx: &AuthCtx, owner: &Owner, action: &str, id: &str) {
+async fn passkey_event(ctx: &AuthCtx, owner: &Caller, action: &str, id: &str) {
     record(
         ctx,
         Event::new(&owner.tenant_id, "account", action, &owner.actor()).subject(id),

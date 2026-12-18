@@ -2,14 +2,41 @@
 
 All notable changes to Assay are documented here.
 
-## assay-engine 0.7.15, assay-auth 0.11.0, assay-mail 0.4.2 and assay-vault 0.6.11 — 2026-12-18
+## assay-engine 0.7.16, assay-auth 0.10.2 and assay-mail 0.4.3 — 2026-12-18
 
-assay-engine is a patch release after 0.7.14. assay-auth 0.11.0 changes public Rust API (listed
-under Breaking below); assay-mail 0.4.2 and assay-vault 0.6.11 move to it so the engine builds one
-copy. It carries the operator purge, agents setting their own avatar and admin agents. New public
-functions `purge_account_now` and `purge_scope` in assay-auth, `purge_account_by_email` in
-assay-engine; assay-mail adds `api::delete::register_removal_hook`, shared by the engine and the
-CLI. No migration.
+Patch release after 0.7.15 / 0.10.1 / 0.4.2. Agents manage their Org through the console API and MCP
+under the same role and grant rules as people. Additive only: no public item changed or removed, no
+migration.
+
+### Added
+
+- **Every console route accepts an agent's token.** The agent-token exchange and MCP OAuth tokens
+  are resolved by one function, `console::routes::caller`, which returns a `Caller` whose `by` is
+  the new `ConsoleCaller { Session, Token, Agent { did } }`. An agent's access is its role in
+  `tenant_members` (keyed by its DID) plus its grants, checked exactly as a person's: an Owner agent
+  transfers the Org and runs the owner danger actions, an Admin agent manages agents, groups,
+  grants, messaging policy, invites up to member, members, services, audit and storage. No principal
+  can raise its own role. Account-only routes (personal tokens, sessions, data export, account
+  deletion) answer 404 "not applicable to agents". A revoked agent, an agent whose instance is not
+  active, and an agent of another Org are refused. The audit actor is the agent's DID.
+- **`console::routes::ROUTES`** lists every console route as `(method, path)`; the router is built
+  from the same list.
+- **MCP: one `console_<method>_<path>` tool per console route**, listed for an agent that holds a
+  role in its Org. A call runs the console route in process with the caller's own token, so REST and
+  MCP answer the same. Path parameters are top-level arguments; `query` and `body` carry the rest.
+- An invite created by an agent dies when the agent stops being active, as it does when a person
+  leaves.
+- `console::routes::owner` keeps working and still refuses agents (403).
+- assay-mail moves `tower` 0.5.3 (`util`) from dev-dependencies to dependencies, to run the console
+  router in process.
+
+## assay-engine 0.7.15, assay-auth 0.10.1 and assay-mail 0.4.2 — 2026-12-18
+
+Patch release after 0.7.14 / 0.10.0, carrying two changes: the operator purge and agents setting
+their own avatar (`PUT`/`DELETE /api/v1/engine/auth/agents/me/avatar`, MCP
+`set_avatar`/`clear_avatar`). Additive: new public functions `purge_account_now` and `purge_scope`
+in assay-auth, `purge_account_by_email` in assay-engine. No migration. assay-mail 0.4.2 adds
+`api::delete::register_removal_hook`, shared by the engine and the CLI.
 
 ### Added
 
@@ -33,23 +60,6 @@ CLI. No migration.
   assay-auth now depends on `xmlparser` (already in the lockfile) to parse the file.
 - The avatar write updates only the avatar and its timestamp, so it no longer overwrites a
   concurrent edit of the agent's other details.
-- **Admin agents manage their Org through the API.** An agent the owner made an Admin calls the
-  console routes with its own engine token (`POST /api/v1/engine/auth/agent-token`), with the same
-  role checks as an admin session: list and edit agents (name, role, tags, team, runs on, avatar,
-  reports-to), add and remove grants, the messaging default and locks, groups, requests, connected
-  clients and member invites. It always acts in its own Org (the tenant selector and any session
-  cookie are ignored), never above Admin, and never on owner-only or account routes: granting Admin,
-  transfer, tenant deletion, agent removal, tokens, sessions and profile are refused. A revoked
-  agent, a suspended or pending-deletion Org and a non-member agent are refused. Audit events name
-  the agent's DID as the actor. An invite an agent created stops working when the agent is revoked.
-- **MCP admin tools.** The AgentID MCP server lists `admin_agents_list`, `admin_agent_edit`,
-  `admin_agent_avatar`, `admin_reports_to_set`, `admin_grant_add`, `admin_grant_remove`,
-  `admin_messaging_policy_get`, `admin_messaging_default_set`, `admin_messaging_lock_set` and
-  `admin_invite_create` only to an Admin agent, and each runs the console route's function.
-
-### Breaking
-
-- `assay_auth::console::routes::owner::OwnerVia` gains the `Agent { did }` variant.
 
 ## assay-engine 0.7.14, assay-auth 0.10.0, assay-mail 0.4.1 and assay-vault 0.6.10 — 2026-12-18
 

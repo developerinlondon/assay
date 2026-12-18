@@ -13,7 +13,9 @@ use sha2::{Digest, Sha256};
 
 use super::super::audit::{Event, record};
 use super::super::tenant::danger::{CONFIRM_PREFIX, CONFIRM_TTL_SECS, ConfirmBody};
-use super::super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs,
+};
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::account::{ACCOUNT_PENDING, AccountState};
 use crate::console::chain::{ACCOUNT_ERASED, Erasure};
@@ -47,7 +49,7 @@ fn no_store(mut r: Response) -> Response {
 /// The session making the call signed in with a password, a passkey or an
 /// upstream provider within [`STEP_UP_SECS`]. An invite sign-up checked no
 /// credential, so it never counts.
-pub(super) async fn require_step_up(ctx: &AuthCtx, owner: &Owner) -> Result<(), Box<Response>> {
+pub(super) async fn require_step_up(ctx: &AuthCtx, owner: &Caller) -> Result<(), Box<Response>> {
     let refused = || {
         fail(
             StatusCode::FORBIDDEN,
@@ -85,7 +87,7 @@ pub async fn request(
     let body = body.map(|Json(b)| b).unwrap_or_default();
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let token = format!(
                 "{CONFIRM_PREFIX}{}",
                 data_encoding::BASE64URL_NOPAD.encode(&crate::agent_identity::random_bytes::<24>())
@@ -132,7 +134,7 @@ async fn confirm_inner(
     headers: &HeaderMap,
     body: ConfirmBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     require_step_up(ctx, &owner).await?;
     let store = console_store(ctx)?;
     let now = now_secs();
@@ -243,7 +245,7 @@ pub async fn cancel(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Restore).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Restore).await?;
             let cancelled = console_store(&ctx)?
                 .cancel_account_deletion(&owner.user_id)
                 .await
@@ -281,7 +283,7 @@ pub async fn hold(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let place = method == axum::http::Method::PUT;
             let by = owner.actor();
             let changed = console_store(&ctx)?

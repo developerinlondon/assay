@@ -13,7 +13,7 @@ use crate::agent_lifecycle::profile::ProfilePatch;
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::subjects::{group_object, live_subject};
 use crate::console::routes::{
-    Access, Owner, Reply, Scope, console_store, fail, flatten, internal, now_secs, owner, zanzibar,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, now_secs, zanzibar,
 };
 use crate::console::tenancy::Role;
 use crate::ctx::AuthCtx;
@@ -81,12 +81,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
-    list_as(ctx, &o).await
-}
-
-/// The tenant's agents and teams as `o` sees them.
-pub async fn list_as(ctx: &AuthCtx, o: &Owner) -> Reply {
+    let o = caller(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
     let dir = Directory::load(ctx, &o.tenant_id).await?;
     let seen = last_seen(ctx, &o.tenant_id).await?;
     let agents: Vec<Value> = dir
@@ -125,7 +120,7 @@ pub async fn get_one(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let dir = Directory::load(&ctx, &o.tenant_id).await?;
             let a = dir
                 .by_ref(&id)
@@ -195,12 +190,7 @@ async fn edit_inner(
     id: &str,
     body: EditBody,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
-    edit_as(ctx, &o, id, body).await
-}
-
-/// Edit agent `id` as `o`, who must hold Admin or a grants:write token.
-pub async fn edit_as(ctx: &AuthCtx, o: &Owner, id: &str, body: EditBody) -> Reply {
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let dir = Directory::load(ctx, &o.tenant_id).await?;
     let agent = dir
         .by_ref(id)
@@ -380,7 +370,13 @@ pub async fn set_avatar(
     Path(id): Path<String>,
     Json(body): Json<AvatarBody>,
 ) -> Response {
-    flatten(change_avatar(&ctx, &keys, &headers, &id, Some(body.data_url)).await)
+    flatten(
+        async {
+            check_avatar(&body.data_url)?;
+            change_avatar(&ctx, &keys, &headers, &id, Some(body.data_url)).await
+        }
+        .await,
+    )
 }
 
 pub async fn clear_avatar(
@@ -399,15 +395,7 @@ async fn change_avatar(
     id: &str,
     avatar: Option<String>,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
-    avatar_as(ctx, &o, id, avatar).await
-}
-
-/// Set (a checked data URL) or clear agent `id`'s avatar as `o`.
-pub async fn avatar_as(ctx: &AuthCtx, o: &Owner, id: &str, avatar: Option<String>) -> Reply {
-    if let Some(url) = avatar.as_deref() {
-        check_avatar(url)?;
-    }
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     store_avatar(ctx, &o.tenant_id, id, avatar, &o.actor(), None).await
 }
 
@@ -545,7 +533,7 @@ pub async fn set_admin(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             if !crate::console::tenancy::may_grant(o.role, Role::Admin) {
                 return Err(fail(
                     StatusCode::FORBIDDEN,

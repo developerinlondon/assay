@@ -9,9 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::owner::{OwnerVia, account_changed, owner_at_epoch};
+use super::super::owner::{account_changed, caller_at_epoch, still_live};
 use super::super::{
-    Access, Owner, Reply, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::store::ConsoleStore;
@@ -25,7 +25,7 @@ const DEFAULT_INVITE_HOURS: u32 = 72;
 const MAX_INVITE_HOURS: u32 = 168;
 const MAX_OPEN_INVITES: usize = 50;
 
-async fn member_event(ctx: &AuthCtx, owner: &Owner, action: &str, subject: &str, detail: Value) {
+async fn member_event(ctx: &AuthCtx, owner: &Caller, action: &str, subject: &str, detail: Value) {
     record(
         ctx,
         Event::new(&owner.tenant_id, "member", action, &owner.actor())
@@ -44,7 +44,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Member).await?;
+    let owner = caller(headers, ctx, keys, Access::Member).await?;
     let store = console_store(ctx)?;
     let mut rows: Vec<Member> = store
         .list_members(&owner.tenant_id)
@@ -109,7 +109,7 @@ pub async fn my_tenants(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let store = console_store(&ctx)?;
             let mut out: Vec<Value> = Vec::new();
             if let Some(role) = effective_role(store.as_ref(), &owner.user_id, &owner.user_id)
@@ -157,22 +157,7 @@ async fn create_invite_inner(
     headers: &HeaderMap,
     body: InviteBody,
 ) -> Reply {
-    let first = owner(headers, ctx, keys, Access::Admin).await?;
-    if matches!(first.via, OwnerVia::Agent { .. }) {
-        return create_invite_as(ctx, &first, None, body).await;
-    }
-    let (owner, epoch) = owner_at_epoch(headers, ctx, keys, Access::Admin).await?;
-    create_invite_as(ctx, &owner, Some(epoch), body).await
-}
-
-/// Create an invite as `owner`. A user's write is guarded by `epoch`; an
-/// agent's has none, and its invite only redeems while the agent is live.
-pub async fn create_invite_as(
-    ctx: &AuthCtx,
-    owner: &Owner,
-    epoch: Option<i64>,
-    body: InviteBody,
-) -> Reply {
+    let (owner, epoch) = caller_at_epoch(headers, ctx, keys, Access::Admin).await?;
     let role = Role::parse(&body.role).ok_or_else(|| {
         fail(
             StatusCode::BAD_REQUEST,
@@ -243,7 +228,7 @@ pub async fn create_invite_as(
     }
     member_event(
         ctx,
-        owner,
+        &owner,
         "member.invite",
         &invite.id,
         json!({ "role": invite.role }),
@@ -257,18 +242,6 @@ pub async fn create_invite_as(
     Ok(r)
 }
 
-/// An invite an agent created dies with the agent's revocation.
-async fn creator_live(ctx: &AuthCtx, created_by: &str) -> Result<bool, Box<Response>> {
-    if !crate::agent_lifecycle::proof::is_agent_did(created_by) {
-        return Ok(true);
-    }
-    Ok(crate::agent_identity::identity_store(ctx)?
-        .get_instance_by_did(created_by)
-        .await
-        .map_err(|e| internal("look up invite creator", e))?
-        .is_some_and(|i| i.status == "active"))
-}
-
 pub async fn list_invites(
     State(ctx): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
@@ -276,7 +249,7 @@ pub async fn list_invites(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let rows = console_store(&ctx)?
                 .list_invites(&owner.tenant_id)
                 .await
@@ -295,7 +268,7 @@ pub async fn revoke_invite(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let revoked = console_store(&ctx)?
                 .revoke_invite(&owner.tenant_id, &id, now_secs())
                 .await
@@ -330,7 +303,7 @@ async fn accept_inner(
     headers: &HeaderMap,
     body: AcceptBody,
 ) -> Reply {
-    let caller = owner(headers, ctx, keys, Access::Account).await?;
+    let caller = caller(headers, ctx, keys, Access::Account).await?;
     let store = console_store(ctx)?;
     let now = now_secs();
     let invalid = || {
@@ -364,7 +337,7 @@ async fn accept_inner(
     let creator = effective_role(store.as_ref(), &tenant, &invite.created_by)
         .await
         .map_err(|e| internal("creator role", e))?;
-    if !may_grant(creator, granted) || !creator_live(ctx, &invite.created_by).await? {
+    if !may_grant(creator, granted) || !still_live(ctx, &invite.created_by).await? {
         return Err(invalid());
     }
     if lifecycle_block(store.as_ref(), &tenant)
@@ -477,7 +450,7 @@ pub async fn change_role(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let role = Role::parse(&body.role).ok_or_else(|| {
                 fail(
                     StatusCode::BAD_REQUEST,
@@ -521,7 +494,7 @@ pub async fn remove(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Member).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Member).await?;
             let store = console_store(&ctx)?;
             let target = effective_role(store.as_ref(), &owner.tenant_id, &user_id)
                 .await
