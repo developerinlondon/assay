@@ -13,6 +13,8 @@
 mod act_for;
 #[path = "console/orgs/agent_joins.rs"]
 mod agent_joins;
+#[path = "console/orgs/authz_grants.rs"]
+mod authz_grants;
 #[path = "console/agents/backfill.rs"]
 mod backfill;
 mod common;

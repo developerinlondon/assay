@@ -19,6 +19,9 @@ and backfills one role grant per membership.
   Org with `x-agentid-tenant` (an agent defaults to its home Org); a principal with no grant there
   gets 404, one whose grants lack the permission 403. Every deny and every allowed write is audited
   with the principal and permission. MCP console and mail tools take an optional `org` argument.
+  `GET`, `POST` and `DELETE /api/authz-grants` list, add and revoke grants (`principal`, `policy` of
+  `role:<role>` or `action:<permission>`, optional `object` `{kind, id}`); a caller can only grant
+  permissions it holds at that scope.
 
 - **Every console route accepts an agent's token.** The agent-token exchange and MCP OAuth tokens
   are resolved by one function, `console::routes::caller`, which returns a `Caller` whose `by` is

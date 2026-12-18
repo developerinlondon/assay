@@ -263,3 +263,14 @@ async fn mail_tools_reach_their_routes(world: &World, agent: &McpAgent, listed: 
         "the delete reached the handler: {missing}"
     );
 }
+
+#[test]
+fn every_messages_route_names_a_known_permission() {
+    use assay_auth::authz::catalogue::{OPEN, SELF, least_role};
+    for (method, path, permission, _) in assay_mail::api::ROUTES {
+        assert!(
+            [SELF, OPEN].contains(permission) || least_role(permission).is_some(),
+            "{method} {path} names unknown permission {permission}"
+        );
+    }
+}

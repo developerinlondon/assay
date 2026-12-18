@@ -118,3 +118,26 @@ pub fn authz_check(
         Verdict::Forbidden
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authz::catalogue::{ACTIONS, role_policy};
+    use crate::console::tenancy::Role;
+
+    #[test]
+    fn each_role_bundle_allows_exactly_the_rows_at_or_below_it() {
+        for role in [Role::Viewer, Role::Member, Role::Admin, Role::Owner] {
+            let grants = [Grant::new("p", "o", "org/o", &role_policy(role))];
+            for (action, least) in ACTIONS {
+                let want = if role >= *least {
+                    Verdict::Allow
+                } else {
+                    Verdict::Forbidden
+                };
+                let got = authz_check(&grants, "p", action, "o", None);
+                assert_eq!(got, want, "{role:?} {action}");
+            }
+        }
+    }
+}

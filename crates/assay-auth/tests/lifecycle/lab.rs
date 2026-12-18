@@ -217,7 +217,22 @@ impl Lab {
         auth: Auth<'_>,
         body: Option<Value>,
     ) -> Reply {
+        self.call_in(method, uri, auth, None, body).await
+    }
+
+    /// [`Lab::call`] naming the Org with the tenant header.
+    pub async fn call_in(
+        &self,
+        method: &str,
+        uri: &str,
+        auth: Auth<'_>,
+        org: Option<&str>,
+        body: Option<Value>,
+    ) -> Reply {
         let mut req = Request::builder().method(method).uri(uri);
+        if let Some(org) = org {
+            req = req.header("x-agentid-tenant", org);
+        }
         match auth {
             Auth::None => {}
             Auth::Session(user) => {

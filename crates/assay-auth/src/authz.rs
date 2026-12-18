@@ -22,6 +22,7 @@ pub mod catalogue;
 pub mod check;
 pub mod need;
 pub(crate) mod gate;
+pub mod routes;
 pub(crate) mod schema;
 
 pub use check::{Grant, Verdict, authz_check, scope_of};

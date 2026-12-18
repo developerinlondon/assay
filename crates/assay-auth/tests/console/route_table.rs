@@ -3,6 +3,7 @@
 
 use super::harness::*;
 use super::lab::{Auth, OWNER};
+use assay_auth::authz::catalogue::{OPEN, SELF, least_role};
 use assay_auth::console::routes::ROUTES;
 use axum::http::StatusCode;
 use serde_json::json;
@@ -79,5 +80,15 @@ fn only_the_resolver_recognises_agents() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn every_route_names_a_known_permission() {
+    for (method, path, permission, _) in ROUTES {
+        assert!(
+            [SELF, OPEN].contains(permission) || least_role(permission).is_some(),
+            "{method} {path} names unknown permission {permission}"
+        );
     }
 }
