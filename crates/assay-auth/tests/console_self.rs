@@ -532,6 +532,90 @@ async fn connected_clients_are_listed_and_disconnected_per_owner() {
 }
 
 #[tokio::test]
+async fn a_device_code_the_owner_opened_waits_for_consent_in_their_console_only() {
+    use assay_auth::oidc_provider::mcp::store::DeviceGrant;
+    let l = console_lab().await;
+    let mcp = l.ctx.oidc_provider.as_ref().unwrap().mcp.as_ref().unwrap();
+    let t = now() as f64;
+    mcp.store
+        .create_device(&DeviceGrant {
+            device_code_hash: "hash1".into(),
+            user_code: "ABCD1234".into(),
+            client_id: "https://app.example.com/client.json".into(),
+            scopes: vec!["agent".into()],
+            status: "pending".into(),
+            subject: None,
+            interval_secs: 5,
+            last_poll_at: 0.0,
+            created_at: t,
+            expires_at: t + 600.0,
+        })
+        .await
+        .unwrap();
+    let none = l
+        .call("GET", "/api/me/clients/pending", Auth::Session(OWNER), None)
+        .await;
+    assert_eq!(
+        none.body["pending"],
+        json!([]),
+        "unopened codes are nobody's"
+    );
+
+    assert!(mcp.store.claim_device("ABCD1234", OWNER, t).await.unwrap());
+    assert!(
+        !mcp.store
+            .claim_device("ABCD1234", STRANGER, t)
+            .await
+            .unwrap(),
+        "the first owner to open a code keeps it"
+    );
+    let mine = l
+        .call("GET", "/api/me/clients/pending", Auth::Session(OWNER), None)
+        .await;
+    assert_eq!(mine.status, StatusCode::OK, "{:?}", mine.body);
+    assert_eq!(mine.body["pending"][0]["id"], "ABCD1234");
+    let theirs = l
+        .call(
+            "GET",
+            "/api/me/clients/pending",
+            Auth::Session(STRANGER),
+            None,
+        )
+        .await;
+    assert_eq!(theirs.body["pending"], json!([]));
+    let refused = l
+        .call(
+            "POST",
+            "/api/me/clients/pending/ABCD1234/deny",
+            Auth::Session(STRANGER),
+            None,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+
+    let denied = l
+        .call(
+            "POST",
+            "/api/me/clients/pending/ABCD1234/deny",
+            Auth::Session(OWNER),
+            None,
+        )
+        .await;
+    assert_eq!(denied.status, StatusCode::OK, "{:?}", denied.body);
+    let after = l
+        .call("GET", "/api/me/clients/pending", Auth::Session(OWNER), None)
+        .await;
+    assert_eq!(after.body["pending"], json!([]));
+    let grant = mcp
+        .store
+        .get_device_by_user_code("ABCD1234")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(grant.status, "denied");
+}
+
+#[tokio::test]
 async fn an_unknown_key_id_from_a_stranger_is_not_written_to_the_feed() {
     let l = console_lab().await;
     let agent = l.agent(OWNER, "ada", 1).await;

@@ -101,8 +101,25 @@ const INSERT_MESSAGE: &str = "INSERT INTO mail.messages \
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
     ON CONFLICT (sender_did, idempotency_key) DO NOTHING";
 
+/// The delivery row records how this recipient receives mail now. A recipient
+/// with no settings is Push when it has an endpoint and Pull otherwise. A Wake
+/// delivery is held (stored, nobody woken) unless the contact may wake the
+/// recipient: same-tenant senders may by default, other tenants only when the
+/// recipient allows cross-tenant wake and the contact's flag is on.
+/// `?1` message, `?2` recipient, `?3` time, `?4` sender tenant, `?5` recipient
+/// tenant, `?6` sender.
 const INSERT_DELIVERY: &str = "INSERT INTO mail.deliveries \
-    (message_id, recipient_did, state, created_at) VALUES (?1, ?2, 'unread', ?3)";
+    (message_id, recipient_did, state, created_at, mode, held) \
+    SELECT ?1, ?2, 'unread', ?3, r.mode, \
+    CASE WHEN r.mode = 'wake' AND NOT ( \
+        COALESCE((SELECT c.wake FROM mail.contact_wake c \
+                  WHERE c.recipient_did = ?2 AND c.contact_did = ?6), \
+                 CASE WHEN ?4 = ?5 THEN 1 ELSE 0 END) = 1 \
+        AND (?4 = ?5 OR r.xt = 1)) THEN 1 ELSE 0 END \
+    FROM (SELECT COALESCE(s.mode, CASE WHEN EXISTS \
+              (SELECT 1 FROM mail.endpoints e WHERE e.did = ?2) THEN 'push' ELSE 'pull' END) AS mode, \
+              COALESCE(s.wake_cross_tenant, 0) AS xt \
+          FROM (SELECT 1 AS one) o LEFT JOIN mail.delivery_settings s ON s.did = ?2) r";
 
 const INSERT_REF: &str = "INSERT INTO mail.message_refs (message_id, sender_did, message_ref, \
     task_id) VALUES (?1, ?2, ?3, ?4)";
@@ -229,14 +246,27 @@ const PAIR_COUNT: &str = "SELECT COUNT(*) FROM mail.messages \
 const THREAD_HOP: &str = "SELECT MAX(hop_count) FROM mail.messages \
     WHERE thread_id = ?1 AND (expires_at IS NULL OR expires_at > ?2)";
 
-/// Queue a doorbell or forward for the recipient's endpoint, if it has one
-/// and fewer than [`super::MAX_PENDING_PER_TARGET`] jobs already wait for it.
+/// Queue a doorbell, forward or wake for the recipient's endpoint, if its
+/// delivery is not Pull or held and fewer than [`super::MAX_PENDING_PER_TARGET`]
+/// jobs already wait for it. A wake inside the batch window of a wake still
+/// pending is not queued: that wake covers it, and it runs when the window
+/// closes.
 pub(super) const ENQUEUE_ENDPOINT: &str = "INSERT INTO mail.delivery_jobs \
     (id, seq, target, event, message_id, state, attempts, next_attempt_at, created_at, updated_at) \
-    SELECT ?1, 1, 'endpoint:' || e.id, 'message.received', ?2, 'pending', 0, ?3, ?3, ?3 \
-    FROM mail.endpoints e WHERE e.did = ?4 \
+    SELECT ?1, 1, 'endpoint:' || e.id, \
+    CASE WHEN d.mode = 'wake' THEN 'wake.requested' ELSE 'message.received' END, \
+    ?2, 'pending', 0, \
+    ?3 + CASE WHEN d.mode = 'wake' THEN COALESCE(s.wake_batch_secs, 0) ELSE 0 END, ?3, ?3 \
+    FROM mail.endpoints e \
+    JOIN mail.deliveries d ON d.message_id = ?2 AND d.recipient_did = e.did \
+    LEFT JOIN mail.delivery_settings s ON s.did = e.did \
+    WHERE e.did = ?4 AND COALESCE(d.mode, 'push') <> 'pull' AND d.held = 0 \
     AND (SELECT COUNT(*) FROM mail.delivery_jobs q \
          WHERE q.target = 'endpoint:' || e.id AND q.state = 'pending') < 1000 \
+    AND NOT (d.mode = 'wake' AND COALESCE(s.wake_batch_secs, 0) > 0 AND EXISTS \
+         (SELECT 1 FROM mail.delivery_jobs w WHERE w.target = 'endpoint:' || e.id \
+          AND w.event = 'wake.requested' AND w.state = 'pending' \
+          AND w.created_at > ?3 - COALESCE(s.wake_batch_secs, 0))) \
     ON CONFLICT (target, message_id, event) DO NOTHING";
 
 /// Queue (or re-arm with a fresh id) a `task.updated` push for every config
@@ -408,6 +438,9 @@ macro_rules! mail_store {
                     .bind(&m.id)
                     .bind(&m.recipient_did)
                     .bind(m.created_at)
+                    .bind(&m.tenant_id)
+                    .bind(&m.recipient_tenant_id)
+                    .bind(&m.sender_did)
                     .execute(&mut **tx)
                     .await
                     .context("insert mail.deliveries")?;

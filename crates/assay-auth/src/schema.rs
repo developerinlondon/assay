@@ -105,7 +105,10 @@ pub const MODULE_NAME: &str = "auth";
 /// V25: `created_by_tenant`, `sent_to_email` and `revoked_at` on
 ///      `auth.signup_invites`, for codes an account mints, mails and revokes;
 ///      `auth.tenants`, one row per Org (tenant) with its display name.
-pub const MIGRATION_VERSION: i32 = 25;
+/// V26: `claimed_by` and `claimed_at` on `auth.oidc_device_codes`, set when a
+///      signed-in owner opens a device code, so the console can list the
+///      requests waiting on that owner.
+pub const MIGRATION_VERSION: i32 = 26;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1264,6 +1267,22 @@ pub const SQLITE_DDL_V21_COLUMNS: &[(&str, &str)] = &[(
     "ALTER TABLE auth.users ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 0",
 )];
 
+pub const PG_DDL_V26: &str = r#"
+ALTER TABLE auth.oidc_device_codes ADD COLUMN IF NOT EXISTS claimed_by TEXT;
+ALTER TABLE auth.oidc_device_codes ADD COLUMN IF NOT EXISTS claimed_at DOUBLE PRECISION;
+"#;
+
+pub const SQLITE_DDL_V26_COLUMNS: &[(&str, &str)] = &[
+    (
+        "device_codes_claimed_by",
+        "ALTER TABLE auth.oidc_device_codes ADD COLUMN claimed_by TEXT",
+    ),
+    (
+        "device_codes_claimed_at",
+        "ALTER TABLE auth.oidc_device_codes ADD COLUMN claimed_at REAL",
+    ),
+];
+
 pub const PG_DDL_V25: &str = r#"
 ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS created_by_tenant TEXT;
 ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS sent_to_email TEXT;
@@ -1309,7 +1328,7 @@ pub const SQLITE_DDL_V25: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 25] = [
+pub(crate) const PG_DDL_PACKS: [&str; 26] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1335,6 +1354,7 @@ pub(crate) const PG_DDL_PACKS: [&str; 25] = [
     PG_DDL_V23_ENROLLED_BY,
     crate::console::PG_DDL_PERM,
     PG_DDL_V25,
+    PG_DDL_V26,
 ];
 
 /// Postgres migration runner.
@@ -1470,6 +1490,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(SQLITE_DDL_V20_COLUMNS)
         .chain(SQLITE_DDL_V21_COLUMNS)
         .chain(SQLITE_DDL_V25_COLUMNS)
+        .chain(SQLITE_DDL_V26_COLUMNS)
     {
         if let Err(e) = sqlx::query(stmt).execute(pool).await
             && !format!("{e}").contains("duplicate column name")

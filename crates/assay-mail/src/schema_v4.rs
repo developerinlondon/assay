@@ -187,7 +187,7 @@ pub fn sqlite_ddl_v4() -> Vec<String> {
 }
 
 /// SQLite names an attached database's index as `mail.idx ON table`.
-fn qualify_sqlite_index(stmt: &str) -> String {
+pub(crate) fn qualify_sqlite_index(stmt: &str) -> String {
     for head in [
         "CREATE UNIQUE INDEX IF NOT EXISTS ",
         "CREATE INDEX IF NOT EXISTS ",

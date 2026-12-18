@@ -178,6 +178,19 @@ async fn build_endpoint(
             .ok_or_else(|| dead("message no longer exists"))?;
         if a2a {
             payload::forward(&job.id, &stored)
+        } else if job.event == payload::EVENT_WAKE {
+            let settings = ctx
+                .store
+                .get_delivery_settings(&endpoint.did)
+                .await
+                .map_err(|e| internal_retry(delivery, job, e))?
+                .ok_or_else(|| dead("wake settings removed"))?;
+            let unread = ctx
+                .store
+                .unread_count(&endpoint.did, now_secs())
+                .await
+                .map_err(|e| internal_retry(delivery, job, e))?;
+            payload::wake(ctx, &job.id, &stored, &settings, unread)
         } else {
             payload::doorbell(ctx, &job.id, &endpoint.did, Some(&stored))
         }

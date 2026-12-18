@@ -11,6 +11,7 @@ mod blob_sql;
 pub mod file_sql;
 pub mod files_sql;
 mod outbox_sql;
+pub mod owner_sql;
 mod sql;
 pub mod sweep_sql;
 pub mod usage_sql;
@@ -21,6 +22,10 @@ pub use files_sql::UploadStore;
 pub use outbox_sql::{
     Endpoint, Job, JobResult, MAX_PENDING_PER_TARGET, MAX_PUSH_CONFIGS_PER_TASK, OutboxStore,
     PushConfig, TEST_INTERVAL_SECS, TestQueued,
+};
+pub use owner_sql::{
+    ContactMail, DeliverySettings, EndpointHealth, FailedDelivery, Folder, FolderCounts,
+    InboxFilter, JobAttempt, OwnerRow, OwnerStore,
 };
 #[cfg(feature = "backend-postgres")]
 pub use sql::PostgresMailStore;
@@ -54,7 +59,7 @@ pub struct TaskQuery<'a> {
 
 #[async_trait::async_trait]
 pub trait MailStore:
-    OutboxStore + BlobStore + SweepStore + FileStore + Send + Sync + 'static
+    OutboxStore + OwnerStore + BlobStore + SweepStore + FileStore + Send + Sync + 'static
 {
     /// Insert the message, its parts, delivery, ref, task change and audit
     /// row, and queue its deliveries, in one transaction. A repeated

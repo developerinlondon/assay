@@ -136,3 +136,127 @@ pub async fn disconnect(
         .await,
     )
 }
+
+/// Device codes the signed-in owner opened and has not decided: what the
+/// Connect page lists under "Waiting for consent". A code is claimed by the
+/// first owner who opens it, so no other tenant sees it here.
+pub async fn pending(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    flatten(
+        async {
+            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let mcp = provider(&ctx)?;
+            let clients = &ctx
+                .oidc_provider
+                .as_ref()
+                .ok_or_else(|| fail(StatusCode::NOT_FOUND, "OAuth is not configured"))?
+                .clients;
+            let rows = mcp
+                .store
+                .claimed_devices(&owner.user_id, now_secs())
+                .await
+                .map_err(|e| internal("list pending connections", e))?;
+            let mut out: Vec<Value> = Vec::with_capacity(rows.len());
+            for (g, claimed_at) in rows {
+                let name = clients
+                    .get(&g.client_id)
+                    .await
+                    .map_err(|e| internal("look up client", e))?
+                    .map(|c| c.name)
+                    .unwrap_or_else(|| g.client_id.clone());
+                out.push(json!({
+                    "id": g.user_code,
+                    "name": name,
+                    "client_id": g.client_id,
+                    "scopes": g.scopes,
+                    "requested_at": g.created_at,
+                    "opened_at": claimed_at,
+                    "expires_at": g.expires_at,
+                }));
+            }
+            Ok(Json(json!({ "pending": out })).into_response())
+        }
+        .await,
+    )
+}
+
+/// Approve (stamping a new agent instance named after the client) or deny a
+/// pending device code the owner opened.
+pub async fn decide_pending(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path((id, verb)): Path<(String, String)>,
+) -> Response {
+    flatten(
+        async {
+            if verb != "approve" && verb != "deny" {
+                return Err(fail(StatusCode::NOT_FOUND, "unknown decision"));
+            }
+            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let mcp = provider(&ctx)?;
+            let rows = mcp
+                .store
+                .claimed_devices(&owner.user_id, now_secs())
+                .await
+                .map_err(|e| internal("list pending connections", e))?;
+            let Some((grant, _)) = rows.into_iter().find(|(g, _)| g.user_code == id) else {
+                return Err(fail(StatusCode::NOT_FOUND, "no such pending connection"));
+            };
+            let clients = &ctx
+                .oidc_provider
+                .as_ref()
+                .ok_or_else(|| fail(StatusCode::NOT_FOUND, "OAuth is not configured"))?
+                .clients;
+            let name = clients
+                .get(&grant.client_id)
+                .await
+                .map_err(|e| internal("look up client", e))?
+                .map(|c| c.name)
+                .unwrap_or_else(|| "Agent".to_string());
+            let allow = verb == "approve";
+            let epoch = ctx
+                .users
+                .auth_epoch(&owner.user_id)
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "no active session"))?;
+            let decided = crate::oidc_provider::mcp::device::decide_grant(
+                &ctx,
+                &owner.user_id,
+                epoch,
+                &grant,
+                &grant.user_code,
+                allow,
+                crate::oidc_provider::mcp::grant::AgentChoice::New { name },
+            )
+            .await
+            .map_err(|(status, msg)| fail(status, &msg))?;
+            record(
+                &ctx,
+                Event::new(
+                    &owner.tenant_id,
+                    "agent",
+                    if allow {
+                        "connect.approved"
+                    } else {
+                        "connect.denied"
+                    },
+                    &owner.actor(),
+                )
+                .subject(&grant.client_id),
+            )
+            .await;
+            let did = match decided {
+                crate::oidc_provider::mcp::device::Decided::Approved(did) => Some(did),
+                crate::oidc_provider::mcp::device::Decided::Denied => None,
+            };
+            Ok(Json(json!({ "approved": allow, "did": did })).into_response())
+        }
+        .await,
+    )
+}

@@ -1,6 +1,7 @@
 //! Notification preferences: an event by channel matrix plus quiet hours,
 //! per user. Email goes out through [`crate::console::notify`] when the
 //! engine has an SMTP relay; quiet hours are not yet applied to email.
+//! Push is the console in the person's browser.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -12,21 +13,38 @@ use super::super::{Access, Reply, console_store, fail, flatten, internal, now_se
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
-pub const EVENTS: [&str; 5] = [
+pub const EVENTS: [&str; 10] = [
     "message_received",
     "grant_request",
     "access_denied",
     "key_change",
     "new_sign_in",
+    "delivery_failed",
+    "contact_request",
+    "agent_connected",
+    "key_rotated",
+    "mail_waiting",
 ];
-pub const CHANNELS: [&str; 2] = ["in_app", "email"];
+pub const CHANNELS: [&str; 3] = ["in_app", "email", "push"];
+
+/// Email and push defaults per event: `(email, push)`.
+fn channel_defaults(event: &str) -> (bool, bool) {
+    match event {
+        "message_received" => (false, false),
+        "delivery_failed" | "contact_request" => (true, true),
+        "agent_connected" | "mail_waiting" => (false, true),
+        "key_rotated" => (true, false),
+        _ => (true, false),
+    }
+}
 
 pub fn defaults() -> Value {
     let mut events = Map::new();
     for e in EVENTS {
+        let (email, push) = channel_defaults(e);
         events.insert(
             e.to_string(),
-            json!({ "in_app": true, "email": e != "message_received" }),
+            json!({ "in_app": true, "email": email, "push": push }),
         );
     }
     json!({ "events": events, "quiet_hours": null })

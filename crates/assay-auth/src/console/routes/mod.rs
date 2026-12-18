@@ -159,6 +159,11 @@ where
         .route("/me/tokens", get(tokens::list).post(tokens::create))
         .route("/me/tokens/{id}", delete(tokens::revoke))
         .route("/me/clients", get(clients::list))
+        .route("/me/clients/pending", get(clients::pending))
+        .route(
+            "/me/clients/pending/{id}/{verb}",
+            post(clients::decide_pending),
+        )
         .route("/me/clients/{client_id}", delete(clients::disconnect))
         .route("/signup-invites", get(invites::list).post(invites::mint))
         .route("/signup-invites/send", post(invites::send))

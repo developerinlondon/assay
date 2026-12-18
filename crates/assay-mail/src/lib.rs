@@ -24,6 +24,7 @@ pub mod parts;
 pub mod principal;
 pub mod schema;
 pub mod schema_v4;
+pub mod schema_v6;
 pub mod store;
 pub mod types;
 pub mod waiters;

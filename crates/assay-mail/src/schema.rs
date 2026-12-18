@@ -11,11 +11,11 @@
 //! altered: SQLite cannot widen a CHECK without rebuilding the table.
 //! V3 adds the delivery claim index; V4 (large files) lives in
 //! [`crate::schema_v4`]. V5 adds the CloudEvents mode and per-side delete
-//! markers.
+//! markers. V6 (delivery modes, wake) lives in [`crate::schema_v6`].
 
 pub const MODULE_NAME: &str = "mail";
 
-pub const MIGRATION_VERSION: i32 = 5;
+pub const MIGRATION_VERSION: i32 = 6;
 
 pub const PG_DDL_PACKS: &[&str] = &[
     PG_DDL_V1,
@@ -23,6 +23,7 @@ pub const PG_DDL_PACKS: &[&str] = &[
     PG_DDL_V3,
     crate::schema_v4::PG_DDL_V4,
     PG_DDL_V5,
+    crate::schema_v6::PG_DDL_V6,
 ];
 
 pub const PG_DDL_V1: &str = r#"
@@ -551,6 +552,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             return Err(anyhow::Error::new(e).context(format!("mail sqlite migrate: {label}")));
         }
     }
+    crate::schema_v6::migrate_sqlite_v6(pool).await?;
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)
@@ -681,8 +683,8 @@ mod tests {
                 "PG V2 is missing {table}"
             );
         }
-        // V4 and V5 run outside the SQLite packs.
-        assert_eq!(SQLITE_DDL_PACKS.len() as i32 + 2, MIGRATION_VERSION);
+        // V4, V5 and V6 run outside the SQLite packs.
+        assert_eq!(SQLITE_DDL_PACKS.len() as i32 + 3, MIGRATION_VERSION);
         assert_eq!(PG_DDL_PACKS.len() as i32, MIGRATION_VERSION);
     }
 

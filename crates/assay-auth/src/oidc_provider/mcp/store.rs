@@ -113,6 +113,16 @@ pub trait McpStore: Send + Sync + 'static {
     /// poll already consumed it.
     async fn consume_device(&self, device_code_hash: &str) -> Result<bool>;
     async fn delete_expired_devices(&self, now: f64) -> Result<u64>;
+    /// Record that `user_id` opened this pending code. False when the code is
+    /// not pending, has expired, or another owner already claimed it.
+    async fn claim_device(&self, _user_code: &str, _user_id: &str, _now: f64) -> Result<bool> {
+        unsupported()
+    }
+    /// Pending, unexpired codes `user_id` opened and has not decided, with
+    /// the time they were opened.
+    async fn claimed_devices(&self, _user_id: &str, _now: f64) -> Result<Vec<(DeviceGrant, f64)>> {
+        unsupported()
+    }
 
     /// Upsert the `(tenant, client)` row and mark it reserved, so it counts
     /// as an approval in flight; its bound agent stays. `true` when new.
@@ -613,6 +623,41 @@ macro_rules! mcp_store_impl {
                 .context("auth.mcp_connections delete")?
                 .rows_affected();
                 Ok(revoked > 0 || dropped > 0)
+            }
+
+            async fn claim_device(&self, user_code: &str, user_id: &str, now: f64) -> Result<bool> {
+                let res = sqlx::query(&$conv(
+                    "UPDATE auth.oidc_device_codes SET claimed_by = ?, claimed_at = COALESCE(claimed_at, ?)
+                     WHERE user_code = ? AND status = 'pending' AND expires_at > ?
+                     AND (claimed_by IS NULL OR claimed_by = ?)",
+                ))
+                .bind(user_id)
+                .bind(now)
+                .bind(user_code)
+                .bind(now)
+                .bind(user_id)
+                .execute(&self.pool)
+                .await
+                .context("auth.oidc_device_codes claim")?;
+                Ok(res.rows_affected() == 1)
+            }
+
+            async fn claimed_devices(&self, user_id: &str, now: f64) -> Result<Vec<(DeviceGrant, f64)>> {
+                use sqlx::Row;
+                let rows = sqlx::query(&$conv(
+                    "SELECT * FROM auth.oidc_device_codes
+                     WHERE claimed_by = ? AND status = 'pending' AND expires_at > ?
+                     ORDER BY claimed_at DESC",
+                ))
+                .bind(user_id)
+                .bind(now)
+                .fetch_all(&self.pool)
+                .await
+                .context("auth.oidc_device_codes claimed")?;
+                Ok(rows
+                    .iter()
+                    .map(|r| (map_device(r), r.get::<Option<f64>, _>("claimed_at").unwrap_or(0.0)))
+                    .collect())
             }
 
             async fn delete_expired_devices(&self, now: f64) -> Result<u64> {

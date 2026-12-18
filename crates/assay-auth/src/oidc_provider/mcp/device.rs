@@ -265,6 +265,10 @@ pub async fn device_get(
         Ok(v) => v,
         Err(msg) => return entry_page(issuer, owner.as_deref(), Some(msg)),
     };
+    let _ = mcp
+        .store
+        .claim_device(&code, &session.user_id, now_secs())
+        .await;
     let client = match lookup_client(provider, &grant.client_id).await {
         Ok(Some(c)) => c,
         _ => {
@@ -357,7 +361,7 @@ pub async fn device_post(
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (Some(mcp), Some(store)) = (
+    let (Some(mcp), Some(_)) = (
         mcp(provider).filter(|m| m.config.device_enabled),
         ctx.agent_identity.as_ref(),
     ) else {
@@ -371,46 +375,85 @@ pub async fn device_post(
         Ok(v) => v,
         Err(msg) => return error_html(StatusCode::BAD_REQUEST, msg),
     };
+    let owner = owner_label(&ctx, &session.user_id).await;
+    match decide_grant(
+        &ctx,
+        &session.user_id,
+        epoch,
+        &grant,
+        &code,
+        consent.decision == "allow",
+        consent.choice(),
+    )
+    .await
+    {
+        Ok(Decided::Denied) => done_page(owner.as_deref(), false),
+        Ok(Decided::Approved(_)) => done_page(owner.as_deref(), true),
+        Err((status, msg)) => error_html(status, &msg),
+    }
+}
+
+pub(crate) enum Decided {
+    Denied,
+    /// The DID of the agent instance the device was bound to.
+    Approved(String),
+}
+
+/// The owner's decision on a pending device code: deny it, or bind an agent
+/// (stamped or existing, per `choice`) and approve it.
+pub(crate) async fn decide_grant(
+    ctx: &AuthCtx,
+    user_id: &str,
+    epoch: i64,
+    grant: &DeviceGrant,
+    code: &str,
+    allow: bool,
+    choice: super::grant::AgentChoice,
+) -> Result<Decided, (StatusCode, String)> {
+    let bad = |status, msg: &str| (status, msg.to_string());
+    let (Some(provider), Some(store)) = (ctx.oidc_provider.as_ref(), ctx.agent_identity.as_ref())
+    else {
+        return Err(bad(StatusCode::NOT_FOUND, "not configured"));
+    };
+    let Some(mcp) = mcp(provider) else {
+        return Err(bad(StatusCode::NOT_FOUND, "not configured"));
+    };
     let now = now_secs();
-    if consent.decision != "allow" {
+    if !allow {
         let _ = mcp
             .store
-            .decide_device(&code, DEVICE_DENIED, None, now)
+            .decide_device(code, DEVICE_DENIED, None, now)
             .await;
         audit(
             "oauth.device.denied",
-            &[("client_id", &grant.client_id), ("user", &session.user_id)],
+            &[("client_id", &grant.client_id), ("user", user_id)],
         );
-        let owner = owner_label(&ctx, &session.user_id).await;
-        return done_page(owner.as_deref(), false);
+        return Ok(Decided::Denied);
     }
     let client = match lookup_client(provider, &grant.client_id).await {
         Ok(Some(c)) => c,
-        _ => return error_html(StatusCode::BAD_REQUEST, "unknown client"),
+        _ => return Err(bad(StatusCode::BAD_REQUEST, "unknown client")),
     };
-    let tenant = match super::connections::approval_tenant(&ctx, &session.user_id).await {
-        Ok(t) => t,
-        Err(msg) => return error_html(StatusCode::FORBIDDEN, &msg),
-    };
-    let instance = match super::connections::connect_agent(
+    let tenant = super::connections::approval_tenant(ctx, user_id)
+        .await
+        .map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
+    let instance = super::connections::connect_agent(
         mcp,
         store.as_ref(),
         &tenant,
-        &session.user_id,
+        user_id,
         epoch,
         &client,
-        consent.choice(),
+        choice,
         &mcp.config.scopes,
         false,
     )
     .await
-    {
-        Ok(b) => b.instance,
-        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e.to_string()),
-    };
+    .map(|b| b.instance)
+    .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     match mcp
         .store
-        .decide_device(&code, DEVICE_APPROVED, Some(&instance.did), now)
+        .decide_device(code, DEVICE_APPROVED, Some(&instance.did), now)
         .await
     {
         Ok(true) => {
@@ -418,14 +461,16 @@ pub async fn device_post(
                 "oauth.device.approved",
                 &[
                     ("client_id", &grant.client_id),
-                    ("user", &session.user_id),
+                    ("user", user_id),
                     ("did", &instance.did),
                 ],
             );
-            let owner = owner_label(&ctx, &session.user_id).await;
-            done_page(owner.as_deref(), true)
+            Ok(Decided::Approved(instance.did))
         }
-        _ => error_html(StatusCode::BAD_REQUEST, "That code is no longer pending."),
+        _ => Err(bad(
+            StatusCode::BAD_REQUEST,
+            "That code is no longer pending.",
+        )),
     }
 }
 

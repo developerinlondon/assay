@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 
 use crate::a2a::render;
 use crate::ids::now_secs;
+use crate::store::DeliverySettings;
 use crate::types::{MailCtx, Stored, TaskInfo};
 
 pub const EVENT_MESSAGE: &str = "message.received";
+pub const EVENT_WAKE: &str = "wake.requested";
 pub const EVENT_TEST: &str = "endpoint.test";
 pub const EVENT_TASK: &str = "task.updated";
 
@@ -100,6 +102,41 @@ pub fn status_update(task: &TaskInfo, messages: &[Stored]) -> Value {
             "taskId": task.id,
             "contextId": rendered["contextId"],
             "status": rendered["status"],
+        },
+    })
+}
+
+/// CloudEvents doorbell asking a host runner to start the recipient. Ids and
+/// counts only: the sender's words stay in the inbox for the agent to read.
+pub fn wake(
+    ctx: &MailCtx,
+    job_id: &str,
+    stored: &Stored,
+    settings: &DeliverySettings,
+    unread: i64,
+) -> Value {
+    let m = &stored.message;
+    json!({
+        "specversion": "1.0",
+        "id": job_id,
+        "source": a2a_url(ctx, &m.recipient_did),
+        "type": "rs.agentid.wake.requested",
+        "subject": m.id,
+        "time": render::timestamp(now_secs()),
+        "datacontenttype": "application/json",
+        "data": {
+            "recipient": m.recipient_did,
+            "sender": m.sender_did,
+            "messageId": m.id,
+            "contextId": m.thread_id,
+            "unread": unread,
+            "summary": format!("{unread} unread; newest message {} from {}", m.id, m.sender_did),
+            "wake": {
+                "command": settings.wake_command,
+                "host": settings.wake_host,
+                "session": settings.wake_session,
+                "timeoutSecs": settings.wake_timeout_secs,
+            },
         },
     })
 }

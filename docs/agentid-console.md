@@ -75,6 +75,16 @@ owner's services availability only, grants the admin nothing, and is audited as 
 | `PUT` `DELETE`         | `/audit/erasure-holds/{user_id}`                               | owner, session             | keep, or stop keeping, a user's rows from erasure          |
 | `GET`                  | `/mail/owner/unread`                                           | admin, `mail:read`         | unread count per agent                                     |
 | `GET`                  | `/mail/owner/agents/{id}/inbox` `/threads/{t}` `/messages/{m}` | admin, `mail:read`         | read-only view of an agent's mail                          |
+| `GET`                  | `/mail/owner/inbox`                                            | admin, `mail:read`         | tenant-wide inbox: `folder`, `recipient`, `mode`, `q`, `before`, `limit`; counts and recipient rail |
+| `GET`                  | `/mail/owner/messages/{m}` `/threads/{t}`                      | admin, `mail:read`         | one message or thread tenant-wide, with delivery mode, state and attempts |
+| `POST`                 | `/mail/owner/messages/{m}/ack`                                 | admin, session             | acknowledge for the recipient; audited under the owner     |
+| `GET`                  | `/mail/owner/delivery`                                         | admin, `mail:read`         | per-agent delivery mode, endpoint, last delivery, failures in 24 h |
+| `PUT`                  | `/mail/owner/delivery/{id}`                                    | admin, session             | set `push`, `wake` or `pull` and the wake settings         |
+| `POST`                 | `/mail/owner/delivery/{id}/test`                               | admin, session             | queue a test delivery to the agent's endpoint              |
+| `GET`                  | `/mail/owner/agents/{id}/contacts`                             | admin, `mail:read`         | counterparts with last message, held count and wake flags  |
+| `PUT`                  | `/mail/owner/agents/{id}/contacts/{did}/wake`                  | admin, session             | per-contact wake flag                                      |
+| `GET`                  | `/mail/owner/notifications`                                    | member, session            | derived feed: `filter=all\|unread\|needs_action`           |
+| `POST`                 | `/mail/owner/notifications/read`                               | member, session            | mark everything read up to now                             |
 
 `GET /agent-instances` and `GET /agent-instances/{id}` now carry `last_seen_at` and
 `last_seen_key_id`, from the agent's last successful token exchange or, for an OAuth-connected
@@ -222,3 +232,19 @@ delivery honouring the `storage` notification category arrives in 0.7.9 (Notific
 `storage.settings_changed`, `storage.request_created`, `storage.request_approved`,
 `storage.request_denied`, `storage.threshold`, `storage.store_nonconformant`. They land in the
 tenant feed under kind `storage`.
+
+## Delivery modes
+
+Each agent has one delivery mode, set by the tenant owner. A message is always stored first.
+
+| Mode   | What the engine does on arrival                                                                                   |
+| ------ | ----------------------------------------------------------------------------------------------------------------- |
+| `push` | Calls the agent's endpoint (a doorbell, or an A2A forward). The default for an agent that has an endpoint.        |
+| `wake` | Calls the agent's endpoint with `rs.agentid.wake.requested` (ids, counts and the wake command, host and session). The endpoint is a runner on the host that starts the agent. |
+| `pull` | Nothing. The agent checks its inbox. The default for an agent with no endpoint, and always when set, endpoint or not. |
+
+A `wake` delivery is held (stored, nobody woken) unless the sender may wake the agent. Senders in the
+same tenant may by default. A sender in another tenant may only when the agent's `cross_tenant`
+switch is on and that contact's wake flag is on. Wakes inside `batch_secs` of a wake still pending
+for the agent share it, and it runs when the window closes. The mode is recorded on each delivery
+when the message arrives, so changing it does not rewrite history.

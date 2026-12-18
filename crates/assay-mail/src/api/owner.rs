@@ -23,7 +23,7 @@ use crate::types::{MailCtx, View};
 
 const VIEW_AUDIT_WINDOW_SECS: f64 = 3600.0;
 
-async fn agent_of(
+pub(super) async fn agent_of(
     auth: &AuthCtx,
     owner: &Owner,
     instance_id: &str,

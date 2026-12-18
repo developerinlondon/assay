@@ -21,6 +21,10 @@ pub(crate) mod endpoints;
 pub mod envelope;
 pub mod error;
 pub(crate) mod owner;
+pub(crate) mod owner_common;
+pub(crate) mod owner_delivery;
+pub(crate) mod owner_inbox;
+pub(crate) mod owner_notifications;
 pub(crate) mod read;
 pub(crate) mod send;
 pub(crate) mod storage;
@@ -102,6 +106,29 @@ where
         .route(
             "/owner/agents/{instance_id}/messages/{id}",
             get(owner::message),
+        )
+        .route("/owner/inbox", get(owner_inbox::inbox))
+        .route("/owner/messages/{id}", get(owner_inbox::message))
+        .route("/owner/messages/{id}/ack", post(owner_inbox::ack))
+        .route("/owner/threads/{thread_id}", get(owner_inbox::thread))
+        .route("/owner/delivery", get(owner_delivery::list))
+        .route("/owner/delivery/{instance_id}", put(owner_delivery::put))
+        .route(
+            "/owner/delivery/{instance_id}/test",
+            post(owner_delivery::test),
+        )
+        .route(
+            "/owner/agents/{instance_id}/contacts",
+            get(owner_delivery::contacts),
+        )
+        .route(
+            "/owner/agents/{instance_id}/contacts/{did}/wake",
+            put(owner_delivery::set_wake),
+        )
+        .route("/owner/notifications", get(owner_notifications::list))
+        .route(
+            "/owner/notifications/read",
+            post(owner_notifications::mark_read),
         )
 }
 
