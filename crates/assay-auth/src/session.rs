@@ -295,7 +295,14 @@ async fn login_post(
         Err(e) => return server_error(&format!("password login: {e:#}")),
     };
     ctx.login_guard.record_success(&keys);
-    mint_session_response(&ctx, &user.id, user.email.clone(), Some(epoch)).await
+    mint_session_response(
+        &ctx,
+        &user.id,
+        user.email.clone(),
+        Some(epoch),
+        (crate::console::devices::METHOD_PASSWORD, &headers),
+    )
+    .await
 }
 
 /// The account and its `auth_epoch` as read before the password was
@@ -349,7 +356,11 @@ struct SignupStartBody {
 /// ceremony then runs under. The invite is consumed here (single-use);
 /// an abandoned sign-up leaves a passkey-less user row an operator can
 /// delete — mint a fresh invite to retry.
-async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBody>) -> Response {
+async fn signup_start(
+    State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
+    Json(body): Json<SignupStartBody>,
+) -> Response {
     let display = body.display_name.trim();
     let code = body.invite_code.trim();
     if display.is_empty() || code.is_empty() {
@@ -438,7 +449,14 @@ async fn signup_start(State(ctx): State<AuthCtx>, Json(body): Json<SignupStartBo
             }
         }
     }
-    mint_session_response(&ctx, &user.id, user.email.clone(), Some(0)).await
+    mint_session_response(
+        &ctx,
+        &user.id,
+        user.email.clone(),
+        Some(0),
+        (crate::console::devices::METHOD_INVITE, &headers),
+    )
+    .await
 }
 
 /// Mint an authenticated session for `user_id`, set the session + CSRF
@@ -452,6 +470,7 @@ async fn mint_session_response(
     user_id: &str,
     email: Option<String>,
     epoch: Option<i64>,
+    (method, headers): (&str, &HeaderMap),
 ) -> Response {
     let mgr = SessionManager::with_default_duration(ctx.sessions.clone());
     let created = match epoch {
@@ -463,6 +482,7 @@ async fn mint_session_response(
         Ok(None) => return unauthorized("invalid credentials"),
         Err(e) => return server_error(&format!("create session: {e}")),
     };
+    crate::console::devices::record_sign_in(ctx, &session.id, user_id, method, headers).await;
     let public_url = ctx
         .oidc_provider
         .as_ref()
@@ -593,10 +613,20 @@ async fn whoami_response(ctx: &AuthCtx, user: &User) -> Response {
         .await
         .map(|v| v.len())
         .unwrap_or(0);
+    let photo = match ctx.console.as_ref() {
+        Some(store) => store
+            .user_photo(&user.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|(t, b)| format!("data:{t};base64,{}", data_encoding::BASE64.encode(&b))),
+        None => None,
+    };
     (
         StatusCode::OK,
         Json(json!({
             "user_id": user.id,
+            "photo": photo,
             "email": user.email,
             "email_verified": user.email_verified,
             "display_name": user.display_name,
@@ -627,10 +657,27 @@ async fn profile_update(
     if name.is_empty() || name.chars().count() > 100 {
         return bad_request("display_name must be 1-100 characters");
     }
+    let renamed = user.display_name.as_deref() != Some(name);
     user.display_name = Some(name.to_string());
     if let Err(e) = ctx.users.update_user(&user).await {
         return server_error(&format!("update profile: {e}"));
     }
+    #[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
+    if renamed {
+        crate::console::routes::audit::record(
+            &ctx,
+            crate::console::routes::audit::Event::new(
+                &user.id,
+                "account",
+                "account.renamed",
+                &format!("user:{}", user.id),
+            )
+            .detail(json!({ "changed": ["display_name"] })),
+        )
+        .await;
+    }
+    #[cfg(not(all(feature = "auth-oidc-provider", feature = "auth-zanzibar")))]
+    let _ = renamed;
     whoami_response(&ctx, &user).await
 }
 
@@ -874,6 +921,7 @@ struct PasskeyAuthFinishBody {
 
 async fn passkey_auth_finish(
     State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
     Json(body): Json<PasskeyAuthFinishBody>,
 ) -> Response {
     let Some(mgr) = ctx.passkeys.as_ref() else {
@@ -954,7 +1002,14 @@ async fn passkey_auth_finish(
         Ok(Some(u)) => u.email,
         _ => None,
     };
-    mint_session_response(&ctx, &user_id, email, Some(epoch)).await
+    mint_session_response(
+        &ctx,
+        &user_id,
+        email,
+        Some(epoch),
+        (crate::console::devices::METHOD_PASSKEY, &headers),
+    )
+    .await
 }
 
 fn parse_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -1528,11 +1583,11 @@ mod tests {
                 password: None,
             })
         };
-        let resp = signup_start(State(ctx.clone()), body()).await;
+        let resp = signup_start(State(ctx.clone()), HeaderMap::new(), body()).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(users.users.lock().unwrap().len(), 1);
 
-        let resp2 = signup_start(State(ctx), body()).await;
+        let resp2 = signup_start(State(ctx), HeaderMap::new(), body()).await;
         assert_eq!(resp2.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(users.users.lock().unwrap().len(), 1);
     }
@@ -1569,6 +1624,7 @@ mod tests {
         seed_signup_invite(&users, code).await;
         let resp = signup_start(
             State(ctx.clone()),
+            HeaderMap::new(),
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
@@ -1607,6 +1663,7 @@ mod tests {
 
         let resp = signup_start(
             State(ctx.clone()),
+            HeaderMap::new(),
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
@@ -1654,6 +1711,7 @@ mod tests {
 
         let no_email = signup_start(
             State(ctx.clone()),
+            HeaderMap::new(),
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
@@ -1667,6 +1725,7 @@ mod tests {
 
         let short = signup_start(
             State(ctx.clone()),
+            HeaderMap::new(),
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
@@ -1680,6 +1739,7 @@ mod tests {
 
         let valid = signup_start(
             State(ctx),
+            HeaderMap::new(),
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
@@ -1776,6 +1836,7 @@ mod tests {
             "user_real",
             Some("real@example.com".to_string()),
             None,
+            ("password", &HeaderMap::new()),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);

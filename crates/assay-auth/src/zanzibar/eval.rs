@@ -45,7 +45,7 @@
 use super::resolve::resolve;
 use super::types::{
     CheckResult, MAX_DEPTH, NamespaceSchema, ObjectRef, PermissionExpr, RelationDef, RelationKind,
-    SubjectRef,
+    SubjectRef, Tuple,
 };
 
 use std::future::Future;
@@ -63,12 +63,37 @@ pub enum Verdict {
     CycleDetected,
 }
 
+/// State of one `check`: the arrow frame stack, the tuples that proved
+/// the current grant, and the single clock every tuple's expiry is
+/// compared against.
+pub struct Walk {
+    frames: Vec<(String, String, String)>,
+    trace: Vec<Tuple>,
+    now: f64,
+}
+
+/// The leaf's answer: its verdict and, when allowed, the tuples along
+/// the userset chain that granted it.
+pub type LeafOutcome = (Verdict, Vec<Tuple>);
+
+/// One tuple of the leaf CTE's trace: six fields joined by U+001F.
+pub(crate) fn decode_tuple(raw: &str) -> Option<Tuple> {
+    let mut f = raw.split('\u{1f}');
+    let tuple = Tuple {
+        object_type: f.next()?.to_string(),
+        object_id: f.next()?.to_string(),
+        relation: f.next()?.to_string(),
+        subject_type: f.next()?.to_string(),
+        subject_id: f.next()?.to_string(),
+        subject_rel: f.next()?.to_string(),
+    };
+    f.next().is_none().then_some(tuple)
+}
+
 impl Verdict {
-    fn into_result(self) -> CheckResult {
+    fn into_result(self, resolved_via: Vec<Tuple>) -> CheckResult {
         match self {
-            Verdict::Allowed => CheckResult::Allowed {
-                resolved_via: Vec::new(),
-            },
+            Verdict::Allowed => CheckResult::Allowed { resolved_via },
             Verdict::Denied => CheckResult::Denied,
             Verdict::DepthExceeded => CheckResult::DepthExceeded,
             Verdict::CycleDetected => CheckResult::CycleDetected,
@@ -91,7 +116,8 @@ pub trait LeafCheck: Sync {
         object: &'a ObjectRef,
         relations: &'a [String],
         subject: &'a SubjectRef,
-    ) -> Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'a>>;
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<LeafOutcome>> + Send + 'a>>;
 
     /// List the *object* subjects of `(object, relation)` tuples — the
     /// left edge of a `relation->permission` arrow. Only object
@@ -102,6 +128,7 @@ pub trait LeafCheck: Sync {
         &'a self,
         object: &'a ObjectRef,
         relation: &'a str,
+        now: f64,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<ObjectRef>>> + Send + 'a>>;
 
     /// Fetch a namespace schema by type name. Used to re-resolve an
@@ -126,17 +153,55 @@ pub async fn evaluate<B: LeafCheck>(
     permission: &str,
     subject: &SubjectRef,
 ) -> anyhow::Result<CheckResult> {
-    let mut frames: Vec<(String, String, String)> = Vec::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    evaluate_at(backend, entry_schema, object, permission, subject, now).await
+}
+
+/// [`evaluate`] against a fixed clock: a tuple whose `expires_at` is at or
+/// before `now` does not exist for this check.
+pub async fn evaluate_at<B: LeafCheck>(
+    backend: &B,
+    entry_schema: &NamespaceSchema,
+    object: &ObjectRef,
+    permission: &str,
+    subject: &SubjectRef,
+    now: f64,
+) -> anyhow::Result<CheckResult> {
+    let mut walk = Walk {
+        frames: Vec::new(),
+        trace: Vec::new(),
+        now,
+    };
     let v = eval_name(
         backend,
         entry_schema,
         object,
         permission,
         subject,
-        &mut frames,
+        &mut walk,
     )
     .await?;
-    Ok(v.into_result())
+    Ok(v.into_result(walk.trace))
+}
+
+/// One leaf check; an allowing chain is appended to the trace.
+async fn leaf<B: LeafCheck>(
+    backend: &B,
+    walk: &mut Walk,
+    object: &ObjectRef,
+    relations: &[String],
+    subject: &SubjectRef,
+) -> anyhow::Result<Verdict> {
+    let (v, path) = backend
+        .check_relation_set(object, relations, subject, walk.now)
+        .await?;
+    if v == Verdict::Allowed {
+        walk.trace.extend(path);
+    }
+    Ok(v)
 }
 
 /// Evaluate a relation- or permission-*name* on `object`. This is where
@@ -151,7 +216,7 @@ fn eval_name<'a, B: LeafCheck>(
     object: &'a ObjectRef,
     name: &'a str,
     subject: &'a SubjectRef,
-    frames: &'a mut Vec<(String, String, String)>,
+    walk: &'a mut Walk,
 ) -> Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'a>> {
     Box::pin(async move {
         let frame = (
@@ -166,15 +231,15 @@ fn eval_name<'a, B: LeafCheck>(
         // and contributes no rows). `CycleDetected` is reserved for a
         // malformed *schema* (a permission expression that references
         // itself), surfaced by `resolve` returning `None` below.
-        if frames.contains(&frame) {
+        if walk.frames.contains(&frame) {
             return Ok(Verdict::Denied);
         }
-        if frames.len() >= MAX_DEPTH as usize {
+        if walk.frames.len() >= MAX_DEPTH as usize {
             return Ok(Verdict::DepthExceeded);
         }
-        frames.push(frame);
-        let out = eval_name_inner(backend, schema, object, name, subject, frames).await;
-        frames.pop();
+        walk.frames.push(frame);
+        let out = eval_name_inner(backend, schema, object, name, subject, walk).await;
+        walk.frames.pop();
         out
     })
 }
@@ -185,7 +250,7 @@ async fn eval_name_inner<B: LeafCheck>(
     object: &ObjectRef,
     name: &str,
     subject: &SubjectRef,
-    frames: &mut Vec<(String, String, String)>,
+    walk: &mut Walk,
 ) -> anyhow::Result<Verdict> {
     match schema.definitions.get(name) {
         // A real relation, or an undefined name treated leniently as
@@ -196,9 +261,7 @@ async fn eval_name_inner<B: LeafCheck>(
             ..
         }) => {
             let relations = [name.to_string()];
-            backend
-                .check_relation_set(object, &relations, subject)
-                .await
+            leaf(backend, walk, object, &relations, subject).await
         }
         Some(RelationDef {
             kind: RelationKind::Permission(expr),
@@ -219,12 +282,10 @@ async fn eval_name_inner<B: LeafCheck>(
                     return Ok(Verdict::Denied);
                 }
                 let relations: Vec<String> = resolved.union_relations.into_iter().collect();
-                return backend
-                    .check_relation_set(object, &relations, subject)
-                    .await;
+                return leaf(backend, walk, object, &relations, subject).await;
             }
             // Otherwise walk the expression structurally.
-            eval_expr(backend, schema, object, expr, subject, frames).await
+            eval_expr(backend, schema, object, expr, subject, walk).await
         }
     }
 }
@@ -237,43 +298,61 @@ fn eval_expr<'a, B: LeafCheck>(
     object: &'a ObjectRef,
     expr: &'a PermissionExpr,
     subject: &'a SubjectRef,
-    frames: &'a mut Vec<(String, String, String)>,
+    walk: &'a mut Walk,
 ) -> Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'a>> {
     Box::pin(async move {
+        let mark = walk.trace.len();
+        let v = eval_expr_node(backend, schema, object, expr, subject, walk).await?;
+        if v != Verdict::Allowed {
+            walk.trace.truncate(mark);
+        }
+        Ok(v)
+    })
+}
+
+async fn eval_expr_node<B: LeafCheck>(
+    backend: &B,
+    schema: &NamespaceSchema,
+    object: &ObjectRef,
+    expr: &PermissionExpr,
+    subject: &SubjectRef,
+    walk: &mut Walk,
+) -> anyhow::Result<Verdict> {
+    {
         match expr {
             PermissionExpr::Direct { relation } => {
-                eval_name(backend, schema, object, relation, subject, frames).await
+                eval_name(backend, schema, object, relation, subject, walk).await
             }
             PermissionExpr::Union { left, right } => {
-                let l = eval_expr(backend, schema, object, left, subject, frames).await?;
+                let l = eval_expr(backend, schema, object, left, subject, walk).await?;
                 if l == Verdict::Allowed {
                     return Ok(Verdict::Allowed);
                 }
-                let r = eval_expr(backend, schema, object, right, subject, frames).await?;
+                let r = eval_expr(backend, schema, object, right, subject, walk).await?;
                 Ok(combine_union(l, r))
             }
             PermissionExpr::Intersect { left, right } => {
-                let l = eval_expr(backend, schema, object, left, subject, frames).await?;
+                let l = eval_expr(backend, schema, object, left, subject, walk).await?;
                 if l == Verdict::Denied {
                     return Ok(Verdict::Denied);
                 }
-                let r = eval_expr(backend, schema, object, right, subject, frames).await?;
+                let r = eval_expr(backend, schema, object, right, subject, walk).await?;
                 Ok(combine_intersect(l, r))
             }
             PermissionExpr::Exclude { left, right } => {
-                let l = eval_expr(backend, schema, object, left, subject, frames).await?;
+                let l = eval_expr(backend, schema, object, left, subject, walk).await?;
                 if l == Verdict::Denied {
                     return Ok(Verdict::Denied);
                 }
-                let r = eval_expr(backend, schema, object, right, subject, frames).await?;
+                let r = eval_expr(backend, schema, object, right, subject, walk).await?;
                 Ok(combine_exclude(l, r))
             }
             PermissionExpr::TuplesetArrow {
                 tupleset,
                 permission,
-            } => eval_arrow(backend, object, tupleset, permission, subject, frames).await,
+            } => eval_arrow(backend, object, tupleset, permission, subject, walk).await,
         }
-    })
+    }
 }
 
 /// Evaluate `tupleset->permission`: for every *object* subject `o` of
@@ -287,18 +366,31 @@ async fn eval_arrow<B: LeafCheck>(
     tupleset: &str,
     permission: &str,
     subject: &SubjectRef,
-    frames: &mut Vec<(String, String, String)>,
+    walk: &mut Walk,
 ) -> anyhow::Result<Verdict> {
-    let targets = backend.arrow_targets(object, tupleset).await?;
+    let targets = backend.arrow_targets(object, tupleset, walk.now).await?;
     let mut acc = Verdict::Denied;
     for target in &targets {
         let Some(target_schema) = backend.schema_for(&target.object_type).await? else {
             continue;
         };
-        let v = eval_name(backend, &target_schema, target, permission, subject, frames).await?;
+        let mark = walk.trace.len();
+        let v = eval_name(backend, &target_schema, target, permission, subject, walk).await?;
         if v == Verdict::Allowed {
+            walk.trace.insert(
+                mark,
+                Tuple {
+                    object_type: object.object_type.clone(),
+                    object_id: object.object_id.clone(),
+                    relation: tupleset.to_string(),
+                    subject_type: target.object_type.clone(),
+                    subject_id: target.object_id.clone(),
+                    subject_rel: String::new(),
+                },
+            );
             return Ok(Verdict::Allowed);
         }
+        walk.trace.truncate(mark);
         acc = combine_union(acc, v);
     }
     Ok(acc)
@@ -398,7 +490,8 @@ mod tests {
             object: &'a ObjectRef,
             relations: &'a [String],
             subject: &'a SubjectRef,
-        ) -> Pin<Box<dyn Future<Output = anyhow::Result<Verdict>> + Send + 'a>> {
+            _now: f64,
+        ) -> Pin<Box<dyn Future<Output = anyhow::Result<LeafOutcome>> + Send + 'a>> {
             self.leaf_calls.lock().unwrap().push(relations.to_vec());
             Box::pin(async move {
                 // BFS over userset hops, bounded like the real CTE.
@@ -411,7 +504,7 @@ mod tests {
                 while !frontier.is_empty() {
                     depth += 1;
                     if depth > MAX_DEPTH {
-                        return Ok(Verdict::DepthExceeded);
+                        return Ok((Verdict::DepthExceeded, vec![]));
                     }
                     let mut next = Vec::new();
                     for (obj, rel) in frontier.drain(..) {
@@ -420,7 +513,17 @@ mod tests {
                                 if s.subject_type == subject.subject_type
                                     && s.subject_id == subject.subject_id
                                 {
-                                    return Ok(Verdict::Allowed);
+                                    return Ok((
+                                        Verdict::Allowed,
+                                        vec![Tuple {
+                                            object_type: obj.object_type.clone(),
+                                            object_id: obj.object_id.clone(),
+                                            relation: rel.clone(),
+                                            subject_type: s.subject_type.clone(),
+                                            subject_id: s.subject_id.clone(),
+                                            subject_rel: String::new(),
+                                        }],
+                                    ));
                                 }
                             } else {
                                 let key = (
@@ -439,7 +542,7 @@ mod tests {
                     }
                     frontier = next;
                 }
-                Ok(Verdict::Denied)
+                Ok((Verdict::Denied, vec![]))
             })
         }
 
@@ -447,6 +550,7 @@ mod tests {
             &'a self,
             object: &'a ObjectRef,
             relation: &'a str,
+            _now: f64,
         ) -> Pin<Box<dyn Future<Output = anyhow::Result<Vec<ObjectRef>>> + Send + 'a>> {
             Box::pin(async move {
                 Ok(self
@@ -503,6 +607,36 @@ mod tests {
         evaluate(backend, schema, &object, perm, &subject)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn resolved_via_names_every_hop_of_the_granting_branch() {
+        let schema = node_schema();
+        let backend = FakeBackend::new(vec![schema.clone(), NamespaceSchema::new("user")])
+            .tuple("node", "a", "account", SubjectRef::direct("user", "ua"))
+            .tuple("node", "b", "parent", SubjectRef::direct("node", "a"))
+            .tuple("node", "c", "parent", SubjectRef::direct("node", "b"));
+        let CheckResult::Allowed { resolved_via } = check(&backend, &schema, "c", "up", "ua").await
+        else {
+            panic!("grandparent account is allowed");
+        };
+        let hops: Vec<String> = resolved_via
+            .iter()
+            .map(|t| {
+                format!(
+                    "{}:{}#{}@{}:{}",
+                    t.object_type, t.object_id, t.relation, t.subject_type, t.subject_id
+                )
+            })
+            .collect();
+        assert_eq!(
+            hops,
+            [
+                "node:c#parent@node:b",
+                "node:b#parent@node:a",
+                "node:a#account@user:ua"
+            ]
+        );
     }
 
     #[tokio::test]

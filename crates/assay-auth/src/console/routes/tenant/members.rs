@@ -70,21 +70,33 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
             },
         );
     }
+    let sign_ins = store
+        .member_sign_ins(&owner.tenant_id)
+        .await
+        .map_err(|e| internal("member sign-ins", e))?;
+    let sees_activity = owner.role >= Some(Role::Admin);
     let mut out = Vec::with_capacity(rows.len());
     for m in rows {
+        let last = sign_ins.iter().find(|s| s.user_id == m.user_id);
         let user = ctx
             .users
             .get_user_by_id(&m.user_id)
             .await
             .map_err(|e| internal("look up member", e))?;
-        out.push(json!({
+        let mut row = json!({
             "user_id": m.user_id,
             "role": m.role,
             "email": user.as_ref().and_then(|u| u.email.clone()),
             "display_name": user.as_ref().and_then(|u| u.display_name.clone()),
             "founder": m.user_id == owner.tenant_id,
             "since": m.created_at,
-        }));
+            "photo": super::super::profile::photo_url(ctx, &m.user_id).await,
+        });
+        if sees_activity {
+            row["last_active_at"] = json!(last.map(|s| s.created_at));
+            row["sign_in_method"] = json!(last.map(|s| s.method.clone()));
+        }
+        out.push(row);
     }
     Ok(Json(json!({ "tenant_id": owner.tenant_id, "members": out })).into_response())
 }
@@ -125,6 +137,8 @@ pub async fn my_tenants(
 pub struct InviteBody {
     pub role: String,
     pub expires_in_hours: Option<u32>,
+    /// Bind the invite to one address; only that verified email accepts it.
+    pub email: Option<String>,
 }
 
 pub async fn create_invite(
@@ -157,6 +171,16 @@ async fn create_invite_inner(
         ));
     }
     let hours = body.expires_in_hours.unwrap_or(DEFAULT_INVITE_HOURS);
+    let email = body
+        .email
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty());
+    if email
+        .as_ref()
+        .is_some_and(|e| e.len() > 254 || e.matches('@').count() != 1)
+    {
+        return Err(fail(StatusCode::BAD_REQUEST, "email is not an address"));
+    }
     if !(1..=MAX_INVITE_HOURS).contains(&hours) {
         return Err(fail(
             StatusCode::BAD_REQUEST,
@@ -193,6 +217,7 @@ async fn create_invite_inner(
         used_by: None,
         used_at: None,
         revoked_at: None,
+        email,
     };
     if !store
         .create_invite_at_epoch(&invite, epoch)
@@ -290,8 +315,20 @@ async fn accept_inner(
     if !body.code.starts_with(INVITE_PREFIX) {
         return Err(invalid());
     }
+    let verified_email = ctx
+        .users
+        .get_user_by_id(&caller.user_id)
+        .await
+        .map_err(|e| internal("load user", e))?
+        .filter(|u| u.email_verified)
+        .and_then(|u| u.email);
     let invite = store
-        .redeem_invite(&sha256_hex(body.code.trim()), &caller.user_id, now)
+        .redeem_invite(
+            &sha256_hex(body.code.trim()),
+            &caller.user_id,
+            verified_email.as_deref(),
+            now,
+        )
         .await
         .map_err(|e| internal("redeem invite", e))?
         .ok_or_else(invalid)?;
@@ -466,7 +503,7 @@ pub async fn remove(
             let me = owner.role.unwrap_or(Role::Member);
             let allowed = user_id == owner.user_id
                 || me == Role::Owner
-                || (me == Role::Admin && target == Role::Member);
+                || (me == Role::Admin && target <= Role::Member);
             if !allowed {
                 return Err(fail(
                     StatusCode::FORBIDDEN,

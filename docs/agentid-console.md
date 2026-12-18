@@ -27,7 +27,9 @@ and the picker offers agents only then; moving a key-held agent to a client (a c
 needs owner, checked at approval and again when the authorization code is redeemed. Role changes and the owner
 count run in one serialised transaction, and a change naming someone no longer a member does
 nothing. An invite is honoured only while its creator may still issue that role; demoting or
-removing the creator revokes the open invites it can no longer issue.
+removing the creator revokes the open invites it can no longer issue. Any admin can clear an
+owner's `act_for` on an agent by redeeming a keep-existing re-enrol code it issued; that costs the
+owner's services availability only, grants the admin nothing, and is audited as `key.reenrolled`.
 
 ## Endpoints
 
@@ -64,6 +66,13 @@ removing the creator revokes the open invites it can no longer issue.
 | `POST`                 | `/danger/{action}`                                             | owner, session             | returns a confirm token                                    |
 | `POST`                 | `/danger/{action}/confirm`                                     | owner, session             | spends the token and acts                                  |
 | `POST`                 | `/danger/delete-tenant/cancel`                                 | owner, session             | cancel a pending deletion                                  |
+| `POST`                 | `/agent-instances/{id}/remove` `/remove/confirm`               | owner, session             | remove a revoked agent for good (below)                    |
+| `POST`                 | `/me/delete` `/me/delete/confirm`                              | session, fresh sign-in     | delete my account (`{erase}`); confirm needs a fresh sign-in |
+| `POST`                 | `/me/delete/cancel`                                            | session                    | restore the account within 7 days                          |
+| `POST`                 | `/me/export`                                                   | session, fresh sign-in     | my data as a JSON attachment, once an hour                 |
+| `PUT` `DELETE`         | `/me/photo`                                                    | session                    | profile photo: PNG, JPEG or WebP, at most 16 KiB           |
+| `PATCH`                | `/agent-instances/{id}/name`                                   | admin, session             | rename an agent (`{display_name}`); the agent re-signs its card |
+| `PUT` `DELETE`         | `/audit/erasure-holds/{user_id}`                               | owner, session             | keep, or stop keeping, a user's rows from erasure          |
 | `GET`                  | `/mail/owner/unread`                                           | admin, `mail:read`         | unread count per agent                                     |
 | `GET`                  | `/mail/owner/agents/{id}/inbox` `/threads/{t}` `/messages/{m}` | admin, `mail:read`         | read-only view of an agent's mail                          |
 
@@ -122,7 +131,45 @@ first wins) and revokes the tenant's agents and their
 refresh tokens, deletes its groups and their tuples, revokes open invites and marks it `deleted`.
 User accounts stay.
 
+## Deletion and data rights
+
+**Remove an agent.** Only a `revoked` agent can be removed, by an owner, in two calls like the
+danger zone. The instance stays as a `removed` tombstone with its display name cleared, so its slug
+and DID are never issued again; its card and DID document answer `410 Gone` with
+`{did, removed_at}`. Its keys, profile, persona and icon, re-enrol codes, last-seen, MCP
+connections, refresh tokens, pending custody transfers, grant requests naming it in any tenant,
+subscriptions to it, and every tuple naming it (group memberships and expired tuples included) are
+deleted; so are its delivery endpoints, push configs and queued deliveries, and its side of every
+message. `removed` is terminal: reinstating, re-enrolling and custody transfer refuse it. Lists,
+the directory and lookups skip it. Its audit history stays.
+
+**Delete my account.** A fresh sign-in (password or passkey within five minutes) is needed to
+confirm. Confirming is refused with `409` and `blockers` while the caller is the last owner of a
+tenant that has other members, active agents, active subscribers or an audit sink. Otherwise the
+account is marked pending deletion and every session, personal access token, invite the user
+created, OAuth refresh token, OAuth consent and MCP connection is revoked, and the user is emailed.
+While pending, only `/me/delete/cancel` answers and user JWTs are refused. After seven days an
+hourly task checks the blockers again, then deletes passkeys, sessions, tokens, upstream links,
+memberships, invites, preferences and the password, scrubs email and name, and replaces the user
+id in agent identity events and grant requests. The user id stays as a tombstone. An empty
+personal tenant is marked deleted.
+
+**Erase.** `{"erase": true}` also redacts the user from tenant audit at the purge. Each tenant that
+names them gets a chained `account.erasure_pending` row and its owners an email; an owner can
+place a hold. Redacted rows carry a pseudonym stable within the tenant (`erased:<16 hex>`), drop
+the salts of the replaced fields, and are named by a chained `account.erased` row, so
+`POST /audit/verify` still passes and reports `redacted_rows` and `unexplained_redactions`. Rows
+already sent to an audit sink stay as they were at the receiver.
+
+**Export.** `POST /me/export` returns profile, memberships, session, passkey and token metadata,
+notification preferences, audit rows the user acted in (only time and action in tenants they
+left) and their agents' public profiles. No session ids, token hashes, confirm tokens or keys.
+Session only, after a fresh sign-in, one an hour, `Cache-Control: no-store`; it appends
+`account.export`.
+
 ## Audit
+
+Writes made with the operator admin key are chained too, with `source: "admin"`, actor `admin:<key id>` and `detail.before` / `detail.after`; see the CHANGELOG for the list.
 
 Kinds: `token` (token exchanges, with `key_id` when it names a key of that agent; refusals collapse
 per agent and reason for five minutes), `account` (sessions, passkeys, personal tokens and

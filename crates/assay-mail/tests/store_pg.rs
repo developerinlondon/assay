@@ -129,7 +129,16 @@ async fn postgres_store_covers_the_whole_trait_pg() {
             .await
             .unwrap()
     );
-    let page = store.inbox("did:r", None, 10, now_secs()).await.unwrap();
+    let page = store
+        .inbox(
+            "did:r",
+            None,
+            10,
+            now_secs(),
+            assay_mail::types::View::Agent,
+        )
+        .await
+        .unwrap();
     let order: Vec<&str> = page.iter().map(|s| s.message.id.as_str()).collect();
     assert_eq!(
         order,
@@ -141,7 +150,13 @@ async fn postgres_store_covers_the_whole_trait_pg() {
         id: unread.id.clone(),
     };
     let rest = store
-        .inbox("did:r", Some(&cursor), 10, now_secs())
+        .inbox(
+            "did:r",
+            Some(&cursor),
+            10,
+            now_secs(),
+            assay_mail::types::View::Agent,
+        )
         .await
         .unwrap();
     assert_eq!(rest.len(), 1);
@@ -154,7 +169,12 @@ async fn postgres_store_covers_the_whole_trait_pg() {
     );
     assert_eq!(
         store
-            .thread(&first.thread_id, "did:s", now_secs())
+            .thread(
+                &first.thread_id,
+                "did:s",
+                now_secs(),
+                assay_mail::types::View::Agent
+            )
             .await
             .unwrap()
             .len(),
@@ -244,6 +264,7 @@ async fn postgres_v2_tasks_parts_outbox_and_blobs_pg() {
             last_ok_at: None,
             last_error_at: None,
             last_error: None,
+            ce_mode: "structured".into(),
         })
         .await
         .unwrap();
@@ -519,5 +540,121 @@ async fn concurrent_uploads_and_push_configs_respect_quota_cap_and_identity_pg()
         .filter(|r| *r.as_ref().unwrap())
         .count();
     assert_eq!(stored, 4);
+    scratch.drop_db().await;
+}
+
+/// Per-side deletes, the owner's archive view, the two-sided purge to a
+/// stub, and a removed agent's side, on Postgres.
+#[tokio::test]
+async fn postgres_deletes_one_side_and_purges_to_a_stub_pg() {
+    use assay_mail::store::DeleteScope;
+    use assay_mail::types::View;
+    let Some(scratch) = scratch_pool().await else {
+        return;
+    };
+    let pool = scratch.pool.clone();
+    PgEngineSchema::new(pool.clone())
+        .migrate()
+        .await
+        .expect("engine schema");
+    assay_mail::schema::migrate_postgres(&pool)
+        .await
+        .expect("mail schema");
+    let store = PostgresMailStore::new(pool.clone());
+    let m = Message {
+        expires_at: None,
+        ..message("did:s", "did:r", Some("k1"))
+    };
+    store
+        .insert_message(&m, &[], None, &Default::default())
+        .await
+        .unwrap();
+    let now = now_secs();
+
+    let n = store
+        .delete_messages(DeleteScope::Message(&m.id), "did:r", "agent", now)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert!(
+        store
+            .inbox("did:r", None, 10, now, View::Agent)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .inbox("did:r", None, 10, now, View::Owner)
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "archived"
+    );
+    assert_eq!(
+        store
+            .thread(&m.thread_id, "did:s", now, View::Agent)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .delete_messages(DeleteScope::Message(&m.id), "did:r", "agent", now)
+            .await
+            .unwrap(),
+        0,
+        "already deleted on that side"
+    );
+    assert_eq!(
+        store
+            .purge(now + 30.0 * 86_400.0, 60, 86_400 * 365)
+            .await
+            .unwrap()
+            .deleted,
+        0
+    );
+
+    store.agent_removed("did:s", now).await.unwrap();
+    assert!(
+        store
+            .thread(&m.thread_id, "did:s", now, View::Owner)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .purge(now + 120.0, 60, 86_400 * 365)
+            .await
+            .unwrap()
+            .deleted,
+        0,
+        "the agent's own delete waits 7 days"
+    );
+    assert_eq!(
+        store
+            .purge(now + 8.0 * 86_400.0, 60, 86_400 * 365)
+            .await
+            .unwrap()
+            .deleted,
+        1
+    );
+    let stub = store
+        .get_by_idempotency_key("did:s", "k1")
+        .await
+        .unwrap()
+        .expect("stub");
+    assert_eq!(stub.message.body, "");
+    assert!(stub.deletion.purged_at.is_some());
+    assert!(
+        store
+            .inbox("did:r", None, 10, now, View::Owner)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     scratch.drop_db().await;
 }

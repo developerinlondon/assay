@@ -19,7 +19,7 @@ use super::flatten;
 use super::read::{InboxQuery, inbox_as, visible_message};
 use crate::ids::{is_ulid, now_secs};
 use crate::principal::{Principal, PrincipalCache, PrincipalKind};
-use crate::types::MailCtx;
+use crate::types::{MailCtx, View};
 
 const VIEW_AUDIT_WINDOW_SECS: f64 = 3600.0;
 
@@ -84,7 +84,7 @@ pub(super) async fn inbox(
     flatten(
         async {
             let (_, agent) = resolve(&auth, &keys, &headers, &instance_id).await?;
-            inbox_as(&ctx, &as_principal(&agent), query).await
+            inbox_as(&ctx, &as_principal(&agent), query, View::Owner).await
         }
         .await,
     )
@@ -102,7 +102,7 @@ pub(super) async fn thread(
             let (_, agent) = resolve(&auth, &keys, &headers, &instance_id).await?;
             let rows = if is_ulid(&thread_id) {
                 ctx.store
-                    .thread(&thread_id, &agent.did, now_secs())
+                    .thread(&thread_id, &agent.did, now_secs(), View::Owner)
                     .await
                     .map_err(|e| internal("load thread", &e))?
             } else {
@@ -135,7 +135,7 @@ pub(super) async fn message(
     flatten(
         async {
             let (_, agent) = resolve(&auth, &keys, &headers, &instance_id).await?;
-            let stored = visible_message(&ctx, &as_principal(&agent), &id).await?;
+            let stored = visible_message(&ctx, &as_principal(&agent), &id, View::Owner).await?;
             let mut cache = PrincipalCache::default();
             Ok(Json(envelope(&auth, &mut cache, &stored).await).into_response())
         }

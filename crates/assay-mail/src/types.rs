@@ -88,11 +88,61 @@ pub struct Delivery {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stored {
     pub message: Message,
+    pub deletion: Deletion,
     pub delivery: Delivery,
     pub task: TaskInfo,
     pub summary: PartsSummary,
     /// Loaded for single-message and thread reads; empty in inbox pages.
     pub parts: Vec<Part>,
+}
+
+/// Whose view a read serves: the agent's own mailbox hides what either
+/// side deleted on its side; the owner's view still shows what the agent
+/// deleted itself (archived) until it is purged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Agent,
+    Owner,
+}
+
+impl View {
+    pub fn archived(self) -> bool {
+        self == View::Owner
+    }
+}
+
+pub const DELETED_BY_AGENT: &str = "agent";
+pub const DELETED_BY_ADMIN: &str = "admin";
+
+/// Per-side delete markers. A side is deleted by its agent (an archive the
+/// owner still sees) or by an owner or admin.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Deletion {
+    pub sender_at: Option<f64>,
+    pub sender_by: Option<String>,
+    pub recipient_at: Option<f64>,
+    pub recipient_by: Option<String>,
+    pub purged_at: Option<f64>,
+}
+
+impl Deletion {
+    fn side_hidden(&self, at: Option<f64>, by: Option<&str>, view: View) -> bool {
+        at.is_some()
+            && !(view.archived() && by == Some(DELETED_BY_AGENT) && self.purged_at.is_none())
+    }
+
+    /// Whether `did`'s side of `m` is hidden in `view`.
+    pub fn hidden_for(&self, m: &Message, did: &str, view: View) -> bool {
+        (m.sender_did == did && self.side_hidden(self.sender_at, self.sender_by.as_deref(), view))
+            || (m.recipient_did == did
+                && self.side_hidden(self.recipient_at, self.recipient_by.as_deref(), view))
+    }
+
+    /// Deleted by the agent on `did`'s side, so the owner sees it archived.
+    pub fn archived_for(&self, m: &Message, did: &str) -> bool {
+        (m.sender_did == did && self.sender_by.as_deref() == Some(DELETED_BY_AGENT))
+            || (m.recipient_did == did && self.recipient_by.as_deref() == Some(DELETED_BY_AGENT))
+    }
 }
 
 pub enum InsertOutcome {
@@ -118,6 +168,8 @@ pub struct RateLimit {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PurgeStats {
     pub messages: u64,
+    /// Deleted messages reduced to stubs.
+    pub deleted: u64,
     pub audit: u64,
     pub blobs: u64,
 }
@@ -322,7 +374,12 @@ impl MailCtx {
         origin == public || self.allowed_origins.iter().any(|o| o == origin)
     }
 
+    /// Also registers the hook that drops a removed agent's mail data.
     pub fn with_auth(mut self, auth: assay_auth::AuthCtx) -> Self {
+        auth.data_hooks
+            .register(std::sync::Arc::new(crate::api::delete::RemovalHook(
+                self.store.clone(),
+            )));
         self.auth = Some(auth);
         self
     }

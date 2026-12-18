@@ -174,6 +174,8 @@ fn clean_description(raw: &str) -> Result<Option<String>, String> {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfilePatch {
+    /// `harness` is accepted as the older name.
+    #[serde(alias = "harness")]
     pub runtime: Option<String>,
     pub transport: Option<String>,
     pub description: Option<String>,
@@ -181,6 +183,7 @@ pub struct ProfilePatch {
     pub kind: Option<String>,
     pub model_backends: Option<Vec<ModelBackend>>,
     pub service_endpoints: Option<Vec<ServiceEndpoint>>,
+    pub persona: Option<super::persona::PersonaPatch>,
 }
 
 impl ProfilePatch {
@@ -191,6 +194,7 @@ impl ProfilePatch {
             && self.kind.is_none()
             && self.model_backends.is_none()
             && self.service_endpoints.is_none()
+            && self.persona.is_none()
     }
 
     /// Check every field and return the column-wise update.
@@ -222,7 +226,14 @@ impl ProfilePatch {
             Some(raw) => Some(clean_description(raw)?),
             None => None,
         };
+        let (persona_public, persona_private) = match self.persona {
+            Some(p) => p.validate()?,
+            None => (None, None),
+        };
         Ok(ProfileUpdate {
+            persona_public,
+            persona_private,
+            icon: None,
             runtime: self.runtime,
             transport: self.transport,
             description,
@@ -298,6 +309,7 @@ pub fn agent_record(
     record["transport"] = json!(effective_transport(blueprint, profile));
     record["description"] = json!(profile.and_then(|p| p.description.clone()));
     record["kind"] = json!(effective_kind(profile));
+    record["persona"] = super::persona::full_view(profile);
     record["model_backends"] = json!(
         profile
             .map(|p| p.model_backends.clone())
@@ -507,6 +519,7 @@ mod tests {
             card_signature: None,
             card_statement: None,
             custody: "client".to_string(),
+            enrolled_by: None,
             created_at: 1.0,
         };
         let bp = Blueprint {

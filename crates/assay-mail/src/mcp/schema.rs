@@ -20,6 +20,9 @@ pub fn tools() -> Vec<Value> {
         download_file(),
     ];
     all.extend(super::storage::tools());
+    all.push(super::endpoint_tools::set_schema());
+    all.push(super::endpoint_tools::get_schema());
+    all.extend(super::grant_tools::schemas());
     all
 }
 
@@ -101,6 +104,7 @@ fn whoami() -> Value {
                 "scopes": { "type": "array", "items": { "type": "string" } },
                 "a2a_url": { "type": ["string", "null"] },
                 "card_url": { "type": ["string", "null"] },
+                "persona": { "type": ["object", "null"], "description": "pronouns and voice; `private` holds provider voice settings" },
             },
             "required": ["did", "name", "kind", "tenant_id", "instance_id"],
         },
@@ -127,6 +131,7 @@ fn directory() -> Value {
                             "kind": { "type": "string", "enum": ["agent", "human"] },
                             "tenant_id": { "type": "string" },
                             "via": { "type": "string", "enum": ["tenant_owner", "tuple"] },
+                            "persona": { "type": "object" },
                             "a2a_url": { "type": ["string", "null"] },
                         },
                         "required": ["did", "name", "kind", "tenant_id", "via"],
@@ -370,7 +375,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sixteen_tools_with_object_schemas() {
+    fn twenty_two_tools_with_object_schemas() {
         let tools = tools();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
@@ -391,7 +396,13 @@ mod tests {
                 "storage_request_increase",
                 "upload_begin",
                 "upload_status",
-                "upload_complete"
+                "upload_complete",
+                "set_delivery_endpoint",
+                "get_delivery_endpoint",
+                "grants_describe",
+                "grants_list",
+                "access_check",
+                "grant_request"
             ]
         );
         for t in &tools {

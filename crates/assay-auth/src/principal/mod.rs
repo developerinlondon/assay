@@ -111,6 +111,11 @@ pub async fn resolve_did(auth: &AuthCtx, did: &str) -> anyhow::Result<Option<Pri
 /// owner there and the tenant is not suspended.
 pub async fn human_principal(auth: &AuthCtx, user_id: &str) -> anyhow::Result<Option<Principal>> {
     let console = auth.console.as_deref();
+    if let Some(store) = console
+        && store.account_state(user_id).await?.is_some()
+    {
+        return Ok(None);
+    }
     if !crate::console::tenancy::holds_own_tenant(
         console,
         user_id,

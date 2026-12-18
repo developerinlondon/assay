@@ -94,7 +94,11 @@ async fn f1_a_plain_agent_has_no_endpoints_even_for_a_self_subscribed_tenant() {
             Some(json!({})),
         )
         .await;
-    assert_eq!(install.status, StatusCode::CREATED);
+    assert_eq!(
+        install.status,
+        StatusCode::NOT_FOUND,
+        "a plain agent takes no subscriptions"
+    );
     for who in [Auth::Session(STRANGER), Auth::Session(OWNER)] {
         let r = l.call("GET", &endpoints_path(&a), who, None).await;
         assert_eq!(r.status, StatusCode::NOT_FOUND);

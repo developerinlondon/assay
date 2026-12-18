@@ -32,6 +32,7 @@ pub(crate) async fn succeeded(
     crate::console::routes::audit::record(
         ctx,
         crate::console::routes::audit::Event::new(tenant, "token", "agent.token_exchange", did)
+            .source("rest")
             .agent(did)
             .key(Some(key_id)),
     )
@@ -71,6 +72,7 @@ pub(crate) async fn refused(
             "agent.token_exchange",
             did,
         )
+        .source("rest")
         .denied()
         .agent(did)
         .key(key_id.as_deref())

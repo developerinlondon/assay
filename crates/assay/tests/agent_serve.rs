@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use assay::agent_harness::Harness;
 use assay::agent_serve::{Mode, ServeConfig, router, sign};
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -62,6 +63,8 @@ fn config(engine_url: &str, command: &[&str]) -> ServeConfig {
         timeout: Duration::from_secs(10),
         text_input: false,
         mode: Mode::Reply,
+        harness: Harness::Command,
+        bindings: None,
         extras: Default::default(),
     }
 }
@@ -335,6 +338,7 @@ async fn ack_is_posted_first_and_placeholders_reply_file_and_record_work() {
         record: Some(record.clone()),
         preamble: Some("PREAMBLE for {sender_did}".to_string()),
         cwd: Some(dir.clone()),
+        ..Default::default()
     };
     let app = router(cfg).unwrap();
     let msg = send_message("01MSG0000000000000000000CC");

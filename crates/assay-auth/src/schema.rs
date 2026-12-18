@@ -94,7 +94,13 @@ pub const MODULE_NAME: &str = "auth";
 ///      accounts hold emails that differ only by case: merge them first.
 /// V21: `auth_epoch` on `auth.users`, bumped when an account is claimed so a
 ///      login verified against the old credentials cannot mint a session.
-pub const MIGRATION_VERSION: i32 = 21;
+/// V22: see [`crate::console::schema_v22`].
+/// V23: `enrolled_by` on `auth.agent_instances`, `issued_by` on
+///      `auth.agent_reenrol_codes` and `added_by` on `auth.agent_keys`;
+///      existing rows stay NULL unless
+///      [`crate::agent_lifecycle::backfill`] attributes them, once, after
+///      the DDL.
+pub const MIGRATION_VERSION: i32 = 23;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1159,6 +1165,26 @@ pub const SQLITE_DDL_V17: &[(&str, &str)] = &[
     ),
 ];
 
+pub const PG_DDL_V23_ENROLLED_BY: &str = "ALTER TABLE auth.agent_instances \
+     ADD COLUMN IF NOT EXISTS enrolled_by TEXT; \
+     ALTER TABLE auth.agent_reenrol_codes ADD COLUMN IF NOT EXISTS issued_by TEXT; \
+     ALTER TABLE auth.agent_keys ADD COLUMN IF NOT EXISTS added_by TEXT;";
+
+pub const SQLITE_DDL_V23_ENROLLED_BY_COLUMNS: &[(&str, &str)] = &[
+    (
+        "agent_instances_enrolled_by",
+        "ALTER TABLE auth.agent_instances ADD COLUMN enrolled_by TEXT",
+    ),
+    (
+        "agent_reenrol_codes_issued_by",
+        "ALTER TABLE auth.agent_reenrol_codes ADD COLUMN issued_by TEXT",
+    ),
+    (
+        "agent_keys_added_by",
+        "ALTER TABLE auth.agent_keys ADD COLUMN added_by TEXT",
+    ),
+];
+
 pub const PG_DDL_V18: &str = "ALTER TABLE auth.oidc_authorization_codes \
      ADD COLUMN IF NOT EXISTS custody_transfer TEXT;";
 
@@ -1234,7 +1260,7 @@ pub const SQLITE_DDL_V21_COLUMNS: &[(&str, &str)] = &[(
 )];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 21] = [
+pub(crate) const PG_DDL_PACKS: [&str; 23] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1256,6 +1282,8 @@ pub(crate) const PG_DDL_PACKS: [&str; 21] = [
     crate::console::schema::PG_DDL_V19,
     PG_DDL_V20,
     PG_DDL_V21,
+    crate::console::schema_v22::PG_DDL_V22,
+    PG_DDL_V23_ENROLLED_BY,
 ];
 
 /// Postgres migration runner.
@@ -1267,7 +1295,19 @@ pub(crate) const PG_DDL_PACKS: [&str; 21] = [
 /// and every ALTER uses `ADD COLUMN IF NOT EXISTS`.
 #[cfg(feature = "backend-postgres")]
 pub async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
-    assay_domain::engine::retry_ddl(3, || migrate_postgres_once(pool)).await
+    use crate::console::audit_store::AuditChain;
+    assay_domain::engine::retry_ddl(3, || migrate_postgres_once(pool)).await?;
+    let store = crate::console::PostgresConsoleStore::new(pool.clone());
+    assay_domain::engine::retry_ddl(3, || store.backfill_enrolled_by(unix_now()))
+        .await
+        .map(drop)
+}
+
+#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 #[cfg(feature = "backend-postgres")]
@@ -1309,6 +1349,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 /// re-run — equivalent to `IF NOT EXISTS` for column additions.
 #[cfg(feature = "backend-sqlite")]
 pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
+    use crate::console::audit_store::AuditChain;
     use anyhow::Context;
     for pack in [SQLITE_DDL_V1, SQLITE_DDL_V2, SQLITE_DDL_V3, SQLITE_DDL_V4] {
         for (label, stmt) in pack {
@@ -1389,11 +1430,23 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .iter()
         .chain(crate::console::schema::SQLITE_DDL_V19)
         .chain(SQLITE_DDL_V20)
+        .chain(crate::console::schema_v22::SQLITE_DDL_V22)
     {
         sqlx::query(stmt)
             .execute(pool)
             .await
             .with_context(|| format!("auth sqlite migrate: {label}"))?;
+    }
+    // Columns on tables V17 creates.
+    for (label, stmt) in crate::console::schema_v22::SQLITE_DDL_V22_COLUMNS
+        .iter()
+        .chain(SQLITE_DDL_V23_ENROLLED_BY_COLUMNS)
+    {
+        if let Err(e) = sqlx::query(stmt).execute(pool).await
+            && !format!("{e}").contains("duplicate column name")
+        {
+            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
+        }
     }
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
@@ -1401,7 +1454,10 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .execute(pool)
         .await
         .context("record auth migration in engine.migrations")?;
-    Ok(())
+    crate::console::SqliteConsoleStore::new(pool.clone())
+        .backfill_enrolled_by(unix_now())
+        .await
+        .map(drop)
 }
 
 /// Split a PG DDL chunk into individual statements. Drops pure-comment

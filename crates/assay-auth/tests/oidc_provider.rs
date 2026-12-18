@@ -294,6 +294,7 @@ mod sqlite_tests {
                 instance_id: "inst_1".to_string(),
                 tenant_id: "usr_t".to_string(),
                 actor: "usr_t".to_string(),
+                epoch: Some(3),
             }),
         };
         store.create(&code).await.expect("create");
@@ -519,6 +520,7 @@ mod pg_tests {
                 instance_id: "inst_1".to_string(),
                 tenant_id: "usr_t".to_string(),
                 actor: "usr_t".to_string(),
+                epoch: Some(3),
             }),
         };
         store.create(&code).await.expect("create");
@@ -694,6 +696,17 @@ mod pg_tests {
             .execute(&pool)
             .await
             .unwrap();
+        for squatter_state in [
+            "INSERT INTO auth.account_state
+                 (user_id, status, delete_after, erase, requested_at, updated_at)
+             VALUES ('usr_pg_claim', 'pending', 100.0, FALSE, 1.0, 1.0)",
+            "INSERT INTO auth.user_photos (user_id, content_type, bytes, updated_at)
+             VALUES ('usr_pg_claim', 'image/png', '\\x00', 1.0)",
+            "INSERT INTO auth.session_meta (session_id, user_id, method, created_at)
+             VALUES ('sess_pg_squat', 'usr_pg_claim', 'password', 1.0)",
+        ] {
+            sqlx::query(squatter_state).execute(&pool).await.unwrap();
+        }
         let ClaimOutcome::Claimed(revoked) = users
             .claim_unverified_account("usr_pg_claim", 2.0)
             .await
@@ -703,6 +716,9 @@ mod pg_tests {
         };
         assert!(revoked.contains(&("password", 1)));
         assert!(revoked.contains(&("upstream links", 1)));
+        assert!(revoked.contains(&("pending account deletion", 1)));
+        assert!(revoked.contains(&("profile photo", 1)));
+        assert!(revoked.contains(&("sign-in records", 1)));
         assert_eq!(users.get_password_hash("usr_pg_claim").await.unwrap(), None);
         assert!(
             users
@@ -938,6 +954,7 @@ mod pg_tests {
                 used_by: None,
                 used_at: None,
                 revoked_at: None,
+                email: None,
             };
             tokio::spawn(async move { console.create_invite_at_epoch(&i, 0).await })
         };

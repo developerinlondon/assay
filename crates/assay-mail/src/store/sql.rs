@@ -5,16 +5,17 @@ use anyhow::Context;
 use crate::ids::{new_ulid, now_secs};
 use crate::parts::Part;
 use crate::types::{
-    AuditEntry, Delivery, InboxCursor, InsertOutcome, Message, PartsSummary, PurgeStats, RateLimit,
-    Stored, TaskInfo,
+    AuditEntry, Deletion, Delivery, InboxCursor, InsertOutcome, Message, PartsSummary, PurgeStats,
+    RateLimit, Stored, TaskInfo, View,
 };
 
-use super::{MailStore, TaskQuery, TaskUpdate};
+use super::{DeleteScope, MailStore, TaskQuery, TaskUpdate};
 
 const SELECT: &str = "SELECT m.id, m.tenant_id, m.sender_did, m.recipient_did, \
     m.recipient_tenant_id, m.thread_id, m.in_reply_to, m.kind, m.subject, m.body, \
     m.body_format, m.idempotency_key, m.hop_count, m.expires_at, m.created_at, \
-    d.state, d.read_at, d.acked_at, \
+    m.sender_deleted_at, m.sender_deleted_by, m.recipient_deleted_at, m.recipient_deleted_by, \
+    m.purged_at, d.state, d.read_at, d.acked_at, \
     COALESCE(r.task_id, m.thread_id) AS task_id, COALESCE(r.message_ref, m.id) AS message_ref, \
     COALESCE(t.state, 'completed') AS task_state, t.status_message, t.status_reason, \
     COALESCE(t.updated_at, m.created_at) AS task_updated_at, \
@@ -39,13 +40,29 @@ const RANK: &str = "d.rank";
 
 const THREAD_LIMIT: i64 = 100;
 
+/// An agent's own delete is an archive its owner can still read; it is kept
+/// at least this long before the purge.
+pub const AGENT_DELETE_FLOOR_SECS: f64 = 7.0 * 86_400.0;
+
+/// A side deleted on `{side}` is hidden unless `{archived}` is set, the
+/// agent deleted it itself, and it is not purged yet. Mirrors
+/// [`Deletion::hidden_for`].
+fn side_visible(side: &str, archived: &str) -> String {
+    format!(
+        "(m.{side}_deleted_at IS NULL OR ({archived} AND m.{side}_deleted_by = 'agent' \
+         AND m.purged_at IS NULL))"
+    )
+}
+
 fn inbox_sql() -> String {
     format!(
         "{SELECT} WHERE m.recipient_did = ?1 \
          AND (m.expires_at IS NULL OR m.expires_at > ?2) \
+         AND {} \
          AND (t.state IS NULL OR t.state <> 'canceled') \
          AND ({RANK} > ?3 OR ({RANK} = ?3 AND m.id < ?4)) \
-         ORDER BY {RANK} ASC, m.id DESC LIMIT ?5"
+         ORDER BY {RANK} ASC, m.id DESC LIMIT ?5",
+        side_visible("recipient", "?6")
     )
 }
 
@@ -53,7 +70,10 @@ fn thread_sql() -> String {
     format!(
         "{SELECT} WHERE m.thread_id = ?1 AND (m.sender_did = ?2 OR m.recipient_did = ?2) \
          AND (m.expires_at IS NULL OR m.expires_at > ?3) \
-         ORDER BY m.id ASC LIMIT {THREAD_LIMIT}"
+         AND (m.sender_did <> ?2 OR {}) AND (m.recipient_did <> ?2 OR {}) \
+         ORDER BY m.id ASC LIMIT {THREAD_LIMIT}",
+        side_visible("sender", "?4"),
+        side_visible("recipient", "?4")
     )
 }
 
@@ -156,7 +176,52 @@ const UNREAD_COUNT: &str = "SELECT COUNT(*) FROM mail.deliveries d \
     LEFT JOIN mail.message_refs r ON r.message_id = m.id \
     LEFT JOIN mail.tasks t ON t.id = r.task_id \
     WHERE d.recipient_did = ?1 AND d.rank = 0 AND (m.expires_at IS NULL OR m.expires_at > ?2) \
-    AND (t.state IS NULL OR t.state <> 'canceled')";
+    AND m.recipient_deleted_at IS NULL AND (t.state IS NULL OR t.state <> 'canceled')";
+
+/// Mark `?2`'s side of the messages matching `{scope} = ?1` deleted by `?4`
+/// (`agent` or `admin`) at `?3`. An admin delete hides an agent's archive
+/// too; a side already hidden from that actor is not counted again.
+fn delete_side_sql(side: &str, scope: &str) -> String {
+    format!(
+        "UPDATE mail.messages SET {side}_deleted_at = COALESCE({side}_deleted_at, ?3), \
+         {side}_deleted_by = ?4 \
+         WHERE {scope} = ?1 AND {side}_did = ?2 AND purged_at IS NULL \
+         AND ({side}_deleted_by IS NULL OR (?4 = 'admin' AND {side}_deleted_by = 'agent'))"
+    )
+}
+
+/// Messages whose both sides were deleted long enough ago: `?1` is the
+/// cutoff for admin deletes, `?2` the later one for an agent's own.
+const DELETED: &str = "SELECT id FROM mail.messages WHERE purged_at IS NULL \
+    AND sender_deleted_at IS NOT NULL AND recipient_deleted_at IS NOT NULL \
+    AND sender_deleted_at <= (CASE WHEN sender_deleted_by = 'agent' THEN ?2 ELSE ?1 END) \
+    AND recipient_deleted_at <= (CASE WHEN recipient_deleted_by = 'agent' THEN ?2 ELSE ?1 END)";
+
+/// Reduce deleted messages to stubs: content, parts, push configs and
+/// queued deliveries go; the row keeps `(sender_did, idempotency_key)` so a
+/// purged key is never accepted again. The stamp is last: it ends the match.
+const PURGE_DELETED_STEPS: [&str; 5] = [
+    "DELETE FROM mail.parts WHERE message_id IN (DELETED)",
+    "DELETE FROM mail.push_configs WHERE task_id IN (DELETED)",
+    "DELETE FROM mail.delivery_jobs WHERE message_id IN (DELETED)",
+    "UPDATE mail.tasks SET status_message = NULL WHERE id IN (DELETED)",
+    "UPDATE mail.messages SET subject = '', body = '', purged_at = ?3 WHERE id IN (DELETED)",
+];
+
+/// An agent agentid removed: its endpoints, push configs and their queued
+/// deliveries go, and its side of every message is deleted as by an admin.
+const AGENT_REMOVED_STEPS: [&str; 5] = [
+    "DELETE FROM mail.delivery_jobs WHERE state = 'pending' AND (target IN \
+     (SELECT 'endpoint:' || id FROM mail.endpoints WHERE did = ?1) OR target IN \
+     (SELECT 'endpoint:' || did || ':' || id FROM mail.endpoints WHERE did = ?1) OR target IN \
+     (SELECT 'push:' || id FROM mail.push_configs WHERE owner_did = ?1))",
+    "DELETE FROM mail.endpoints WHERE did = ?1",
+    "DELETE FROM mail.push_configs WHERE owner_did = ?1",
+    "UPDATE mail.messages SET sender_deleted_at = COALESCE(sender_deleted_at, ?2), \
+     sender_deleted_by = 'admin' WHERE sender_did = ?1",
+    "UPDATE mail.messages SET recipient_deleted_at = COALESCE(recipient_deleted_at, ?2), \
+     recipient_deleted_by = 'admin' WHERE recipient_did = ?1",
+];
 
 const PAIR_COUNT: &str = "SELECT COUNT(*) FROM mail.messages \
     WHERE sender_did = ?1 AND recipient_did = ?2 AND created_at > ?3";
@@ -229,6 +294,13 @@ macro_rules! mail_store {
                         created_at: row.get("created_at"),
                         task_id: task_id.clone(),
                         message_ref: row.get("message_ref"),
+                    },
+                    deletion: Deletion {
+                        sender_at: row.get("sender_deleted_at"),
+                        sender_by: row.get("sender_deleted_by"),
+                        recipient_at: row.get("recipient_deleted_at"),
+                        recipient_by: row.get("recipient_deleted_by"),
+                        purged_at: row.get("purged_at"),
                     },
                     delivery: Delivery {
                         state: row.get("state"),
@@ -655,6 +727,7 @@ macro_rules! mail_store {
                 after: Option<&InboxCursor>,
                 limit: i64,
                 now: f64,
+                view: View,
             ) -> anyhow::Result<Vec<Stored>> {
                 let sql = $sql;
                 let (rank, id) = after.map_or((-1, ""), |c| (c.rank, c.id.as_str()));
@@ -664,6 +737,7 @@ macro_rules! mail_store {
                     .bind(rank)
                     .bind(id)
                     .bind(limit)
+                    .bind(view.archived())
                     .fetch_all(&self.pool)
                     .await
                     .context("select mail inbox")?;
@@ -686,12 +760,14 @@ macro_rules! mail_store {
                 thread_id: &str,
                 participant_did: &str,
                 now: f64,
+                view: View,
             ) -> anyhow::Result<Vec<Stored>> {
                 let sql = $sql;
                 let rows = sqlx::query(&sql(&thread_sql()))
                     .bind(thread_id)
                     .bind(participant_did)
                     .bind(now)
+                    .bind(view.archived())
                     .fetch_all(&self.pool)
                     .await
                     .context("select mail thread")?;
@@ -753,6 +829,24 @@ macro_rules! mail_store {
                         .rows_affected();
                     if step.starts_with("DELETE FROM mail.messages") {
                         messages = affected;
+                    }
+                }
+                let admin_cutoff = cutoff;
+                let agent_cutoff = now - (message_grace_secs as f64).max(AGENT_DELETE_FLOOR_SECS);
+                let mut deleted = 0;
+                for step in PURGE_DELETED_STEPS {
+                    let stmt = sql(&step.replace("DELETED", DELETED));
+                    let mut q = sqlx::query(&stmt).bind(admin_cutoff).bind(agent_cutoff);
+                    if step.contains("?3") {
+                        q = q.bind(now);
+                    }
+                    let n = q
+                        .execute(&mut *tx)
+                        .await
+                        .with_context(|| format!("mail purge deleted: {step}"))?
+                        .rows_affected();
+                    if step.starts_with("UPDATE mail.messages") {
+                        deleted = n;
                     }
                 }
                 sqlx::query(&sql(PURGE_JOBS))
@@ -823,7 +917,53 @@ macro_rules! mail_store {
                     .context("purge mail audit")?
                     .rows_affected();
                 tx.commit().await.context("commit mail purge tx")?;
-                Ok(PurgeStats { messages, audit, blobs })
+                Ok(PurgeStats { messages, deleted, audit, blobs })
+            }
+
+            async fn delete_messages(
+                &self,
+                scope: DeleteScope<'_>,
+                mailbox_did: &str,
+                by: &str,
+                now: f64,
+            ) -> anyhow::Result<u64> {
+                let sql = $sql;
+                let (column, key) = match scope {
+                    DeleteScope::Message(id) => ("id", id),
+                    DeleteScope::Thread(id) => ("thread_id", id),
+                };
+                let mut tx = self.pool.begin().await.context("begin mail delete")?;
+                let mut n = 0;
+                for side in ["sender", "recipient"] {
+                    n += sqlx::query(&sql(&delete_side_sql(side, column)))
+                        .bind(key)
+                        .bind(mailbox_did)
+                        .bind(now)
+                        .bind(by)
+                        .execute(&mut *tx)
+                        .await
+                        .context("mark mail deleted")?
+                        .rows_affected();
+                }
+                tx.commit().await.context("commit mail delete")?;
+                Ok(n)
+            }
+
+            async fn agent_removed(&self, did: &str, now: f64) -> anyhow::Result<()> {
+                let sql = $sql;
+                let mut tx = self.pool.begin().await.context("begin mail agent removal")?;
+                for step in AGENT_REMOVED_STEPS {
+                    let stmt = sql(step);
+                    let mut q = sqlx::query(&stmt).bind(did);
+                    if step.contains("?2") {
+                        q = q.bind(now);
+                    }
+                    q.execute(&mut *tx)
+                        .await
+                        .with_context(|| format!("mail agent removal: {step}"))?;
+                }
+                tx.commit().await.context("commit mail agent removal")?;
+                Ok(())
             }
         }
     };

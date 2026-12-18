@@ -77,6 +77,8 @@ impl World {
             mcp,
             store.as_ref(),
             tenant,
+            tenant,
+            0,
             &client(),
             AgentChoice::New {
                 name: name.to_string(),

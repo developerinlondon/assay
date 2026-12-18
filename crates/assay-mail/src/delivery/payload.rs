@@ -103,3 +103,48 @@ pub fn status_update(task: &TaskInfo, messages: &[Stored]) -> Value {
         },
     })
 }
+
+/// CloudEvents HTTP binary content mode: attributes move to `ce-*` headers
+/// (values percent-encoded as the binding requires), `data` becomes the
+/// body and `datacontenttype` the content type.
+pub fn binary_mode(event: &Value) -> (Vec<(String, String)>, Value) {
+    let mut headers = Vec::new();
+    let mut content_type = "application/json".to_string();
+    if let Some(attrs) = event.as_object() {
+        for (name, value) in attrs {
+            let text = match value {
+                Value::String(s) => s.clone(),
+                Value::Null => continue,
+                other => other.to_string(),
+            };
+            match name.as_str() {
+                "data" => {}
+                "datacontenttype" => content_type = text,
+                _ => headers.push((format!("ce-{name}"), percent_encode(&text))),
+            }
+        }
+    }
+    headers.insert(0, ("content-type".to_string(), content_type));
+    let mut data = event
+        .get("data")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    // Receivers such as OpenBot route on a top-level string `type`; keep it
+    // in the body as well as in `ce-type`.
+    if let (Some(obj), Some(t)) = (data.as_object_mut(), event.get("type")) {
+        obj.entry("type").or_insert_with(|| t.clone());
+    }
+    (headers, data)
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if (0x21..=0x7E).contains(&b) && b != b'"' && b != b'%' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}

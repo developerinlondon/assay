@@ -1,6 +1,8 @@
 //! Recipient endpoints, the delivery queue, and the outbound URL guard.
 
+#[path = "../common/mod.rs"]
 mod common;
+mod modes;
 
 use std::collections::HashMap;
 use std::net::IpAddr;

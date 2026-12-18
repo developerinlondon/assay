@@ -32,6 +32,168 @@ struct FailingStore {
 }
 
 #[async_trait::async_trait]
+impl assay_auth::console::audit_store::AuditChain for FailingStore {
+    async fn append_audit(&self, r: &AuditRecord, c: Option<f64>) -> anyhow::Result<Option<i64>> {
+        self.inner.append_audit(r, c).await
+    }
+    async fn record_dropped(&self, t: &str) -> anyhow::Result<()> {
+        self.inner.record_dropped(t).await
+    }
+    async fn backfill_enrolled_by(&self, now: f64) -> anyhow::Result<u64> {
+        self.inner.backfill_enrolled_by(now).await
+    }
+    async fn audit_head(
+        &self,
+        t: &str,
+    ) -> anyhow::Result<Option<assay_auth::console::chain::AuditHead>> {
+        self.inner.audit_head(t).await
+    }
+    async fn audit_tenants(&self) -> anyhow::Result<Vec<String>> {
+        self.inner.audit_tenants().await
+    }
+    async fn audit_chain(&self, t: &str, a: i64, l: i64) -> anyhow::Result<Vec<AuditRecord>> {
+        self.inner.audit_chain(t, a, l).await
+    }
+    async fn count_unchained(&self, t: &str, s: f64) -> anyhow::Result<i64> {
+        self.inner.count_unchained(t, s).await
+    }
+    async fn prune_audit(
+        &self,
+        m: &AuditRecord,
+        through: i64,
+        cutoff: f64,
+    ) -> anyhow::Result<assay_auth::console::audit_store::Pruned> {
+        self.inner.prune_audit(m, through, cutoff).await
+    }
+    async fn audit_settings(
+        &self,
+        t: &str,
+    ) -> anyhow::Result<Option<assay_auth::console::audit_store::AuditSettings>> {
+        self.inner.audit_settings(t).await
+    }
+    async fn put_audit_settings(
+        &self,
+        s: &assay_auth::console::audit_store::AuditSettings,
+    ) -> anyhow::Result<()> {
+        self.inner.put_audit_settings(s).await
+    }
+    async fn all_audit_settings(
+        &self,
+    ) -> anyhow::Result<Vec<assay_auth::console::audit_store::AuditSettings>> {
+        self.inner.all_audit_settings().await
+    }
+    async fn audit_sink(
+        &self,
+        t: &str,
+    ) -> anyhow::Result<Option<assay_auth::console::audit_store::AuditSink>> {
+        self.inner.audit_sink(t).await
+    }
+    async fn put_audit_sink(
+        &self,
+        s: &assay_auth::console::audit_store::AuditSink,
+    ) -> anyhow::Result<()> {
+        self.inner.put_audit_sink(s).await
+    }
+    async fn delete_audit_sink(&self, t: &str) -> anyhow::Result<bool> {
+        self.inner.delete_audit_sink(t).await
+    }
+    async fn all_audit_sinks(
+        &self,
+    ) -> anyhow::Result<Vec<assay_auth::console::audit_store::AuditSink>> {
+        self.inner.all_audit_sinks().await
+    }
+    async fn sink_progress(
+        &self,
+        t: &str,
+        c: Option<i64>,
+        e: Option<&str>,
+        n: f64,
+    ) -> anyhow::Result<()> {
+        self.inner.sink_progress(t, c, e, n).await
+    }
+    async fn claim_sink_test(&self, t: &str, n: f64) -> anyhow::Result<bool> {
+        self.inner.claim_sink_test(t, n).await
+    }
+    async fn redaction_state(
+        &self,
+        t: &str,
+    ) -> anyhow::Result<assay_auth::console::audit_store::Redactions> {
+        self.inner.redaction_state(t).await
+    }
+    async fn tenants_mentioning(&self, n: &str) -> anyhow::Result<Vec<String>> {
+        self.inner.tenants_mentioning(n).await
+    }
+    async fn erase_mentions(
+        &self,
+        e: &assay_auth::console::chain::Erasure,
+        m: &AuditRecord,
+    ) -> anyhow::Result<Vec<String>> {
+        self.inner.erase_mentions(e, m).await
+    }
+}
+
+#[async_trait::async_trait]
+impl assay_auth::console::account::AccountStore for FailingStore {
+    async fn account_state(
+        &self,
+        u: &str,
+    ) -> anyhow::Result<Option<assay_auth::console::account::AccountState>> {
+        self.inner.account_state(u).await
+    }
+    async fn begin_account_deletion(
+        &self,
+        s: &assay_auth::console::account::AccountState,
+    ) -> anyhow::Result<Vec<assay_auth::console::account::Blocker>> {
+        self.inner.begin_account_deletion(s).await
+    }
+    async fn cancel_account_deletion(&self, u: &str) -> anyhow::Result<bool> {
+        self.inner.cancel_account_deletion(u).await
+    }
+    async fn due_account_deletions(
+        &self,
+        n: f64,
+    ) -> anyhow::Result<Vec<assay_auth::console::account::AccountState>> {
+        self.inner.due_account_deletions(n).await
+    }
+    async fn claim_account_purge(
+        &self,
+        u: &str,
+        n: f64,
+    ) -> anyhow::Result<Result<(), Vec<assay_auth::console::account::Blocker>>> {
+        self.inner.claim_account_purge(u, n).await
+    }
+    async fn finish_account_purge(&self, u: &str, n: f64) -> anyhow::Result<()> {
+        self.inner.finish_account_purge(u, n).await
+    }
+    async fn set_erasure_hold(
+        &self,
+        t: &str,
+        u: &str,
+        b: Option<&str>,
+        n: f64,
+    ) -> anyhow::Result<bool> {
+        self.inner.set_erasure_hold(t, u, b, n).await
+    }
+    async fn erasure_held(&self, t: &str, u: &str) -> anyhow::Result<bool> {
+        self.inner.erasure_held(t, u).await
+    }
+    async fn claim_export(&self, u: &str, n: f64) -> anyhow::Result<bool> {
+        self.inner.claim_export(u, n).await
+    }
+    async fn user_photo(&self, u: &str) -> anyhow::Result<Option<(String, Vec<u8>)>> {
+        self.inner.user_photo(u).await
+    }
+    async fn set_user_photo(
+        &self,
+        u: &str,
+        p: Option<(&str, &[u8])>,
+        n: f64,
+    ) -> anyhow::Result<bool> {
+        self.inner.set_user_photo(u, p, n).await
+    }
+}
+
+#[async_trait::async_trait]
 impl ConsoleStore for FailingStore {
     async fn create_group(&self, group: &Group) -> anyhow::Result<bool> {
         self.inner.create_group(group).await
@@ -120,13 +282,6 @@ impl ConsoleStore for FailingStore {
     async fn touch_token(&self, id: &str, now: f64) -> anyhow::Result<()> {
         self.inner.touch_token(id, now).await
     }
-    async fn append_audit(
-        &self,
-        record: &AuditRecord,
-        collapse_secs: Option<f64>,
-    ) -> anyhow::Result<()> {
-        self.inner.append_audit(record, collapse_secs).await
-    }
     async fn list_audit(
         &self,
         tenant_id: &str,
@@ -136,6 +291,48 @@ impl ConsoleStore for FailingStore {
     }
     async fn count_audit(&self, tenant_id: &str, outcome: &str, since: f64) -> anyhow::Result<i64> {
         self.inner.count_audit(tenant_id, outcome, since).await
+    }
+    async fn passkey_last_used(&self, user_id: &str) -> anyhow::Result<Vec<(Vec<u8>, f64)>> {
+        self.inner.passkey_last_used(user_id).await
+    }
+    async fn put_session_meta(
+        &self,
+        meta: &assay_auth::console::SessionMeta,
+    ) -> anyhow::Result<()> {
+        self.inner.put_session_meta(meta).await
+    }
+    async fn session_meta(
+        &self,
+        user_id: &str,
+    ) -> anyhow::Result<Vec<assay_auth::console::SessionMeta>> {
+        self.inner.session_meta(user_id).await
+    }
+    async fn member_sign_ins(
+        &self,
+        tenant_id: &str,
+    ) -> anyhow::Result<Vec<assay_auth::console::SessionMeta>> {
+        self.inner.member_sign_ins(tenant_id).await
+    }
+    async fn set_request_block(
+        &self,
+        tenant_id: &str,
+        blocked: &str,
+        block: bool,
+        now: f64,
+    ) -> anyhow::Result<()> {
+        self.inner
+            .set_request_block(tenant_id, blocked, block, now)
+            .await
+    }
+    async fn request_blocked(&self, tenant_id: &str, from: &str) -> anyhow::Result<bool> {
+        self.inner.request_blocked(tenant_id, from).await
+    }
+    async fn audit_facets(
+        &self,
+        tenant_id: &str,
+        query: &assay_auth::console::AuditQuery,
+    ) -> anyhow::Result<Vec<(String, String, String, i64)>> {
+        self.inner.audit_facets(tenant_id, query).await
     }
     async fn touch_last_seen(
         &self,
@@ -241,9 +438,12 @@ impl TenancyStore for FailingStore {
         &self,
         code_hash: &str,
         user_id: &str,
+        verified_email: Option<&str>,
         now: f64,
     ) -> anyhow::Result<Option<Invite>> {
-        self.inner.redeem_invite(code_hash, user_id, now).await
+        self.inner
+            .redeem_invite(code_hash, user_id, verified_email, now)
+            .await
     }
     async fn create_confirmation(&self, c: &Confirmation) -> anyhow::Result<()> {
         self.inner.create_confirmation(c).await

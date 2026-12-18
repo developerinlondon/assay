@@ -211,6 +211,12 @@ pub struct AgentInstance {
     /// no client key exists and token exchange is refused).
     #[serde(default = "default_custody")]
     pub custody: String,
+    /// The signed-in human accountable for the agent's current key: who
+    /// stamped it, bound it over OAuth, or issued the re-enrol code that
+    /// replaced every older key. Never a foreign key, so an account's
+    /// tombstone id stays put.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrolled_by: Option<String>,
     pub created_at: f64,
 }
 

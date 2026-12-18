@@ -70,9 +70,19 @@ async fn connect(
     tenant: &str,
     n: usize,
 ) -> bool {
-    connect_agent(mcp, store, tenant, &client(n), fresh(), &[], false)
-        .await
-        .is_ok()
+    connect_agent(
+        mcp,
+        store,
+        tenant,
+        tenant,
+        0,
+        &client(n),
+        fresh(),
+        &[],
+        false,
+    )
+    .await
+    .is_ok()
 }
 
 #[tokio::test]
@@ -134,6 +144,8 @@ async fn a_full_owner_is_refused_until_a_slot_is_freed() {
         &mcp,
         store.as_ref(),
         OWNER,
+        OWNER,
+        0,
         &client(99),
         fresh(),
         &[],
@@ -152,6 +164,8 @@ async fn a_full_owner_is_refused_until_a_slot_is_freed() {
             &mcp,
             store.as_ref(),
             OWNER,
+            OWNER,
+            0,
             &OidcClient::new("example-app", "App", now()),
             fresh(),
             &[],
@@ -181,7 +195,7 @@ async fn a_full_owner_is_refused_until_a_slot_is_freed() {
         .and_then(|c| c.instance_id.clone())
         .unwrap();
     store
-        .update_instance(OWNER, &instance, None, Some("revoked"))
+        .update_instance(OWNER, &instance, None, Some("revoked"), None)
         .await
         .unwrap();
     assert!(
@@ -223,6 +237,8 @@ async fn a_refused_reapproval_keeps_the_agent_the_client_is_bound_to() {
         &mcp,
         store.as_ref(),
         OWNER,
+        OWNER,
+        0,
         &client(1),
         AgentChoice::Existing {
             instance_id: "inst_nope".to_string(),

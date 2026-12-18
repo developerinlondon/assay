@@ -28,7 +28,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use sqlx::{PgPool, Row};
 
-use super::eval::{LeafCheck, Verdict, evaluate};
+use super::eval::{LeafCheck, LeafOutcome, Verdict, decode_tuple, evaluate};
 use super::resolve::resolve;
 use super::store::ZanzibarStore;
 use super::types::{
@@ -109,7 +109,9 @@ impl ZanzibarStore for PostgresZanzibarStore {
                 (object_type, object_id, relation,
                  subject_type, subject_id, subject_rel, created_at)
              VALUES ($1, $2, $3, $4, $5, $6, EXTRACT(EPOCH FROM NOW()))
-             ON CONFLICT DO NOTHING",
+             ON CONFLICT (object_type, object_id, relation, subject_type, subject_id, subject_rel)
+             DO UPDATE SET expires_at = NULL, created_at = EXCLUDED.created_at
+             WHERE auth.zanzibar_tuples.expires_at <= EXCLUDED.created_at",
         )
         .bind(&t.object_type)
         .bind(&t.object_id)
@@ -134,7 +136,9 @@ impl ZanzibarStore for PostgresZanzibarStore {
                     (object_type, object_id, relation,
                      subject_type, subject_id, subject_rel, created_at)
                  VALUES ($1, $2, $3, $4, $5, $6, EXTRACT(EPOCH FROM NOW()))
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT (object_type, object_id, relation, subject_type, subject_id, subject_rel)
+                 DO UPDATE SET expires_at = NULL, created_at = EXCLUDED.created_at
+                 WHERE auth.zanzibar_tuples.expires_at <= EXCLUDED.created_at",
             )
             .bind(&t.object_type)
             .bind(&t.object_id)
@@ -176,7 +180,8 @@ impl ZanzibarStore for PostgresZanzibarStore {
             "SELECT object_type, object_id, relation,
                     subject_type, subject_id, subject_rel
              FROM auth.zanzibar_tuples
-             WHERE ($1::text IS NULL OR object_type  = $1)
+             WHERE (expires_at IS NULL OR expires_at > EXTRACT(EPOCH FROM NOW()))
+               AND ($1::text IS NULL OR object_type  = $1)
                AND ($2::text IS NULL OR object_id    = $2)
                AND ($3::text IS NULL OR relation     = $3)
                AND ($4::text IS NULL OR subject_type = $4)
@@ -205,6 +210,90 @@ impl ZanzibarStore for PostgresZanzibarStore {
                 subject_rel: srel,
             })
             .collect())
+    }
+
+    async fn set_grant(&self, t: &Tuple, expires_at: Option<f64>) -> Result<Option<Option<f64>>> {
+        let mut tx = self.pool.begin().await.context("begin set_grant")?;
+        let previous: Option<(Option<f64>,)> = sqlx::query_as(
+            "SELECT expires_at FROM auth.zanzibar_tuples WHERE object_type = $1 AND object_id = $2 AND relation = $3 AND subject_type = $4 AND subject_id = $5 AND subject_rel = $6 FOR UPDATE",
+        )
+        .bind(&t.object_type)
+        .bind(&t.object_id)
+        .bind(&t.relation)
+        .bind(&t.subject_type)
+        .bind(&t.subject_id)
+        .bind(&t.subject_rel)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("auth.zanzibar_tuples grant lookup")?;
+        let sql = if previous.is_some() {
+            "UPDATE auth.zanzibar_tuples SET expires_at = $7 WHERE object_type = $1 AND object_id = $2 AND relation = $3 AND subject_type = $4 AND subject_id = $5 AND subject_rel = $6"
+        } else {
+            "INSERT INTO auth.zanzibar_tuples
+                (object_type, object_id, relation, subject_type, subject_id, subject_rel,
+                 expires_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, EXTRACT(EPOCH FROM NOW()))"
+        };
+        sqlx::query(sql)
+            .bind(&t.object_type)
+            .bind(&t.object_id)
+            .bind(&t.relation)
+            .bind(&t.subject_type)
+            .bind(&t.subject_id)
+            .bind(&t.subject_rel)
+            .bind(expires_at)
+            .execute(&mut *tx)
+            .await
+            .context("auth.zanzibar_tuples set grant")?;
+        tx.commit().await.context("commit set_grant")?;
+        Ok(previous.map(|(e,)| e))
+    }
+
+    async fn list_grants(&self, filter: &TupleFilter) -> Result<Vec<(Tuple, Option<f64>)>> {
+        let rows = sqlx::query(
+            "SELECT object_type, object_id, relation, subject_type, subject_id, subject_rel,
+                    expires_at
+             FROM auth.zanzibar_tuples
+             WHERE ($1::text IS NULL OR object_type = $1)
+               AND ($2::text IS NULL OR object_id = $2)
+               AND ($3::text IS NULL OR relation = $3)
+               AND ($4::text IS NULL OR subject_type = $4)
+               AND ($5::text IS NULL OR subject_id = $5)
+             ORDER BY object_type, object_id, relation, subject_type, subject_id
+             LIMIT $6 OFFSET $7",
+        )
+        .bind(&filter.object_type)
+        .bind(&filter.object_id)
+        .bind(&filter.relation)
+        .bind(&filter.subject_type)
+        .bind(&filter.subject_id)
+        .bind(filter.effective_limit())
+        .bind(filter.effective_offset())
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.zanzibar_tuples list grants")?;
+        Ok(rows
+            .iter()
+            .map(|r| (tuple_of(r), r.get("expires_at")))
+            .collect())
+    }
+
+    async fn delete_expired(&self, now: f64, limit: i64) -> Result<Vec<Tuple>> {
+        let rows = sqlx::query(
+            "DELETE FROM auth.zanzibar_tuples
+             WHERE (object_type, object_id, relation, subject_type, subject_id, subject_rel) IN (
+                 SELECT object_type, object_id, relation, subject_type, subject_id, subject_rel
+                 FROM auth.zanzibar_tuples
+                 WHERE expires_at IS NOT NULL AND expires_at <= $1
+                 LIMIT $2)
+             RETURNING object_type, object_id, relation, subject_type, subject_id, subject_rel",
+        )
+        .bind(now)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.zanzibar_tuples delete expired")?;
+        Ok(rows.iter().map(tuple_of).collect())
     }
 
     async fn check(
@@ -271,7 +360,8 @@ impl ZanzibarStore for PostgresZanzibarStore {
         let rows = sqlx::query(
             "SELECT DISTINCT object_type, object_id
              FROM auth.zanzibar_tuples
-             WHERE object_type = $1 AND relation = ANY($2)",
+             WHERE object_type = $1 AND relation = ANY($2)
+               AND (expires_at IS NULL OR expires_at > EXTRACT(EPOCH FROM NOW()))",
         )
         .bind(resource_type)
         .bind(&relation_list)
@@ -319,7 +409,8 @@ impl ZanzibarStore for PostgresZanzibarStore {
                 SELECT t.subject_type, t.subject_id, t.subject_rel, 1,
                        ARRAY[t.subject_type || ':' || t.subject_id]
                 FROM auth.zanzibar_tuples t
-                WHERE t.object_type = $1 AND t.object_id = $2 AND t.relation = ANY($3)
+                WHERE (t.expires_at IS NULL OR t.expires_at > EXTRACT(EPOCH FROM NOW()))
+                  AND t.object_type = $1 AND t.object_id = $2 AND t.relation = ANY($3)
                 UNION ALL
                 SELECT t.subject_type, t.subject_id, t.subject_rel, w.depth + 1,
                        w.path || (t.subject_type || ':' || t.subject_id)
@@ -329,7 +420,8 @@ impl ZanzibarStore for PostgresZanzibarStore {
                  AND t.object_id   = w.subject_id
                  AND w.subject_rel <> ''
                  AND t.relation = w.subject_rel
-                WHERE w.depth < $4
+                WHERE (t.expires_at IS NULL OR t.expires_at > EXTRACT(EPOCH FROM NOW()))
+                  AND w.depth < $4
                   AND NOT (t.subject_type || ':' || t.subject_id) = ANY(w.path)
             )
             SELECT DISTINCT subject_type, subject_id
@@ -363,39 +455,44 @@ impl LeafCheck for PostgresZanzibarStore {
         object: &'a ObjectRef,
         relations: &'a [String],
         subject: &'a SubjectRef,
-    ) -> Pin<Box<dyn Future<Output = Result<Verdict>> + Send + 'a>> {
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<LeafOutcome>> + Send + 'a>> {
         Box::pin(async move {
             if relations.is_empty() {
-                return Ok(Verdict::Denied);
+                return Ok((Verdict::Denied, Vec::new()));
             }
             // subject_rel is NOT NULL — '' for direct subjects (the
             // terminal kind the leaf answers) and a relation name for
             // usersets the CTE walks through. Cycle guard via the in-CTE
             // `path` array — if the next subject is already on the path,
             // the join produces zero rows.
-            let row: Option<(i32,)> = sqlx::query_as(
+            let row: Option<(i32, Option<Vec<String>>)> = sqlx::query_as(
                 r#"
-                WITH RECURSIVE walk(subject_type, subject_id, subject_rel, depth, path) AS (
+                WITH RECURSIVE walk(subject_type, subject_id, subject_rel, depth, path, tpath) AS (
                     SELECT t.subject_type,
                            t.subject_id,
                            t.subject_rel,
                            1 AS depth,
-                           ARRAY[t.subject_type || ':' || t.subject_id] AS path
+                           ARRAY[t.subject_type || ':' || t.subject_id] AS path,
+                           ARRAY[t.object_type || chr(31) || t.object_id || chr(31) || t.relation || chr(31) || t.subject_type || chr(31) || t.subject_id || chr(31) || t.subject_rel] AS tpath
                     FROM auth.zanzibar_tuples t
-                    WHERE t.object_type = $1 AND t.object_id = $2 AND t.relation = ANY($3)
+                    WHERE (t.expires_at IS NULL OR t.expires_at > $7)
+                      AND t.object_type = $1 AND t.object_id = $2 AND t.relation = ANY($3)
                     UNION ALL
                     SELECT t.subject_type,
                            t.subject_id,
                            t.subject_rel,
                            w.depth + 1,
-                           w.path || (t.subject_type || ':' || t.subject_id)
+                           w.path || (t.subject_type || ':' || t.subject_id),
+                           w.tpath || (t.object_type || chr(31) || t.object_id || chr(31) || t.relation || chr(31) || t.subject_type || chr(31) || t.subject_id || chr(31) || t.subject_rel)
                     FROM auth.zanzibar_tuples t
                     JOIN walk w
                       ON t.object_type = w.subject_type
                      AND t.object_id   = w.subject_id
                      AND w.subject_rel <> ''
                      AND t.relation = w.subject_rel
-                    WHERE w.depth < $4
+                    WHERE (t.expires_at IS NULL OR t.expires_at > $7)
+                      AND w.depth < $4
                       AND NOT (t.subject_type || ':' || t.subject_id) = ANY(w.path)
                 )
                 SELECT CASE
@@ -405,7 +502,10 @@ impl LeafCheck for PostgresZanzibarStore {
                     ) THEN 1
                     WHEN EXISTS (SELECT 1 FROM walk WHERE depth >= $4) THEN 2
                     ELSE 0
-                END AS verdict
+                END AS verdict,
+                (SELECT tpath FROM walk
+                  WHERE subject_type = $5 AND subject_id = $6 AND subject_rel = ''
+                  ORDER BY depth LIMIT 1) AS tpath
                 "#,
             )
             .bind(&object.object_type)
@@ -414,14 +514,22 @@ impl LeafCheck for PostgresZanzibarStore {
             .bind(MAX_DEPTH as i32)
             .bind(&subject.subject_type)
             .bind(&subject.subject_id)
+            .bind(now)
             .fetch_optional(&self.pool)
             .await
             .context("auth.zanzibar check CTE")?;
 
-            Ok(match row.map(|(v,)| v).unwrap_or(0) {
-                1 => Verdict::Allowed,
-                2 => Verdict::DepthExceeded,
-                _ => Verdict::Denied,
+            let (verdict, path) = row.unwrap_or((0, None));
+            Ok(match verdict {
+                1 => (
+                    Verdict::Allowed,
+                    path.unwrap_or_default()
+                        .iter()
+                        .filter_map(|t| decode_tuple(t))
+                        .collect(),
+                ),
+                2 => (Verdict::DepthExceeded, Vec::new()),
+                _ => (Verdict::Denied, Vec::new()),
             })
         })
     }
@@ -430,6 +538,7 @@ impl LeafCheck for PostgresZanzibarStore {
         &'a self,
         object: &'a ObjectRef,
         relation: &'a str,
+        now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ObjectRef>>> + Send + 'a>> {
         Box::pin(async move {
             // Only object-reference subjects (`subject_rel = ''`) are
@@ -439,11 +548,13 @@ impl LeafCheck for PostgresZanzibarStore {
                 "SELECT subject_type, subject_id
                  FROM auth.zanzibar_tuples
                  WHERE object_type = $1 AND object_id = $2 AND relation = $3
-                   AND subject_rel = ''",
+                   AND subject_rel = ''
+                   AND (expires_at IS NULL OR expires_at > $4)",
             )
             .bind(&object.object_type)
             .bind(&object.object_id)
             .bind(relation)
+            .bind(now)
             .fetch_all(&self.pool)
             .await
             .context("auth.zanzibar arrow targets")?;
@@ -491,7 +602,8 @@ fn expand_pg<'a>(
         let rows = sqlx::query(
             "SELECT subject_type, subject_id, subject_rel
              FROM auth.zanzibar_tuples
-             WHERE object_type = $1 AND object_id = $2 AND relation = $3",
+             WHERE (expires_at IS NULL OR expires_at > EXTRACT(EPOCH FROM NOW()))
+               AND object_type = $1 AND object_id = $2 AND relation = $3",
         )
         .bind(&resource.object_type)
         .bind(&resource.object_id)
@@ -527,4 +639,15 @@ fn expand_pg<'a>(
         }
         Ok(children)
     })
+}
+
+fn tuple_of(r: &sqlx::postgres::PgRow) -> Tuple {
+    Tuple {
+        object_type: r.get("object_type"),
+        object_id: r.get("object_id"),
+        relation: r.get("relation"),
+        subject_type: r.get("subject_type"),
+        subject_id: r.get("subject_id"),
+        subject_rel: r.get("subject_rel"),
+    }
 }

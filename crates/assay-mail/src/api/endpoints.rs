@@ -22,6 +22,8 @@ use crate::store::{Endpoint, TEST_INTERVAL_SECS, TestQueued};
 use crate::types::{AuditEntry, DeliveryCtx, MailCtx};
 
 pub const KINDS: [&str; 2] = ["a2a", "webhook"];
+pub const CE_STRUCTURED: &str = "structured";
+pub const CE_BINARY: &str = "binary";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +34,10 @@ pub struct EndpointBody {
     /// for receivers that require their own static credential.
     #[serde(default)]
     authentication: Option<Authentication>,
+    /// `webhook` only: `structured` (default, `application/cloudevents+json`)
+    /// or `binary` (`application/json` body, attributes in `ce-*` headers).
+    #[serde(default)]
+    cloudevents_mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,6 +150,7 @@ fn view(e: &Endpoint, secret: Option<&str>) -> serde_json::Value {
         "last_ok_at": e.last_ok_at,
         "last_error_at": e.last_error_at,
         "last_error": e.last_error,
+        "cloudevents_mode": e.ce_mode,
     });
     if let Some(scheme) = &e.auth_scheme {
         out["authentication"] = json!({ "scheme": scheme });
@@ -163,9 +170,31 @@ pub(super) async fn put(
 }
 
 async fn put_inner(req: &Req, did: &str, body: EndpointBody) -> Result<Response, Box<Response>> {
-    let ctx = &req.ctx;
-    let delivery = delivery(ctx)?;
     let (caller, target) = req.managed(did).await?;
+    let view = put_for(&req.ctx, &caller, &target, body).await?;
+    Ok((StatusCode::CREATED, Json(view)).into_response())
+}
+
+/// Set `target`'s endpoint as `caller`, who already passed the manage
+/// check. Returns the view with the new signing secret, shown once.
+pub(crate) async fn put_for(
+    ctx: &MailCtx,
+    caller: &Principal,
+    target: &Principal,
+    body: EndpointBody,
+) -> Result<serde_json::Value, Box<Response>> {
+    let delivery = delivery(ctx)?;
+    let ce_mode = match (body.kind.as_str(), body.cloudevents_mode.as_deref()) {
+        (_, None) => CE_STRUCTURED,
+        ("webhook", Some(m)) if m == CE_STRUCTURED || m == CE_BINARY => m,
+        _ => {
+            return Err(api_error(
+                ApiError::BadRequest,
+                "cloudevents_mode is structured or binary, for webhook endpoints only",
+            ));
+        }
+    }
+    .to_string();
     if !KINDS.contains(&body.kind.as_str()) {
         return Err(api_error(
             ApiError::BadRequest,
@@ -215,13 +244,14 @@ async fn put_inner(req: &Req, did: &str, body: EndpointBody) -> Result<Response,
         last_ok_at: None,
         last_error_at: None,
         last_error: None,
+        ce_mode,
     };
     ctx.store
         .put_endpoint(&endpoint)
         .await
         .map_err(|e| internal("store endpoint", &e))?;
-    record(ctx, &caller, "endpoint_set", &target.did).await;
-    Ok((StatusCode::CREATED, Json(view(&endpoint, Some(&secret)))).into_response())
+    record(ctx, caller, "endpoint_set", &target.did).await;
+    Ok(view(&endpoint, Some(&secret)))
 }
 
 pub(super) async fn get(req: Req, Path(did): Path<String>) -> Response {
@@ -229,15 +259,29 @@ pub(super) async fn get(req: Req, Path(did): Path<String>) -> Response {
 }
 
 async fn get_inner(req: &Req, did: &str) -> Result<Response, Box<Response>> {
-    let ctx = &req.ctx;
     let (_, target) = req.managed(did).await?;
+    Ok(Json(get_for(&req.ctx, &target).await?).into_response())
+}
+
+/// `target`'s endpoint with its newest delivery attempt.
+pub(crate) async fn get_for(
+    ctx: &MailCtx,
+    target: &Principal,
+) -> Result<serde_json::Value, Box<Response>> {
     let endpoint = ctx
         .store
         .get_endpoint(&target.did)
         .await
         .map_err(|e| internal("load endpoint", &e))?
         .ok_or_else(not_found)?;
-    Ok(Json(view(&endpoint, None)).into_response())
+    let mut out = view(&endpoint, None);
+    out["last_delivery"] = ctx
+        .store
+        .last_job(&format!("endpoint:{}", endpoint.id))
+        .await
+        .map_err(|e| internal("load last delivery", &e))?
+        .unwrap_or(serde_json::Value::Null);
+    Ok(out)
 }
 
 pub(super) async fn delete(req: Req, Path(did): Path<String>) -> Response {

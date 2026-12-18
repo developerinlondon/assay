@@ -61,12 +61,12 @@ pub(crate) fn err(status: StatusCode, message: &str) -> Box<Response> {
     Box::new((status, Json(json!({ "error": message }))).into_response())
 }
 
-// v1: tenant is the caller's user id (single-user tenants).
-async fn tenant_id(
+/// The managed tenant and the signed-in user acting in it.
+async fn tenant_and_user(
     headers: &HeaderMap,
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
-) -> Result<String, Box<Response>> {
+) -> Result<(String, String), Box<Response>> {
     let caller = extract_caller(headers, ctx, keys).await?;
     match caller.source {
         CallerSource::SessionCookie | CallerSource::Jwt => {
@@ -76,12 +76,30 @@ async fn tenant_id(
                     "machine tokens cannot manage agent identities",
                 ));
             }
-            crate::console::tenancy::managed_tenant(
+            if let Some(console) = ctx.console.as_ref()
+                && console
+                    .account_state(&caller.user_id)
+                    .await
+                    .map_err(|e| {
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            &format!("account state: {e}"),
+                        )
+                    })?
+                    .is_some()
+            {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "this account is scheduled for deletion; cancel that to use it again",
+                ));
+            }
+            let tenant = crate::console::tenancy::managed_tenant(
                 ctx.console.as_deref(),
                 headers,
                 &caller.user_id,
             )
-            .await
+            .await?;
+            Ok((tenant, caller.user_id))
         }
         CallerSource::AdminApiKey => Err(err(
             StatusCode::FORBIDDEN,
@@ -104,9 +122,49 @@ pub(crate) async fn resolve(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
 ) -> Result<(String, Arc<dyn AgentIdentityStore>), Box<Response>> {
-    let tenant = tenant_id(headers, ctx, keys).await?;
+    let (tenant, _) = tenant_and_user(headers, ctx, keys).await?;
     Ok((tenant, identity_store(ctx)?))
 }
+
+/// [`resolve`] plus the signed-in user as an audit actor, `user:<id>`.
+pub(crate) async fn resolve_actor(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+) -> Result<(String, Arc<dyn AgentIdentityStore>, String), Box<Response>> {
+    let (tenant, user) = tenant_and_user(headers, ctx, keys).await?;
+    Ok((tenant, identity_store(ctx)?, format!("user:{user}")))
+}
+
+/// [`resolve`] plus the signed-in user and their `auth_epoch`, for writes
+/// that hand out a credential. The caller is authenticated again after the
+/// read, so a takeover before it revoked the session and one after moved
+/// the epoch.
+pub(crate) async fn resolve_with_user(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+) -> Result<(String, Arc<dyn AgentIdentityStore>, String, i64), Box<Response>> {
+    let (tenant, user) = tenant_and_user(headers, ctx, keys).await?;
+    let epoch = ctx
+        .users
+        .auth_epoch(&user)
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("read auth epoch: {e}"),
+            )
+        })?
+        .ok_or_else(|| err(StatusCode::UNAUTHORIZED, "user unknown"))?;
+    let (_, again) = tenant_and_user(headers, ctx, keys).await?;
+    if again != user {
+        return Err(err(StatusCode::UNAUTHORIZED, "sign in again"));
+    }
+    Ok((tenant, identity_store(ctx)?, user, epoch))
+}
+
+pub(crate) const ACCOUNT_CHANGED: &str = "the account changed hands; sign in again";
 
 #[derive(Debug, Deserialize)]
 pub struct CreateBlueprintBody {
@@ -223,7 +281,7 @@ async fn stamp_instance(
     headers: HeaderMap,
     Json(body): Json<StampInstanceBody>,
 ) -> Response {
-    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store, user, epoch) = match resolve_with_user(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -253,10 +311,13 @@ async fn stamp_instance(
         &body.display_name,
         &body.public_key,
         crate::store::CUSTODY_CLIENT,
+        &user,
+        epoch,
     )
     .await
     {
-        Ok(instance) => (StatusCode::CREATED, Json(instance)).into_response(),
+        Ok(Some(instance)) => (StatusCode::CREATED, Json(instance)).into_response(),
+        Ok(None) => *err(StatusCode::CONFLICT, ACCOUNT_CHANGED),
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("stamp instance: {e}"),
@@ -265,7 +326,9 @@ async fn stamp_instance(
 }
 
 /// Insert a new active instance under a freshly minted slug, retrying on
-/// the (rare) slug collision.
+/// the (rare) slug collision. `None` when the enroller's `auth_epoch` is no
+/// longer `epoch`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_instance_with_fresh_slug(
     store: &dyn AgentIdentityStore,
     tenant: &str,
@@ -273,7 +336,9 @@ pub(crate) async fn create_instance_with_fresh_slug(
     display_name: &str,
     public_key: &str,
     custody: &str,
-) -> anyhow::Result<AgentInstance> {
+    enrolled_by: &str,
+    epoch: i64,
+) -> anyhow::Result<Option<AgentInstance>> {
     let mut last_err = String::new();
     for _ in 0..5 {
         let slug = mint_slug();
@@ -292,10 +357,11 @@ pub(crate) async fn create_instance_with_fresh_slug(
             card_signature: None,
             card_statement: None,
             custody: custody.to_string(),
+            enrolled_by: Some(enrolled_by.to_string()),
             created_at: now_secs(),
         };
-        match store.create_instance(&instance).await {
-            Ok(()) => return Ok(instance),
+        match store.create_instance_at_epoch(&instance, epoch).await {
+            Ok(created) => return Ok(created.then_some(instance)),
             Err(e) => {
                 last_err = format!("{e}");
                 if !(last_err.contains("UNIQUE") || last_err.contains("duplicate key")) {
@@ -510,6 +576,7 @@ fn did_document(instance: &AgentInstance) -> Value {
         status: crate::store::lifecycle::KEY_ACTIVE.to_string(),
         created_at: instance.created_at,
         revoked_at: None,
+        added_by: None,
     };
     did_document_for(instance, &[key], None)
 }
@@ -565,6 +632,18 @@ fn did_document_for(
     })
 }
 
+/// `410 Gone` for a removed agent: its DID is never issued again.
+async fn gone(store: &dyn AgentIdentityStore, inst: &AgentInstance) -> Box<Response> {
+    let removed_at = store.removed_at(&inst.did).await.ok().flatten();
+    Box::new(
+        (
+            StatusCode::GONE,
+            Json(json!({ "did": inst.did, "removed_at": removed_at })),
+        )
+            .into_response(),
+    )
+}
+
 async fn resolve_did_document(
     store: &dyn AgentIdentityStore,
     tenant: &str,
@@ -581,6 +660,9 @@ async fn resolve_did_document(
         })?;
     let inst = match instance {
         Some(inst) if inst.status == "active" => inst,
+        Some(inst) if inst.status == crate::store::STATUS_REMOVED => {
+            return Err(gone(store, &inst).await);
+        }
         _ => return Err(err(StatusCode::NOT_FOUND, "agent not found")),
     };
     let (blueprint, profile, keys) = crate::agent_lifecycle::profile::load_parts(store, &inst)
@@ -677,134 +759,14 @@ fn agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
     agent_card_for(instance, blueprint, None)
 }
 
-/// The public A2A card. Blueprint free text is never published: the
-/// description is the profile's, else a publishable runtime, else the
-/// display name. Private service endpoints never appear here.
-fn agent_card_for(
-    instance: &AgentInstance,
-    blueprint: &Blueprint,
-    profile: Option<&crate::store::AgentProfile>,
-) -> Value {
-    use crate::agent_lifecycle::profile as p;
-    let skills: Vec<Value> = if !blueprint.skills_manifest.is_empty() {
-        blueprint
-            .skills_manifest
-            .iter()
-            .map(|e| json!({ "id": e.name, "name": e.name }))
-            .collect()
-    } else {
-        blueprint
-            .default_skills
-            .iter()
-            .map(|s| json!({ "id": s, "name": s }))
-            .collect()
-    };
-    let runtime = p::public_label(p::effective_runtime(Some(blueprint), profile));
-    let transport = p::public_label(p::effective_transport(Some(blueprint), profile))
-        .unwrap_or_else(|| "unspecified".to_string());
-    let description = profile
-        .and_then(|pr| pr.description.clone())
-        .or_else(|| runtime.clone())
-        .unwrap_or_else(|| instance.display_name.clone());
-    let mut extensions = json!({ "did": instance.did, "kind": p::effective_kind(profile) });
-    if let Some(runtime) = runtime {
-        extensions["runtime"] = json!(runtime);
-    }
-    if let Some(pr) = profile.filter(|pr| !pr.model_backends.is_empty()) {
-        extensions["model_backends"] = json!(pr.model_backends);
-    }
-    json!({
-        "name": instance.display_name,
-        "description": description,
-        "version": "1.0.0",
-        "skills": skills,
-        "capabilities": {
-            "dispatchable": true,
-            "transport": transport,
-            "streaming": false,
-            "pushNotifications": true,
-        },
-        "supportedInterfaces": [
-            { "type": transport },
-            {
-                "url": a2a_url(instance),
-                "protocolBinding": "JSONRPC",
-                "protocolVersion": "1.0",
-            },
-        ],
-        "defaultInputModes": ["text/plain", "text/markdown", "application/json", "application/octet-stream"],
-        "defaultOutputModes": ["text/plain", "text/markdown", "application/json"],
-        "extensions": extensions,
-    })
-}
+use crate::agent_lifecycle::card::{agent_card_for, signed_agent_card};
 
 /// The A2A JSON-RPC endpoint AgentID serves for this DID.
-fn a2a_url(instance: &AgentInstance) -> String {
+pub(crate) fn a2a_url(instance: &AgentInstance) -> String {
     format!(
         "https://{AGENT_DID_DOMAIN}/{}/{}/a2a",
         instance.tenant_id, instance.slug
     )
-}
-
-#[cfg(feature = "auth-jwt")]
-const CARD_STATEMENT_PREFIX: &str = "agentid-card/v1";
-
-#[cfg(feature = "auth-jwt")]
-fn card_statement_card_json(statement: &str) -> Option<&str> {
-    let mut lines = statement.split('\n');
-    let _prefix = lines.next()?;
-    let _did = lines.next()?;
-    let card_json = lines.next()?;
-    lines.next()?;
-    if lines.next().is_some() {
-        return None;
-    }
-    Some(card_json)
-}
-
-/// The stored card signature with the active key that made it, if it
-/// still covers exactly this card.
-#[cfg(feature = "auth-jwt")]
-fn attached_card_signature(
-    instance: &AgentInstance,
-    card: &Value,
-    keys: &[crate::store::AgentKey],
-) -> Option<(String, String)> {
-    let signature = instance.card_signature.as_ref()?;
-    let statement = instance.card_statement.as_ref()?;
-    let embedded = card_statement_card_json(statement)?;
-    if embedded != serde_json::to_string(card).ok().as_deref().unwrap_or("") {
-        return None;
-    }
-    let key =
-        crate::agent_lifecycle::proof::verifying_key(keys, None, statement, signature).ok()?;
-    Some((signature.clone(), key.key_id.clone()))
-}
-
-#[cfg(not(feature = "auth-jwt"))]
-fn attached_card_signature(
-    _instance: &AgentInstance,
-    _card: &Value,
-    _keys: &[crate::store::AgentKey],
-) -> Option<(String, String)> {
-    None
-}
-
-fn signed_agent_card(
-    instance: &AgentInstance,
-    blueprint: &Blueprint,
-    profile: Option<&crate::store::AgentProfile>,
-    keys: &[crate::store::AgentKey],
-) -> Value {
-    let mut card = agent_card_for(instance, blueprint, profile);
-    if let Some((signature, key_id)) = attached_card_signature(instance, &card, keys) {
-        card["signatures"] = json!([{
-            "algorithm": "ed25519",
-            "key_id": format!("{}#{key_id}", instance.did),
-            "signature": signature,
-        }]);
-    }
-    card
 }
 
 /// Blueprint, profile and keys for the public card; a missing blueprint is
@@ -853,6 +815,9 @@ async fn resolve_agent_card(
         })?;
     let instance = match instance {
         Some(inst) if inst.status == "active" => inst,
+        Some(inst) if inst.status == crate::store::STATUS_REMOVED => {
+            return Err(gone(store, &inst).await);
+        }
         _ => return Err(err(StatusCode::NOT_FOUND, "agent not found")),
     };
     let (blueprint, profile, keys) = card_parts(store, &instance).await?;
@@ -906,7 +871,7 @@ async fn rotate_instance_key(
     headers: HeaderMap,
     Json(body): Json<RotateKeyBody>,
 ) -> Response {
-    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store, user, epoch) = match resolve_with_user(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -939,7 +904,13 @@ async fn rotate_instance_key(
         );
     }
     match store
-        .update_instance(&tenant, &id, Some(&body.public_key), None)
+        .update_instance(
+            &tenant,
+            &id,
+            Some(&body.public_key),
+            None,
+            Some((&user, epoch)),
+        )
         .await
     {
         Ok(true) => match store.get_instance(&tenant, &id).await {
@@ -949,7 +920,7 @@ async fn rotate_instance_key(
                     store.as_ref(),
                     &row,
                     "key.replaced_by_owner",
-                    &tenant,
+                    &format!("user:{user}"),
                     json!({ "revoked": "all active keys" }),
                 )
                 .await;
@@ -961,6 +932,9 @@ async fn rotate_instance_key(
                 &format!("get instance: {e}"),
             ),
         },
+        Ok(false) if !matches!(ctx.users.auth_epoch(&user).await, Ok(Some(e)) if e == epoch) => {
+            *err(StatusCode::CONFLICT, ACCOUNT_CHANGED)
+        }
         Ok(false) => *err(StatusCode::NOT_FOUND, "instance not found"),
         Err(e) => *err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -992,7 +966,7 @@ async fn set_instance_status(
         );
     }
     match store
-        .update_instance(&tenant, &id, None, Some(&body.status))
+        .update_instance(&tenant, &id, None, Some(&body.status), None)
         .await
     {
         Ok(true) => match store.get_instance(&tenant, &id).await {
@@ -1045,6 +1019,10 @@ pub struct MachineTokenBody {
     /// Which active key signed; without it every active key is tried.
     #[serde(default)]
     pub key_id: Option<String>,
+    /// RFC 8707: a service DID. The token's `aud` becomes that DID, and the
+    /// statement must be `agentid-token-exchange/v2\ndid\nresource\nexp`.
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 #[cfg(feature = "auth-jwt")]
@@ -1054,26 +1032,54 @@ struct MachineTokenClaims {
     iss: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     aud: Option<String>,
-    tenant_id: String,
+    /// Left out of service-scoped tokens: the service needs only `sub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tenant_id: Option<String>,
     instance_id: String,
     blueprint_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     grants: Vec<String>,
     /// The key that proved possession; checked on every request so a
     /// rotated or revoked key's tokens stop working at once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_key: Option<String>,
+    /// RFC 8693 actor chain for delegated tokens, outermost first. Reserved
+    /// for biscuit delegation; nothing issues it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    act: Option<Value>,
+    /// Service-audience only: see [`crate::agent_lifecycle::accountable`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    act_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tenant_owner: Option<String>,
     iat: u64,
     exp: u64,
 }
 
 #[cfg(feature = "auth-jwt")]
-fn parse_statement(statement: &str, did: &str, now: i64) -> Result<(), Box<Response>> {
+fn parse_statement(
+    statement: &str,
+    did: &str,
+    resource: Option<&str>,
+    now: i64,
+) -> Result<(), Box<Response>> {
     let invalid = || err(StatusCode::BAD_REQUEST, "statement is invalid or expired");
     let lines: Vec<&str> = statement.split('\n').collect();
-    if lines.len() != 3 || lines[0] != TOKEN_STATEMENT_PREFIX || lines[1] != did {
-        return Err(invalid());
-    }
-    let exp: i64 = lines[2].trim().parse().map_err(|_| invalid())?;
+    let exp_line = match resource {
+        None if lines.len() == 3 && lines[0] == TOKEN_STATEMENT_PREFIX && lines[1] == did => {
+            lines[2]
+        }
+        Some(r)
+            if lines.len() == 4
+                && lines[0] == crate::agent_lifecycle::audience::STATEMENT_V2_PREFIX
+                && lines[1] == did
+                && lines[2] == r =>
+        {
+            lines[3]
+        }
+        _ => return Err(invalid()),
+    };
+    let exp: i64 = exp_line.trim().parse().map_err(|_| invalid())?;
     if exp <= now || exp > now + STATEMENT_MAX_SKEW_SECS {
         return Err(invalid());
     }
@@ -1088,6 +1094,7 @@ struct ExchangeOutcome {
     tenant_id: String,
     instance_id: String,
     key_id: String,
+    expires_in: i64,
 }
 
 #[cfg(feature = "auth-jwt")]
@@ -1130,20 +1137,42 @@ async fn exchange_machine_token(
     signature_b64: &str,
     now: i64,
 ) -> Result<ExchangeOutcome, Box<Response>> {
-    exchange_with_key(store, jwt, did, statement, signature_b64, None, now).await
+    let proof = Proof {
+        did,
+        statement,
+        signature_b64,
+        key_id: None,
+        resource: None,
+    };
+    exchange_with_key(store, None, None, jwt, &proof, now).await
+}
+
+#[cfg(feature = "auth-jwt")]
+struct Proof<'a> {
+    did: &'a str,
+    statement: &'a str,
+    signature_b64: &'a str,
+    key_id: Option<&'a str>,
+    resource: Option<&'a str>,
 }
 
 #[cfg(feature = "auth-jwt")]
 async fn exchange_with_key(
     store: &dyn AgentIdentityStore,
+    console: Option<&dyn crate::console::ConsoleStore>,
+    z: crate::agent_lifecycle::audience::Grants<'_>,
     jwt: &crate::jwt::JwtConfig,
-    did: &str,
-    statement: &str,
-    signature_b64: &str,
-    key_id: Option<&str>,
+    proof: &Proof<'_>,
     now: i64,
 ) -> Result<ExchangeOutcome, Box<Response>> {
-    parse_statement(statement, did, now)?;
+    let Proof {
+        did,
+        statement,
+        signature_b64,
+        key_id,
+        resource,
+    } = *proof;
+    parse_statement(statement, did, resource, now)?;
     let instance = store
         .get_instance_by_did(did)
         .await
@@ -1169,10 +1198,9 @@ async fn exchange_with_key(
             &format!("lookup keys: {e}"),
         )
     })?;
-    let key_id =
-        crate::agent_lifecycle::proof::verifying_key(&keys, key_id, statement, signature_b64)?
-            .key_id
-            .clone();
+    let key =
+        crate::agent_lifecycle::proof::verifying_key(&keys, key_id, statement, signature_b64)?;
+    let key_id = key.key_id.clone();
 
     let blueprint = store
         .get_blueprint(&instance.tenant_id, &instance.blueprint_id)
@@ -1190,18 +1218,54 @@ async fn exchange_with_key(
             )
         })?;
 
+    let cap = match resource {
+        Some(r) => crate::agent_lifecycle::audience::authorize(store, z, &instance, r).await?,
+        None => None,
+    };
     let now_u = now.max(0) as u64;
+    let mut exp = now_u + MACHINE_TOKEN_TTL_SECS as u64;
+    if let Some(cap) = cap {
+        if cap <= now as f64 {
+            return Err(crate::agent_lifecycle::audience::invalid_target());
+        }
+        exp = exp.min(cap as u64);
+    }
+    let accountable = match resource {
+        Some(_) => crate::agent_lifecycle::accountable::accountable(
+            console,
+            &instance,
+            key.added_by.as_deref(),
+        )
+        .await
+        .map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("lookup owners: {e}"),
+            )
+        })?,
+        None => Default::default(),
+    };
     let claims = MachineTokenClaims {
         sub: did.to_string(),
         iss: jwt.issuer(),
-        aud: jwt.audience().into_iter().next(),
-        tenant_id: instance.tenant_id.clone(),
+        aud: match resource {
+            Some(r) => Some(r.to_string()),
+            None => jwt.audience().into_iter().next(),
+        },
+        tenant_id: resource.is_none().then(|| instance.tenant_id.clone()),
         instance_id: instance.id.clone(),
         blueprint_id: instance.blueprint_id.clone(),
-        grants: blueprint.grants.clone(),
+        grants: if resource.is_none() {
+            blueprint.grants.clone()
+        } else {
+            Vec::new()
+        },
         agent_key: Some(key_id.clone()),
+        act: None,
+        act_for: accountable.act_for,
+        tenant_owner: accountable.tenant_owner,
         iat: now_u,
-        exp: now_u + MACHINE_TOKEN_TTL_SECS as u64,
+        exp,
     };
     let token = jwt.issue(&claims).map_err(|_| {
         err(
@@ -1215,6 +1279,7 @@ async fn exchange_with_key(
         tenant_id: instance.tenant_id,
         instance_id: instance.id,
         key_id,
+        expires_in: exp as i64 - now_u as i64,
     })
 }
 
@@ -1232,17 +1297,18 @@ async fn exchange_token(
         None => return *err(StatusCode::SERVICE_UNAVAILABLE, "jwt issuer not configured"),
     };
     let now = now_secs() as i64;
-    match exchange_with_key(
-        store.as_ref(),
-        jwt,
-        &body.did,
-        &body.statement,
-        &body.signature,
-        body.key_id.as_deref(),
-        now,
-    )
-    .await
-    {
+    let proof = Proof {
+        did: &body.did,
+        statement: &body.statement,
+        signature_b64: &body.signature,
+        key_id: body.key_id.as_deref(),
+        resource: body.resource.as_deref(),
+    };
+    #[cfg(feature = "auth-zanzibar")]
+    let z = ctx.zanzibar.as_deref();
+    #[cfg(not(feature = "auth-zanzibar"))]
+    let z = None;
+    match exchange_with_key(store.as_ref(), ctx.console.as_deref(), z, jwt, &proof, now).await {
         Ok(out) => {
             if let Some(console) = ctx.console.as_deref()
                 && !matches!(
@@ -1263,7 +1329,7 @@ async fn exchange_token(
             Json(json!({
                 "access_token": out.token,
                 "token_type": "Bearer",
-                "expires_in": MACHINE_TOKEN_TTL_SECS,
+                "expires_in": out.expires_in,
                 "did": body.did,
                 "grants": out.grants,
             }))
@@ -1284,48 +1350,15 @@ async fn exchange_token(
 }
 
 #[cfg(feature = "auth-jwt")]
-#[derive(Debug, Deserialize)]
-pub struct CardSignatureBody {
-    pub did: String,
-    /// `agentid-card/v1` + newline + did + newline + compact card JSON
-    /// + newline + exp. The instance key signs this exact statement.
-    pub statement: String,
-    pub signature: String,
-}
-
-#[cfg(feature = "auth-jwt")]
-fn parse_card_statement<'a>(
-    statement: &'a str,
-    did: &str,
-    now: i64,
-) -> Result<&'a str, Box<Response>> {
-    let invalid = || err(StatusCode::BAD_REQUEST, "statement is invalid or expired");
-    let mut lines = statement.split('\n');
-    if lines.next() != Some(CARD_STATEMENT_PREFIX) || lines.next() != Some(did) {
-        return Err(invalid());
-    }
-    let card_json = lines.next().ok_or_else(invalid)?;
-    let exp: i64 = lines
-        .next()
-        .ok_or_else(invalid)?
-        .trim()
-        .parse()
-        .map_err(|_| invalid())?;
-    if lines.next().is_some() || exp <= now || exp > now + STATEMENT_MAX_SKEW_SECS {
-        return Err(invalid());
-    }
-    Ok(card_json)
-}
+pub use crate::agent_lifecycle::card::CardSignatureBody;
 
 #[cfg(feature = "auth-jwt")]
 async fn submit_card_signature(
     store: &dyn AgentIdentityStore,
     did: &str,
-    statement: &str,
+    protected: &str,
     signature_b64: &str,
-    now: i64,
 ) -> Result<Value, Box<Response>> {
-    let embedded = parse_card_statement(statement, did, now)?;
     let instance = store
         .get_instance_by_did(did)
         .await
@@ -1340,21 +1373,20 @@ async fn submit_card_signature(
         return Err(err(StatusCode::FORBIDDEN, "agent instance is not active"));
     }
     let (blueprint, profile, keys) = card_parts(store, &instance).await?;
-    let current = serde_json::to_string(&agent_card_for(&instance, &blueprint, profile.as_ref()))
-        .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "card unavailable"))?;
-    if current != embedded {
-        return Err(err(
+    let current = agent_card_for(&instance, &blueprint, profile.as_ref());
+    crate::agent_lifecycle::card::verify_card_jws(did, &current, protected, signature_b64, &keys)
+        .map_err(|_| {
+        err(
             StatusCode::BAD_REQUEST,
-            "card changed since signing; refetch and re-sign",
-        ));
-    }
-    crate::agent_lifecycle::proof::verifying_key(&keys, None, statement, signature_b64)?;
+            "signature does not verify over the current card; refetch and re-sign",
+        )
+    })?;
     store
         .set_card_signature(
             &instance.tenant_id,
             &instance.id,
             signature_b64.trim(),
-            statement,
+            protected,
         )
         .await
         .map_err(|e| {
@@ -1363,16 +1395,9 @@ async fn submit_card_signature(
                 &format!("store card signature: {e}"),
             )
         })?;
-    let stored = store
-        .get_instance_by_did(did)
-        .await
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &format!("lookup instance: {e}"),
-            )
-        })?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "agent not found"))?;
+    let mut stored = instance;
+    stored.card_signature = Some(signature_b64.trim().to_string());
+    stored.card_statement = Some(protected.to_string());
     Ok(signed_agent_card(
         &stored,
         &blueprint,
@@ -1390,16 +1415,7 @@ async fn post_card_signature(
         Ok(s) => s,
         Err(r) => return *r,
     };
-    let now = now_secs() as i64;
-    match submit_card_signature(
-        store.as_ref(),
-        &body.did,
-        &body.statement,
-        &body.signature,
-        now,
-    )
-    .await
-    {
+    match submit_card_signature(store.as_ref(), &body.did, &body.protected, &body.signature).await {
         Ok(card) => Json(card).into_response(),
         Err(r) => *r,
     }
@@ -1443,6 +1459,12 @@ async fn install_subscription(
         Some(inst) if inst.status == "active" => inst,
         _ => return Err(err(StatusCode::NOT_FOUND, "service not found")),
     };
+    let profile = store.get_profile(&service.id).await.ok().flatten();
+    if crate::agent_lifecycle::profile::effective_kind(profile.as_ref())
+        != crate::agent_lifecycle::profile::KIND_SERVICE
+    {
+        return Err(err(StatusCode::NOT_FOUND, "service not found"));
+    }
     let limits = limits.unwrap_or_else(|| json!({}));
     if !limits.is_object() {
         return Err(err(StatusCode::BAD_REQUEST, "limits must be a JSON object"));
@@ -1748,6 +1770,7 @@ mod tests {
             card_signature: None,
             card_statement: None,
             custody: "client".to_string(),
+            enrolled_by: None,
             created_at: 2.0,
         }
     }
@@ -1940,17 +1963,14 @@ mod tests {
     }
 
     #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
-    fn signed_card_statement(
-        key: &ed25519_dalek::SigningKey,
-        did: &str,
-        card_json: &str,
-        exp: i64,
-    ) -> (String, String) {
+    fn card_jws(key: &ed25519_dalek::SigningKey, kid: &str, card: &Value) -> (String, String) {
         use ed25519_dalek::Signer;
-        let statement = format!("{CARD_STATEMENT_PREFIX}\n{did}\n{card_json}\n{exp}");
-        let sig = key.sign(statement.as_bytes());
+        let protected = data_encoding::BASE64URL_NOPAD
+            .encode(json!({ "alg": "EdDSA", "kid": kid }).to_string().as_bytes());
+        let input = crate::agent_lifecycle::card::signing_input(&protected, card);
+        let sig = key.sign(input.as_bytes());
         (
-            statement,
+            protected,
             data_encoding::BASE64URL_NOPAD.encode(&sig.to_bytes()),
         )
     }
@@ -1998,13 +2018,28 @@ mod tests {
             .verify::<MachineTokenClaims>(&out.token)
             .expect("verify minted token");
         assert_eq!(data.claims.sub, did);
-        assert_eq!(data.claims.tenant_id, "usr_a");
+        assert_eq!(data.claims.tenant_id.as_deref(), Some("usr_a"));
         assert_eq!(data.claims.instance_id, "inst_x");
         assert_eq!(data.claims.grants, out.grants);
         assert_eq!(
             data.claims.exp - data.claims.iat,
             MACHINE_TOKEN_TTL_SECS as u64
         );
+    }
+
+    #[tokio::test]
+    async fn without_a_console_the_tenant_is_its_founders_alone() {
+        use crate::agent_lifecycle::accountable::accountable;
+        let mut inst = instance("inst_x", "bpt_x", "usr_a", "abc123def456");
+        inst.enrolled_by = Some("usr_b".to_string());
+        let found = accountable(None, &inst, Some("usr_b")).await.unwrap();
+        assert_eq!(found.act_for, None, "only the founder owns the tenant");
+        assert_eq!(found.tenant_owner.as_deref(), Some("usr_a"));
+        inst.enrolled_by = Some("usr_a".to_string());
+        let found = accountable(None, &inst, Some("usr_a")).await.unwrap();
+        assert_eq!(found.act_for.as_deref(), Some("usr_a"));
+        let found = accountable(None, &inst, Some("usr_b")).await.unwrap();
+        assert_eq!(found.act_for, None, "a key the founder did not add");
     }
 
     #[cfg(all(feature = "backend-sqlite", feature = "auth-jwt"))]
@@ -2067,13 +2102,13 @@ mod tests {
         let new_key = data_encoding::BASE64URL_NOPAD.encode(&[9u8; 32]);
         assert!(
             !store
-                .update_instance("usr_b", "inst_a", Some(&new_key), None)
+                .update_instance("usr_b", "inst_a", Some(&new_key), None, None)
                 .await
                 .expect("cross-tenant update")
         );
         assert!(
             store
-                .update_instance("usr_a", "inst_a", Some(&new_key), None)
+                .update_instance("usr_a", "inst_a", Some(&new_key), None, None)
                 .await
                 .expect("rotate")
         );
@@ -2088,7 +2123,7 @@ mod tests {
 
         assert!(
             store
-                .update_instance("usr_a", "inst_a", None, Some("revoked"))
+                .update_instance("usr_a", "inst_a", None, Some("revoked"), None)
                 .await
                 .expect("revoke")
         );
@@ -2101,7 +2136,7 @@ mod tests {
         assert_eq!(got.public_key, new_key);
         assert!(
             !store
-                .update_instance("usr_a", "missing", Some(&new_key), None)
+                .update_instance("usr_a", "missing", Some(&new_key), None, None)
                 .await
                 .expect("missing update")
         );
@@ -2115,7 +2150,7 @@ mod tests {
         let pub9 = data_encoding::BASE64URL_NOPAD.encode(&rotated.verifying_key().to_bytes());
         assert!(
             store
-                .update_instance("usr_a", "inst_x", Some(&pub9), None)
+                .update_instance("usr_a", "inst_x", Some(&pub9), None, None)
                 .await
                 .expect("rotate")
         );
@@ -2328,7 +2363,7 @@ mod tests {
         assert_eq!(doc["id"], json!("did:web:agentid.rs:usr_a:abc123def456"));
 
         store
-            .update_instance("usr_a", "inst_a", None, Some("revoked"))
+            .update_instance("usr_a", "inst_a", None, Some("revoked"), None)
             .await
             .expect("revoke");
         let err = resolve_did_document(&store, "usr_a", "abc123def456")
@@ -2354,23 +2389,30 @@ mod tests {
         assert_eq!(card["name"], json!("Paul"));
         assert_ne!(card["name"], json!("abc123def456"));
         assert_eq!(card["description"], json!("claude-code"));
-        assert_eq!(card["skills"], json!([{ "id": "work", "name": "work" }]));
-        assert_eq!(card["capabilities"]["transport"], json!("mcp"));
-        assert_eq!(card["supportedInterfaces"][0]["type"], json!("mcp"));
         assert_eq!(
-            card["supportedInterfaces"][1],
-            json!({
+            card["skills"],
+            json!([{ "id": "work", "name": "work", "description": "work", "tags": [] }])
+        );
+        assert_eq!(
+            card["supportedInterfaces"],
+            json!([{
                 "url": "https://agentid.rs/usr_a/abc123def456/a2a",
                 "protocolBinding": "JSONRPC",
                 "protocolVersion": "1.0",
-            })
+            }])
         );
         assert_eq!(card["capabilities"]["pushNotifications"], json!(true));
         assert_eq!(card["capabilities"]["streaming"], json!(false));
+        assert!(card["capabilities"].get("transport").is_none());
+        assert!(card.get("extensions").is_none());
+        let did_ext = &card["capabilities"]["extensions"][1];
+        assert_eq!(did_ext["uri"], json!("https://agentid.rs/ext/did/v1"));
         assert_eq!(
-            card["extensions"]["did"],
+            did_ext["params"]["did"],
             json!("did:web:agentid.rs:usr_a:abc123def456")
         );
+        assert_eq!(did_ext["params"]["transport"], json!("mcp"));
+        assert!(card.get("iconUrl").is_none());
         assert!(card.get("signatures").is_none());
     }
 
@@ -2386,7 +2428,7 @@ mod tests {
         assert!(card.get("signatures").is_none());
 
         store
-            .update_instance("usr_a", "inst_a", None, Some("revoked"))
+            .update_instance("usr_a", "inst_a", None, Some("revoked"), None)
             .await
             .expect("revoke");
         let err = resolve_agent_card(&store, "usr_a", "abc123def456")
@@ -2407,50 +2449,54 @@ mod tests {
     #[tokio::test]
     async fn card_signature_submission_flow() {
         let (store, _jwt, signing, did) = exchange_fixture("active").await;
-        let now = now_secs() as i64;
         let card0 = resolve_agent_card(&store, "usr_a", "abc123def456")
             .await
             .expect("unsigned card resolves");
-        let card_json = serde_json::to_string(&card0).expect("card json");
+        let kid = format!("{did}#key-1");
 
         let wrong = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-        let (stmt, sig) = signed_card_statement(&wrong, &did, &card_json, now + 120);
-        let err = submit_card_signature(&store, &did, &stmt, &sig, now)
+        let (protected, sig) = card_jws(&wrong, &kid, &card0);
+        let err = submit_card_signature(&store, &did, &protected, &sig)
             .await
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 
-        let (stmt, sig) = signed_card_statement(&signing, &did, &card_json, now - 10);
-        let err = submit_card_signature(&store, &did, &stmt, &sig, now)
+        let (protected, sig) = card_jws(&signing, &format!("{did}#key-9"), &card0);
+        let err = submit_card_signature(&store, &did, &protected, &sig)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST, "unknown kid");
+
+        let mut tampered = card0.clone();
+        tampered["name"] = json!("Paull");
+        let (protected, sig) = card_jws(&signing, &kid, &tampered);
+        let err = submit_card_signature(&store, &did, &protected, &sig)
             .await
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 
-        let tampered = card_json.replace("Paul", "Paull");
-        let (stmt, sig) = signed_card_statement(&signing, &did, &tampered, now + 120);
-        let err = submit_card_signature(&store, &did, &stmt, &sig, now)
-            .await
-            .unwrap_err();
-        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
-
-        let (stmt, sig) = signed_card_statement(&signing, &did, &card_json, now + 120);
-        let signed = submit_card_signature(&store, &did, &stmt, &sig, now)
+        let (protected, sig) = card_jws(&signing, &kid, &card0);
+        let signed = submit_card_signature(&store, &did, &protected, &sig)
             .await
             .expect("valid signature accepted");
-        assert_eq!(signed["signatures"][0]["signature"], json!(sig));
         assert_eq!(
-            signed["signatures"][0]["key_id"],
-            json!(format!("{did}#key-1"))
+            signed["signatures"],
+            json!([{ "protected": protected, "signature": sig }])
         );
 
         let resolved = resolve_agent_card(&store, "usr_a", "abc123def456")
             .await
             .expect("signed card resolves");
         assert_eq!(resolved["signatures"][0]["signature"], json!(sig));
+        let (_, resigned) = card_jws(&signing, &kid, &resolved);
+        assert_eq!(
+            resigned, sig,
+            "signatures are excluded from the signing input"
+        );
 
         let new_key = data_encoding::BASE64URL_NOPAD.encode(&wrong.verifying_key().to_bytes());
         store
-            .update_instance("usr_a", "inst_x", Some(&new_key), None)
+            .update_instance("usr_a", "inst_x", Some(&new_key), None, None)
             .await
             .expect("rotate key");
         let rotated = store
@@ -2471,6 +2517,15 @@ mod tests {
         let mut svc = instance("inst_svc", "bpt_a", "usr_b", "peg000000001");
         svc.did = "did:web:agentid.rs:usr_b:peg000000001".to_string();
         store.create_instance(&svc).await.expect("service instance");
+        use crate::store::lifecycle::AgentLifecycleStore;
+        let kind = crate::store::lifecycle::ProfileUpdate {
+            kind: Some("service".to_string()),
+            ..Default::default()
+        };
+        store
+            .patch_profile(&svc.id, &svc.tenant_id, &kind, 0.0)
+            .await
+            .expect("service kind");
         (store, svc)
     }
 

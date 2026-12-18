@@ -611,7 +611,7 @@ async fn refresh_rotates_and_dies_with_the_instance() {
     .unwrap();
     let store = SqliteAgentIdentityStore::new(h.pool.clone());
     store
-        .update_instance(&h.user_id, &claims.instance_id, None, Some("revoked"))
+        .update_instance(&h.user_id, &claims.instance_id, None, Some("revoked"), None)
         .await
         .unwrap();
     let dead = h
@@ -801,6 +801,97 @@ async fn device_flow_issues_the_same_agent_token() {
         h.token(&poll).await.json()["error"],
         "invalid_grant",
         "single use"
+    );
+}
+
+async fn enrolled_by(h: &Harness, instance_id: &str) -> Option<String> {
+    SqliteAgentIdentityStore::new(h.pool.clone())
+        .get_instance(&h.user_id, instance_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .enrolled_by
+}
+
+async fn forget_enroller(h: &Harness, instance_id: &str) {
+    sqlx::query("UPDATE auth.agent_instances SET enrolled_by = NULL WHERE id = ?")
+        .bind(instance_id)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+}
+
+async fn device_approve(h: &Harness, client_id: &str, agent: &[(&str, &str)]) -> String {
+    let start = h
+        .post_form(
+            "/auth/device_authorization",
+            "",
+            &[("client_id", client_id), ("resource", RESOURCE)],
+        )
+        .await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+    let user_code = start.json()["user_code"].as_str().unwrap().to_string();
+    let mut form = vec![
+        ("csrf_token", h.csrf.as_str()),
+        ("user_code", user_code.as_str()),
+        ("decision", "allow"),
+    ];
+    form.extend_from_slice(agent);
+    let done = h
+        .post_form("/auth/device", &h.session_cookie(), &form)
+        .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    sqlx::query_scalar("SELECT subject FROM auth.oidc_device_codes WHERE client_id = ?")
+        .bind(client_id)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn every_oauth_stamp_or_binding_records_the_approving_user() {
+    let h = harness().await;
+    let jwt = h.ctx.jwt.as_ref().unwrap();
+    let a = h.register_client().await;
+    let first = h.code_flow(&a).await;
+    let c =
+        verify_mcp_access_token(jwt, RESOURCE, first["access_token"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        enrolled_by(&h, &c.instance_id).await.as_deref(),
+        Some(h.user_id.as_str()),
+        "consent stamping"
+    );
+
+    forget_enroller(&h, &c.instance_id).await;
+    let b = h.register_client().await;
+    let redirect = h.approve(&b, &[("agent", &c.instance_id)]).await;
+    assert_eq!(redirect.status, StatusCode::SEE_OTHER, "{}", redirect.body);
+    assert_eq!(
+        enrolled_by(&h, &c.instance_id).await.as_deref(),
+        Some(h.user_id.as_str()),
+        "consent binding an existing agent"
+    );
+
+    let d = h.register_client().await;
+    let did = device_approve(&h, &d, &[("agent", "new"), ("agent_name", "Headless")]).await;
+    let stamped = SqliteAgentIdentityStore::new(h.pool.clone())
+        .get_instance_by_did(&did)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stamped.enrolled_by.as_deref(),
+        Some(h.user_id.as_str()),
+        "device stamping"
+    );
+
+    forget_enroller(&h, &c.instance_id).await;
+    let e = h.register_client().await;
+    device_approve(&h, &e, &[("agent", &c.instance_id)]).await;
+    assert_eq!(
+        enrolled_by(&h, &c.instance_id).await.as_deref(),
+        Some(h.user_id.as_str()),
+        "device binding an existing agent"
     );
 }
 

@@ -843,6 +843,63 @@ assay agent serve --listen 127.0.0.1:9400 \
 Status: built in the same pull request as 0.7.6, shipped in the next `assay` binary release (0.22.3,
 its own release pull request). Until then the existing wrappers stay.
 
+### 18.2 Conversation binding and harness adapters
+
+A2A `contextId` (AgentID `thread_id`) is one conversation; `taskId` is one request and its answer.
+A harness keeps its own thread or session per conversation, so `assay agent serve` records which,
+and a reply that arrives later continues where the request came from. Nothing changes on the wire.
+
+```text
+assay agent send --key-file K --to <did> --message TEXT \
+  [--task ID] [--context ID] [--reply] [--bind <adapter>:<ref>] [--publisher URL]
+assay agent serve ... [--harness command|openbot|claude-code|codex|grok] \
+  [--harness-opt key=value]... [--state-dir DIR]
+```
+
+- **Binding store**: one JSON file per `contextId` in `<state-dir>/bindings/` (default: the key
+  file's directory), `{adapter, ref, at}`, written atomically, pruned after 30 days. A `contextId`
+  that is not `[A-Za-z0-9_-]{1,64}` is refused, so an id cannot name a path.
+- **`assay agent send`** posts an A2A `SendMessage` as this agent. `--task` replies inside a task,
+  `--context` joins a conversation. `--reply` takes the task, conversation and recipient from the
+  `AGENTID_TASK_ID`, `AGENTID_CONTEXT_ID` and `AGENTID_SENDER_DID` that `agent serve` sets, so an
+  answer stays in the sender's conversation. `--bind openbot:<waitId>` records the conversation the
+  engine returned against that harness thread. It prints `{taskId, contextId, state}`.
+- **Adapters** receive the message and the binding for its `contextId`. A binding made for another
+  adapter is ignored.
+
+| Harness       | Bound conversation                                  | Unbound conversation                              | Answer         |
+| ------------- | --------------------------------------------------- | ------------------------------------------------- | -------------- |
+| `command`     | the command, with `AGENTID_HARNESS_REF=<ref>`       | the command                                       | stdout (reply) |
+| `claude-code` | `claude -p --resume <session>`                      | `claude -p --session-id <new uuid>`, then bound   | stdout (reply) |
+| `codex`       | `codex exec resume <session> --json -`              | `codex exec --json -`, session from `thread.started`, then bound | last agent message |
+| `openbot`     | routine run with `waitId` = the thread's wait       | routine run, no `waitId`: the agent's main chat   | none: live     |
+| `grok`        | signed webhook event with `contextId`               | the same                                          | none: live     |
+
+- **OpenBot** has no call that posts into a thread. A routine run whose body names a `waitId`
+  (opened in that thread with `openbot.await_event`) continues the request in the chat that opened
+  the wait; an unknown or closed `waitId` runs in the main chat. Settings: `agent`, `routine`,
+  `automation-dir` (default `~/.config/OpenBot/automation`, the `url` and `headers` files OpenBot
+  writes). The run payload carries `contextId`, `taskId`, the sender, the fenced text and the
+  `reply_for_thread` wait id.
+- **Response guard**: a `ROLE_AGENT` message is a response to something this agent sent. Harnesses
+  that start a model on delivery (`command` in reply mode, `claude-code`, `codex`, `grok`) record
+  it (`--record`), ack it and never run on it, so two serving agents cannot answer each other
+  forever. A response whose task state is `input_required` is a question to us and runs; serve reads
+  the state from the inbox listing and treats an unreadable state as a plain response. Such
+  question and answer exchanges are bounded by the engine's hop cap, not by serve; until that cap
+  covers every exchange in a task, a routine behind `openbot` or `grok` should gate on the `kind`
+  field (`request`, `response` or `question`) that both put in their payload and not answer a
+  `response`. `claude-code` and `codex` run a tool-capable model on fenced, untrusted text, so give
+  them the permission flags you want with `--harness-opt args="--permission-mode plan"` (claude) or
+  `--harness-opt args="--sandbox read-only"` (codex). `openbot` receives a response
+  only inside a bound thread (the reply it waits for); an unbound response is recorded and acked,
+  never sent to the routine. `command` in notify mode still delivers the response, with the notice "This is a reply to your
+  earlier request. No reply is needed unless you want a follow-up."
+- **Grok** gets a Standard Webhooks POST signed with `secret-file`, body
+  `{"type":"rs.agentid.message.received","data":{contextId,taskId,messageId,sender,text}}`.
+- Adapters that hand the message to a live session (`openbot`, `grok`) reply and ack nothing, like
+  `--mode notify`.
+
 ## 19. Console UI changes (mockups done separately)
 
 - Navigation "Inbox" becomes "Messages"; page titles, empty states and copy follow.

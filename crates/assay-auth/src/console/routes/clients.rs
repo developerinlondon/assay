@@ -49,13 +49,29 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .as_ref()
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, "OAuth is not configured"))?
         .clients;
+    let seen = match ctx.console.as_ref() {
+        Some(store) => store
+            .last_seen(&owner.tenant_id)
+            .await
+            .map_err(|e| internal("last seen", e))?,
+        None => Vec::new(),
+    };
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for c in &rows {
-        let name = clients
+        let client = clients
             .get(&c.client_id)
             .await
-            .map_err(|e| internal("look up client", e))?
-            .map(|client| client.name);
+            .map_err(|e| internal("look up client", e))?;
+        let scopes = client
+            .as_ref()
+            .map(|cl| cl.default_scopes.clone())
+            .unwrap_or_default();
+        let name = client.map(|client| client.name);
+        let last_used_at = c
+            .instance_id
+            .as_deref()
+            .and_then(|id| seen.iter().find(|s| s.instance_id == id))
+            .map(|s| s.last_seen_at);
         let agent = match c.instance_id.as_deref() {
             Some(id) => identity
                 .get_instance(&owner.tenant_id, id)
@@ -72,6 +88,8 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
             "live": c.live,
             "connected_at": c.created_at,
             "updated_at": c.updated_at,
+            "scopes": scopes,
+            "last_used_at": last_used_at,
         }));
     }
     let live_metadata_clients = rows.iter().filter(|c| c.live && c.kind == "cimd").count();

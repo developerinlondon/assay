@@ -8,7 +8,11 @@
     feature = "auth-zanzibar"
 ))]
 
+#[path = "console/audit_view.rs"]
+mod audit_view;
 mod common;
+#[path = "console/grant_flows.rs"]
+mod grant_flows;
 #[path = "console/harness.rs"]
 mod harness;
 #[path = "lifecycle/lab.rs"]
@@ -131,8 +135,19 @@ async fn grants_never_name_another_tenants_object_or_subject() {
     );
     assert_eq!(
         grant(&l, Auth::Session(OWNER), &on(&mine.did), &on(&theirs.did)).await,
+        StatusCode::CREATED,
+        "a foreign agent may hold message_send on one of ours"
+    );
+    assert_eq!(
+        grant(
+            &l,
+            Auth::Session(OWNER),
+            &on(&mine.did),
+            &format!("user:{STRANGER}")
+        )
+        .await,
         StatusCode::BAD_REQUEST,
-        "subject in another tenant"
+        "no other foreign subject"
     );
     assert_eq!(
         grant(&l, Auth::Session(OWNER), &on(&mine.did), &on(&other.did)).await,
@@ -160,10 +175,12 @@ async fn grants_never_name_another_tenants_object_or_subject() {
     let theirs_list = l
         .call("GET", "/api/grants", Auth::Session(STRANGER), None)
         .await;
-    assert_eq!(
-        theirs_list.body["grants"],
-        json!([]),
-        "B lists none of A's grants"
+    let theirs_grants = theirs_list.body["grants"].as_array().unwrap();
+    assert!(
+        theirs_grants
+            .iter()
+            .all(|g| g["direction"] == "out" && g["subject"] == on(&theirs.did).as_str()),
+        "B sees only what its own agent may do: {theirs_grants:?}"
     );
 
     let r = l
@@ -310,8 +327,8 @@ async fn an_agent_request_waits_for_its_own_owner() {
     let foreign = request(&l, &token, &agent_subject(&theirs.did)).await;
     assert_eq!(
         foreign.status,
-        StatusCode::BAD_REQUEST,
-        "cannot ask across tenants"
+        StatusCode::CREATED,
+        "a cross-tenant request goes to the other owner"
     );
 
     let r = request(&l, &token, &agent_subject(&mine.did)).await;
@@ -338,7 +355,13 @@ async fn an_agent_request_waits_for_its_own_owner() {
     let stranger_view = l
         .call("GET", "/api/grants/requests", Auth::Session(STRANGER), None)
         .await;
-    assert_eq!(stranger_view.body["requests"], json!([]));
+    let theirs_only = stranger_view.body["requests"].as_array().unwrap();
+    assert_eq!(
+        theirs_only.len(),
+        1,
+        "only the request aimed at B's own agent"
+    );
+    assert_eq!(theirs_only[0]["object"], agent_subject(&theirs.did));
 
     let path = format!("/api/grants/requests/{id}/approve");
     let r = l.call("POST", &path, Auth::Session(STRANGER), None).await;
@@ -350,6 +373,19 @@ async fn an_agent_request_waits_for_its_own_owner() {
     assert!(!may_message(&l, &mine.did, sender.clone()).await);
 
     let r = l.call("POST", &path, Auth::Session(OWNER), None).await;
+    assert_eq!(
+        r.status,
+        StatusCode::BAD_REQUEST,
+        "approve states days or permanent"
+    );
+    let r = l
+        .call(
+            "POST",
+            &path,
+            Auth::Session(OWNER),
+            Some(json!({ "days": 30 })),
+        )
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     assert_eq!(r.body["status"], "approved");
     assert!(may_message(&l, &mine.did, sender).await);
@@ -422,6 +458,13 @@ async fn grant_changes_are_audited_for_their_tenant_only() {
 async fn a_subscriber_grants_and_sees_only_its_own_principals_on_a_service() {
     let l = console_lab().await;
     let service = l.agent(STRANGER, "svc", 4).await;
+    l.call(
+        "PATCH",
+        &format!("/api/agent-instances/{}", service.id),
+        Auth::Session(STRANGER),
+        Some(json!({ "kind": "service" })),
+    )
+    .await;
     let theirs = l.agent(STRANGER, "eve", 2).await;
     let mine = l.agent(OWNER, "ada", 1).await;
     let object = format!("agentid_service:{}", service.did);
@@ -617,6 +660,13 @@ async fn a_lone_group_cannot_join_itself() {
 async fn a_revoked_subscription_allows_no_new_consumer_grant() {
     let l = console_lab().await;
     let service = l.agent(STRANGER, "svc", 4).await;
+    l.call(
+        "PATCH",
+        &format!("/api/agent-instances/{}", service.id),
+        Auth::Session(STRANGER),
+        Some(json!({ "kind": "service" })),
+    )
+    .await;
     let mine = l.agent(OWNER, "ada", 1).await;
     let (tenant, slug) = lab::did_parts(&service.did);
     let id = l

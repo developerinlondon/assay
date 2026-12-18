@@ -114,6 +114,7 @@ async fn a_revoked_agent_key_is_refused_by_the_bitwarden_api() {
             card_signature: None,
             card_statement: None,
             custody: "client".to_string(),
+            enrolled_by: None,
             created_at: 1.0,
         })
         .await

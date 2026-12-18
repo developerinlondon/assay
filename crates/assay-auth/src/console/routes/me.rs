@@ -49,16 +49,24 @@ pub async fn sessions(
         async {
             let owner = me(&ctx, &keys, &headers).await?;
             let current = owner.session_id().map(handle);
+            let metas = console_store(&ctx)?
+                .session_meta(&owner.tenant_id)
+                .await
+                .map_err(|e| internal("session meta", e))?;
             let rows: Vec<_> = live_sessions(&ctx, &owner.tenant_id)
                 .await?
                 .iter()
                 .map(|s| {
                     let id = handle(&s.id);
+                    let meta = metas.iter().find(|m| m.session_id == s.id);
                     json!({
                         "id": id,
                         "created_at": s.created_at,
                         "expires_at": s.expires_at,
                         "current": current.as_deref() == Some(id.as_str()),
+                        "method": meta.map(|m| m.method.clone()),
+                        "device": meta.and_then(|m| m.device.clone()),
+                        "browser": meta.and_then(|m| m.browser.clone()),
                     })
                 })
                 .collect();
@@ -154,6 +162,10 @@ pub async fn passkeys(
                 .passkey_names(&owner.tenant_id)
                 .await
                 .map_err(|e| internal("passkey names", e))?;
+            let used = console_store(&ctx)?
+                .passkey_last_used(&owner.tenant_id)
+                .await
+                .map_err(|e| internal("passkey use", e))?;
             let rows: Vec<_> = ctx
                 .users
                 .list_passkeys(&owner.tenant_id)
@@ -170,6 +182,11 @@ pub async fn passkeys(
                         "name": name,
                         "created_at": p.created_at,
                         "transports": p.transports,
+                        "kind": passkey_kind(p),
+                        "last_used_at": used
+                            .iter()
+                            .find(|(id, _)| id == &p.credential_id)
+                            .map(|(_, at)| *at),
                     })
                 })
                 .collect();
@@ -177,6 +194,23 @@ pub async fn passkeys(
         }
         .await,
     )
+}
+
+/// `synced` when the authenticator marked the credential backup-eligible
+/// (a cloud passkey), `device_bound` otherwise, `unknown` for legacy rows.
+pub(crate) fn passkey_kind(p: &crate::store::PasskeyCred) -> &'static str {
+    let blob: Option<serde_json::Value> = p
+        .passkey_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok());
+    match blob
+        .as_ref()
+        .and_then(|b| b["cred"]["backup_eligible"].as_bool())
+    {
+        Some(true) => "synced",
+        Some(false) => "device_bound",
+        None => "unknown",
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -275,4 +309,30 @@ async fn remove_passkey_inner(
     }
     passkey_event(ctx, &owner, "passkey.remove", id).await;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod passkey_kind_tests {
+    use super::passkey_kind;
+    use crate::store::PasskeyCred;
+
+    fn cred(json: Option<&str>) -> PasskeyCred {
+        PasskeyCred {
+            credential_id: vec![1],
+            public_key: vec![],
+            sign_count: 0,
+            transports: vec![],
+            created_at: 0.0,
+            passkey_json: json.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn backup_eligibility_decides_synced_or_device_bound() {
+        let synced = cred(Some(r#"{"cred":{"backup_eligible":true}}"#));
+        let bound = cred(Some(r#"{"cred":{"backup_eligible":false}}"#));
+        assert_eq!(passkey_kind(&synced), "synced");
+        assert_eq!(passkey_kind(&bound), "device_bound");
+        assert_eq!(passkey_kind(&cred(None)), "unknown");
+    }
 }

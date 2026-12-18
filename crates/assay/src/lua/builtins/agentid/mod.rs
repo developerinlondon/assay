@@ -56,14 +56,19 @@ pub fn register_agentid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
     )?;
 
     agentid.set(
-        "card_statement",
-        lua.create_function(|_, (did, card_json, exp): (String, String, Option<i64>)| {
-            Ok(agentid::card_statement(
-                &did,
-                &card_json,
-                exp.unwrap_or_else(|| agentid::now_secs() + agentid::STATEMENT_TTL_SECS),
-            ))
-        })?,
+        "card_jws",
+        lua.create_function(
+            |lua, (card_json, kid, private_key): (String, String, String)| {
+                let card: serde_json::Value = serde_json::from_str(&card_json)
+                    .map_err(|e| mlua::Error::runtime(format!("card is not JSON: {e}")))?;
+                let (protected, signature) =
+                    agentid::card_jws(&card, &kid, &private_key).map_err(mlua::Error::runtime)?;
+                let out = lua.create_table()?;
+                out.set("protected", protected)?;
+                out.set("signature", signature)?;
+                Ok(out)
+            },
+        )?,
     )?;
 
     let client_fn = lua.create_function(move |lua, opts: Option<Table>| {

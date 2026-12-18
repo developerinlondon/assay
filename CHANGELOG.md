@@ -2,6 +2,166 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.12, assay-auth 0.8.0, assay-mail 0.3.0, assay-vault 0.6.8 and assay-lua 0.24.0 — unreleased
+
+assay-engine is a patch release after 0.7.11. assay-auth 0.8.0 and assay-lua 0.24.0 change public
+Rust API (listed under Breaking below), so they take a new minor; assay-mail 0.3.0 and assay-vault
+0.6.8 move to assay-auth 0.8 so the engine builds one copy of it. Migrations: auth V22 and V23
+and mail V5, all additive. Design and review resolutions: `docs/design/agentid-0.7.8.md`.
+
+### Added
+
+- **Signed A2A 1.0 agent card.** The card takes the A2A v1.0 shape and carries a detached JWS
+  (`EdDSA` over the RFC 8785 canonical card). `POST /agent-card-signature` takes
+  `{did, protected, signature}`; `assay agentid` and Lua `agentid.card_jws` sign it. The
+  `agentid-card/v1` statement is removed, so runtimes re-sign once.
+- **Persona extension** `https://agentid.rs/ext/persona/v1`: public pronouns and voice on the
+  card; private voice settings for the owner, the agent and approved subscribers
+  (`GET /agents/{did}/persona`), in MCP `whoami` and `directory`. Raster icon up to 16 KiB as
+  an inline `iconUrl`.
+- **Self-service delivery endpoints** over MCP (`set_delivery_endpoint`,
+  `get_delivery_endpoint`), a per-endpoint CloudEvents `binary` mode, and `last_delivery` on
+  the endpoint view.
+- **Expiring grants.** `expires_at` on tuples, enforced in the check CTE and on arrow edges;
+  `expires_in_days` on grants and presets; approve states `days` or `permanent`; a sweeper.
+  `resolved_via` is filled. Writing a tuple over an expired one the sweeper has not yet removed
+  grants it again.
+- **Grant presets** (`messaging_peer`, `service_consumer`), owner-only `GET /access/explain`,
+  cross-tenant `message_send` requests (3 pending per tenant pair, per-agent rate limit,
+  `PUT /grants/blocks/{tenant}`), and MCP grant tools under a new `grants` scope.
+- **Tamper-evident audit.** Hash-chained `tenant_audit` with an engine-signed head,
+  `POST /audit/verify`, retention with a delayed decrease (`/audit/retention`), and a signed
+  streaming export (`/audit/sink`). Delegation fields reserved on audit rows and tokens. Agent
+  identity events join the chain, with the signed-in user as actor `user:<id>`.
+- **Per-service token audience (RFC 8707).** `POST /agent-token` with `resource` = a service
+  DID and the v2 statement mints a token whose `aud` is that DID, capped at the `consumer`
+  grant's expiry. Services should require their own DID as `aud`; the engine-wide audience
+  stays for compatibility.
+- **Who a service token acts for.** Service-audience tokens carry `act_for` (the live owner
+  who enrolled the agent, as the bare user id the engine's OIDC provider issues as that human's
+  `sub`) and `tenant_owner` (an owner of the agent's tenant, equal to `act_for` whenever
+  `act_for` is set), each left out when the engine cannot vouch for it. Migration auth V23
+  (`enrolled_by`, `issued_by`, `agent_keys.added_by`, additive) and a one-time backfill. See
+  §13 of `docs/design/agentid-0.7.8.md`.
+  - `act_for` is set only when the enroller added the key that signed the token exchange. Each
+    key records who added it: the signed-in user who stamped the agent or replaced its keys
+    (`/agent-instances/{id}/rotate-key`), the issuer of the re-enrol code that admitted it, or,
+    for a key the agent rotates itself, the adder of the key it replaces. A key a co-owner or an
+    admin adds to an owner's agent, by any path, never acts for that owner.
+  - Any operation that revokes all of an agent's keys makes its caller the enroller, under the
+    caller's `auth_epoch`, in the same transaction: `rotate-key`, a re-enrol code that revokes
+    the old keys (its issuer), and a custody transfer (the approving owner). An admin's
+    replacement key therefore acts for no one and a co-owner's acts for the co-owner. A
+    keep-existing code from anyone but the enroller clears the enroller, so none of the agent's
+    keys acts for anyone until an owner replaces them.
+  - `act_for` is set only while the enroller is an owner of the agent's tenant and the account
+    is not pending deletion, purging or deleted. A user removed from the tenant, demoted from
+    owner (including by an ownership transfer) or with an account on its way out leaves the
+    agent's tokens without `act_for`; promoting the user back restores it for the user's own
+    keys. `tenant_owner` keeps naming an owner.
+  - No service token at all for a revoked agent, a revoked key, a removed `consumer` grant, or a
+    revoked or unapproved cross-tenant subscription. While the agent's tenant is pending deletion,
+    purging or deleted the token is minted without either claim.
+  - A key replacement through `rotate-key` lands only while the caller's `auth_epoch` is the
+    one read at sign-in, else `409`. A re-enrol code is stored only while its issuer still holds
+    admin or owner in the tenant. A user's unused re-enrol codes are voided when the user is
+    removed from the tenant, takes a role other than owner, or confirms account deletion. An
+    unverified account cannot be claimed while it added a key to an agent in another tenant.
+  - An account pending deletion approves no OAuth consent or device request. A re-enrolment is
+    audited with source `rest` and the code's issuer as actor (`user:<id>`). A custody transfer
+    approved before the approver's `auth_epoch` moved is refused at redemption.
+  - An engine-custodied agent gets no service token from the key exchange; it has no active
+    key, and the exchange refuses engine custody before checking one.
+  - **Agents created before this release.** The first boot after the upgrade records the
+    tenant's founder as the enroller of each one whose tenant only the founder ever held, and as
+    the adder of its keys, in the same transaction: no
+    other member row, no invite in any state, no `member` or `danger.*` audit row, and a founder
+    account that is not pending deletion, purging or deleted. Each gets one chained
+    `agent.enrolled_by_backfilled` row (source `system`). It runs once, marked in
+    `engine.migrations`, and replicas booting together attribute each agent once.
+  - Every other agent created before this release has no recorded enroller or adder and gets
+    no `act_for`. To recover one, a signed-in owner of its tenant issues a re-enrol code with
+    `keep_existing_keys: false` (`POST /agent-instances/{id}/reenrol-code`) and the agent
+    redeems it under a new key (`POST /agent-reenrol`); the old keys are revoked and the new key
+    acts for the owner. A code issued before issuers were recorded records no one.
+- **An upstream email claim is chained.** Taking over an unverified account appends an
+  `account.claimed` row to that account's audit chain (kind `account`, source `system`, actor
+  and subject `user:<id>`) with the provider and how many of each credential were revoked; the
+  detail carries no user id. The `WARN` log stays.
+- **Console data:** audit source, `held`, search and facets; Viewer role; email-bound
+  invites; sign-in method and device; passkey kind and last use; connected-app scopes and last
+  use; danger-zone impact; DID lookup; key history; presence; notification email through the
+  `auth.recovery.smtp` relay.
+
+- **Deletion and data rights.** Remove a revoked agent (`/agent-instances/{id}/remove`, a
+  tombstone whose DID answers `410` and is never reissued); delete my account
+  (`/me/delete`, a fresh sign-in, a 7-day restore window, a last-owner check, then a purge that
+  keeps the user id as a tombstone); delete one side of a message or thread
+  (`DELETE /messages/{id}`, `DELETE /threads/{id}`); export my data (`POST /me/export`); erase
+  me from tenant audit with owner holds. See `docs/agentid-console.md`.
+- **Profile photo** (`PUT`/`DELETE /me/photo`, PNG, JPEG or WebP up to 16 KiB, checked by magic
+  bytes) shown as `photo` in `whoami`, `/members`, the messages directory and the export.
+- **Rename an agent**: `PATCH /agent-instances/{id}/name` (admin or owner). Agent, group and
+  profile renames are written to the tenant audit chain.
+- **Admin-key writes are audited.** Tuple writes and deletes, namespace definitions, user
+  create, update, delete and password reset, session revocations, sign-up invites, OAuth
+  clients and upstream providers append chained rows with `source: "admin"`, actor
+  `admin:<first 12 hex of the key's SHA-256>` and `detail.before` / `detail.after`, in every
+  tenant the change names (a tuple across two tenants lands in both), else in the `_admin`
+  chain.
+
+### Changed
+
+- The `outbound` module (URL guard, pinned client, SecretBox, signing) moved to `assay-auth`;
+  `assay-mail` re-exports it.
+- The audit chain hashes salted commitments of `actor`, `subject` and `delegation` in place of
+  the values, so an erasure keeps rows verifiable.
+- A danger-zone audit row names the user it acts on in `subject`, not in `detail`.
+- **Breaking for API clients:** `POST /grants/requests/{id}/approve` needs `days` (1 to 365) or
+  `permanent: true` in its body; an approval with neither is 400 instead of a grant with no end.
+- **Breaking for `DataHook` implementors:** the trait gained `account_purged(user_id, did)`; the
+  account purge calls it before scrubbing, so a module drops what it keeps for the person.
+
+### Fixed
+
+- **The consent form posts under the mount prefix.** With the spec router nested under `/auth`,
+  the form posted to `/authorize/consent`, which 404'd, so no one could approve an OIDC client.
+  It now posts to the route it was served from.
+
+### Breaking (Rust API)
+
+assay-auth 0.8.0:
+
+- Traits gained required methods: `AgentLifecycleStore` (`remove_instance`, `set_enrolled_by`,
+  `rename_instance`, `removed_at`, `removed_without_event`, `record_dropped`), `ConsoleStore`
+  (`set_request_block`, `request_blocked`, `audit_facets`, `passkey_last_used`,
+  `put_session_meta`, `session_meta`, `member_sign_ins`) and `ZanzibarStore` (`set_grant`,
+  `list_grants`, `delete_expired`). `ConsoleStore` gained the supertraits `AuditChain` and
+  `AccountStore`, and its `append_audit` moved to `AuditChain`.
+- Trait methods take more parameters: `AgentLifecycleStore::transfer_to_engine_custody` (the
+  actor's auth epoch), `AgentIdentityStore::update_instance` (the adder and its auth epoch),
+  `TenancyStore::redeem_invite` (the verified email), and `LeafCheck::check_relation_set` and
+  `LeafCheck::arrow_targets` (the check time).
+- Functions take more parameters: `mcp::grant::stamp_or_reuse`, `mcp::connections::connect_agent`
+  (the approving user and its auth epoch) and `console::routes::requests::approve`.
+- `Role` gained `Viewer` as its lowest variant, so `Member`, `Admin` and `Owner` change
+  discriminant and `PartialOrd` order; `console::routes::owner::Access` gained `Restore`.
+- `CardSignatureBody.statement` is replaced by `protected` and `signature` (detached JWS).
+- Structs built with literals gained public fields: `AgentInstance.enrolled_by`,
+  `AgentKey.added_by`, `ReenrolCode.issued_by`, `KeyChange.enrolled_by`,
+  `CustodyTransfer.epoch`, `AuditRecord` (`source`, `seq`, `prev_hash`, `hash`, `delegation`,
+  `commit`), `AuditQuery` (`source`, `search`), `AuditParams` (`source`, `q`),
+  `AgentProfile` and `ProfileUpdate` (`persona_public`, `persona_private`, `icon`),
+  `ProfilePatch.persona`, `GrantBody.expires_in_days`, `MachineTokenBody.resource`,
+  `Invite.email` and `InviteBody.email`.
+
+assay-lua 0.24.0:
+
+- `assay::agentid::card_statement` and `CARD_STATEMENT_PREFIX` are removed with the
+  `agentid-card/v1` statement. `card_jws(card, kid, private_key_b64url)` returns the detached JWS
+  as `(protected, signature)`; Lua scripts call `agentid.card_jws(card_json, kid, private_key)`,
+  which returns `{protected, signature}`, in place of `agentid.card_statement`.
+
 ## assay-engine 0.7.11, assay-auth 0.7.9 and assay-dashboard 0.6.4 — unreleased
 
 ### Fixed
@@ -133,6 +293,21 @@ All notable changes to Assay are documented here.
   range is unmeasured, so verify live after deploy that a failed login is keyed on the client.
 - Migrations V20 and V21 run at boot; V21 only adds a column.
 
+## assay-lua 0.23.0 — 2026-12-18
+
+### Changed
+
+- **Breaking (pre-1.0 minor):** `ServeConfig` gains `harness` and `bindings`, and `ServeExtras` gains `handover_timeout`. Callers that build them with a struct literal add the fields (`..Default::default()` for `ServeExtras`, `Harness::Command` and `None` for the others).
+
+### Added
+
+- **Conversation binding for `assay agent serve`.** `--harness command|openbot|claude-code|codex|grok`
+  delivers each message into the harness thread bound to its A2A `contextId`, and a new
+  `assay agent send` (`--reply`, `--task`, `--context`, `--bind <adapter>:<ref>`) sends in-task and
+  records the binding. OpenBot threads are reached through the `waitId` of a routine run. Design:
+  `docs/design/agentid-messages-a2a.md` section 18.2.
+- **One loop guard for every harness that runs a model.** `command` (reply mode), `claude-code`, `codex` and `grok` record and ack a `ROLE_AGENT` response and never run on it; a response whose task is `input_required` is a question and runs. Harnesses that deliver into a conversation (`openbot`, `command` in notify mode) still receive the response, flagged "No reply is needed unless you want a follow-up". Design: `docs/design/agentid-messages-a2a.md` section 18.2.
+
 ## assay-lua 0.22.4 — 2026-12-17
 
 ### Added
@@ -142,6 +317,7 @@ All notable changes to Assay are documented here.
 - **`assay agent enrol`** (`keygen`, `finish`, `token`) enrols a desktop agent; the private key is generated on, and never leaves, the machine.
 - **`assay agent serve` options for a command that answers a message**: `--ack <text>` posts an interim reply as soon as a message arrives; `--record <file>` appends each message to a 0600 jsonl file; `--preamble-file <file>` prefixes the command's stdin, with `{task_id}`, `{context_id}`, `{sender_did}` and `{message_id}` filled in; `--cwd <dir>` sets its directory; `{prompt}`, `{prompt_file}` and `{reply_file}` in an argument are replaced, and a non-empty reply file wins over stdout. Prompt and reply files live in a private per-message directory, a reply file is capped like stdout, and `--ack` cannot combine with `--mode notify`.
 - **`assay agent apply`** converges a tenant's AgentID groups, `message_send` grants, agent profiles and delivery endpoints to a policy file (`--policy`, `--dry-run`). It validates the policy strictly, refuses to revoke more than half the grants or more than five without `--allow-mass-revoke`, prints each change before making it, sends owner credentials only over https or to a loopback engine, and writes an endpoint's signing secret to its `secret_file` (mode 0600) when it sets or rotates the endpoint. Owner credentials come from `bao-kv`.
+
 
 ## assay-engine 0.7.8, assay-mail 0.2.3 and assay-auth 0.7.6 — unreleased
 

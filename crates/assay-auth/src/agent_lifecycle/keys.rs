@@ -11,7 +11,8 @@ use super::profile::{MAX_ACTIVE_KEYS, record_for, valid_label};
 use super::proof::{parse_reenrol, parse_rotation, sha256_hex};
 use super::{internal, record_event, respond};
 use crate::agent_identity::{
-    err, identity_store, now_secs, random_bytes, resolve, valid_public_key, verify_instance_proof,
+    ACCOUNT_CHANGED, err, identity_store, now_secs, random_bytes, resolve_actor, resolve_with_user,
+    valid_public_key, verify_instance_proof,
 };
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -112,7 +113,12 @@ async fn set_runtime(
         .map_err(|e| internal("store profile", e))
 }
 
-fn new_key(instance: &AgentInstance, public_key: &str, runtime: Option<String>) -> AgentKey {
+fn new_key(
+    instance: &AgentInstance,
+    public_key: &str,
+    runtime: Option<String>,
+    added_by: Option<String>,
+) -> AgentKey {
     AgentKey {
         instance_id: instance.id.clone(),
         key_id: mint_key_id(),
@@ -122,6 +128,7 @@ fn new_key(instance: &AgentInstance, public_key: &str, runtime: Option<String>) 
         status: KEY_ACTIVE.to_string(),
         created_at: now_secs(),
         revoked_at: None,
+        added_by,
     }
 }
 
@@ -165,13 +172,14 @@ async fn rotate_inner(
     verify_instance_proof(st.new_public_key, &body.statement, &body.new_key_signature)?;
     reject_duplicate(&keys, st.new_public_key)?;
     let runtime = body.runtime.clone().or_else(|| old.runtime.clone());
-    let key = new_key(&instance, st.new_public_key, runtime);
+    let key = new_key(&instance, st.new_public_key, runtime, old.added_by.clone());
     let change = KeyChange {
         tenant_id: instance.tenant_id.clone(),
         instance_id: instance.id.clone(),
         revoke: RevokeKeys::One(old.key_id.clone()),
         new_key: key.clone(),
         consume_code: None,
+        enrolled_by: None,
         max_active: MAX_ACTIVE_KEYS,
         now: now_secs(),
     };
@@ -197,7 +205,30 @@ pub async fn rotate(State(ctx): State<AuthCtx>, Json(body): Json<RotationBody>) 
         Ok(s) => s,
         Err(r) => return *r,
     };
-    respond(rotate_inner(store.as_ref(), &body, now_secs() as i64).await)
+    let result = rotate_inner(store.as_ref(), &body, now_secs() as i64).await;
+    notify_key_change(&ctx, result.as_ref().ok().cloned(), "rotated its key").await;
+    respond(result)
+}
+
+/// Email opted-in members of the agent's tenant about a key change.
+async fn notify_key_change(ctx: &AuthCtx, record: Option<Value>, what: &str) {
+    let Some(record) = record else {
+        return;
+    };
+    let (Some(tenant), Some(did)) = (record["tenant_id"].as_str(), record["did"].as_str()) else {
+        return;
+    };
+    let name = record["display_name"].as_str().unwrap_or(did);
+    crate::console::notify::tenant_event(
+        ctx,
+        tenant,
+        "key_change",
+        &format!("AgentID: {name} {what}"),
+        &format!(
+            "Agent {name} ({did}) {what}.\n\nIf you did not expect this, revoke the key in the AgentID console."
+        ),
+    )
+    .await;
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,7 +278,12 @@ async fn reenrol_inner(
         .map_err(|e| internal("list keys", e))?;
     reject_duplicate(&keys, &body.public_key)?;
     let runtime = code.runtime.clone().or_else(|| body.runtime.clone());
-    let key = new_key(&instance, &body.public_key, runtime.clone());
+    let key = new_key(
+        &instance,
+        &body.public_key,
+        runtime.clone(),
+        code.issued_by.clone(),
+    );
     let revoke = if code.keep_existing_keys {
         RevokeKeys::None
     } else {
@@ -259,6 +295,9 @@ async fn reenrol_inner(
         revoke,
         new_key: key.clone(),
         consume_code: Some((code_hash, now_secs())),
+        // Only a code that revoked every older key makes its issuer the
+        // one accountable for what the agent now holds.
+        enrolled_by: code.issued_by.clone().filter(|_| !code.keep_existing_keys),
         max_active: MAX_ACTIVE_KEYS,
         now: now_secs(),
     };
@@ -274,11 +313,15 @@ async fn reenrol_inner(
             .map(|k| k.key_id.as_str())
             .collect()
     };
+    let actor = code
+        .issued_by
+        .as_ref()
+        .map_or_else(|| "reenrol-code".to_string(), |u| format!("user:{u}"));
     record_event(
         store,
         &instance,
         "key.reenrolled",
-        "reenrol-code",
+        &actor,
         json!({ "new_key_id": key.key_id, "revoked_key_ids": revoked, "runtime": runtime }),
     )
     .await;
@@ -292,7 +335,14 @@ pub async fn reenrol(State(ctx): State<AuthCtx>, Json(body): Json<ReenrolBody>) 
         Ok(s) => s,
         Err(r) => return *r,
     };
-    respond(reenrol_inner(store.as_ref(), &body, now_secs() as i64).await)
+    let result = reenrol_inner(store.as_ref(), &body, now_secs() as i64).await;
+    notify_key_change(
+        &ctx,
+        result.as_ref().ok().cloned(),
+        "re-enrolled with a new key",
+    )
+    .await;
+    respond(result)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -307,6 +357,8 @@ pub struct ReenrolCodeBody {
 async fn issue_code_inner(
     store: &dyn AgentIdentityStore,
     tenant: &str,
+    issuer: &str,
+    epoch: i64,
     id: &str,
     body: ReenrolCodeBody,
 ) -> Result<Value, Box<Response>> {
@@ -330,24 +382,31 @@ async fn issue_code_inner(
     );
     let now = now_secs();
     let expires_at = now + ttl as f64;
-    store
-        .create_reenrol_code(&ReenrolCode {
-            code_hash: sha256_hex(&code),
-            instance_id: instance.id.clone(),
-            tenant_id: instance.tenant_id.clone(),
-            runtime: body.runtime.clone(),
-            keep_existing_keys: body.keep_existing_keys,
-            created_at: now,
-            expires_at,
-            used_at: None,
-        })
+    let stored = store
+        .create_reenrol_code_at_epoch(
+            &ReenrolCode {
+                code_hash: sha256_hex(&code),
+                instance_id: instance.id.clone(),
+                tenant_id: instance.tenant_id.clone(),
+                runtime: body.runtime.clone(),
+                keep_existing_keys: body.keep_existing_keys,
+                created_at: now,
+                expires_at,
+                used_at: None,
+                issued_by: Some(issuer.to_string()),
+            },
+            epoch,
+        )
         .await
         .map_err(|e| internal("store code", e))?;
+    if !stored {
+        return Err(err(StatusCode::CONFLICT, ACCOUNT_CHANGED));
+    }
     record_event(
         store,
         &instance,
         "reenrol_code.issued",
-        tenant,
+        &format!("user:{issuer}"),
         json!({ "expires_at": expires_at, "keep_existing_keys": body.keep_existing_keys, "runtime": body.runtime }),
     )
     .await;
@@ -366,11 +425,11 @@ pub async fn issue_reenrol_code(
     headers: HeaderMap,
     Json(body): Json<ReenrolCodeBody>,
 ) -> Response {
-    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store, user, epoch) = match resolve_with_user(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
-    match issue_code_inner(store.as_ref(), &tenant, &id, body).await {
+    match issue_code_inner(store.as_ref(), &tenant, &user, epoch, &id, body).await {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(r) => *r,
     }
@@ -383,7 +442,7 @@ pub async fn void_reenrol_code(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store, actor) = match resolve_actor(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -401,7 +460,7 @@ pub async fn void_reenrol_code(
             store.as_ref(),
             &instance,
             "reenrol_code.voided",
-            &tenant,
+            &actor,
             json!({ "count": voided }),
         )
         .await;
@@ -415,7 +474,7 @@ pub async fn revoke_key(
     Path((id, key_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store, actor) = match resolve_actor(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -433,13 +492,18 @@ pub async fn revoke_key(
         store.as_ref(),
         &instance,
         "key.revoked",
-        &tenant,
+        &actor,
         json!({ "key_id": key_id }),
     )
     .await;
-    respond(
-        record_for(store.as_ref(), &instance)
-            .await
-            .map_err(|e| internal("load record", e)),
+    let result = record_for(store.as_ref(), &instance)
+        .await
+        .map_err(|e| internal("load record", e));
+    notify_key_change(
+        &ctx,
+        result.as_ref().ok().cloned(),
+        &format!("had key {key_id} revoked"),
     )
+    .await;
+    respond(result)
 }

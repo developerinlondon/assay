@@ -71,7 +71,7 @@ async fn consent_form_posts_inside_the_mount_prefix() {
     );
     let users = Arc::new(SqliteUserStore::new(pool.clone()));
     let sessions = Arc::new(SqliteSessionStore::new(pool.clone()));
-    add_user(&users, &sessions, OWNER).await;
+    add_user(users.as_ref(), sessions.as_ref(), OWNER).await;
     let ctx = AuthCtx::new(users, sessions)
         .with_jwt(jwt)
         .with_oidc_provider(provider);

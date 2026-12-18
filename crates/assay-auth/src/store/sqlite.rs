@@ -208,7 +208,8 @@ impl UserStore for SqliteUserStore {
         passkey_json: &str,
     ) -> Result<bool> {
         let res = sqlx::query(
-            "UPDATE auth.passkeys SET sign_count = ?, passkey_json = ?
+            "UPDATE auth.passkeys SET sign_count = ?, passkey_json = ?,
+                 last_used_at = CAST(strftime('%s', 'now') AS REAL)
              WHERE credential_id = ?",
         )
         .bind(sign_count as i64)
@@ -662,28 +663,17 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
     }
 
     async fn create_instance(&self, inst: &super::AgentInstance) -> Result<()> {
-        let mut tx = self.pool.begin().await.context("begin instance insert")?;
-        sqlx::query(
-            "INSERT INTO auth.agent_instances
-                 (id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at, custody)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&inst.id)
-        .bind(&inst.blueprint_id)
-        .bind(&inst.tenant_id)
-        .bind(&inst.slug)
-        .bind(&inst.display_name)
-        .bind(&inst.did)
-        .bind(&inst.public_key)
-        .bind(&inst.status)
-        .bind(inst.created_at)
-        .bind(&inst.custody)
-        .execute(&mut *tx)
-        .await
-        .context("auth.agent_instances insert")?;
-        super::sqlite_lifecycle::insert_initial_key(&mut tx, inst).await?;
-        tx.commit().await.context("commit instance insert")?;
-        Ok(())
+        super::sqlite_lifecycle::insert_instance(&self.pool, inst, None)
+            .await
+            .map(drop)
+    }
+
+    async fn create_instance_at_epoch(
+        &self,
+        inst: &super::AgentInstance,
+        epoch: i64,
+    ) -> Result<bool> {
+        super::sqlite_lifecycle::insert_instance(&self.pool, inst, Some(epoch)).await
     }
 
     async fn get_instance(
@@ -692,7 +682,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         id: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, enrolled_by, created_at
              FROM auth.agent_instances WHERE tenant_id = ? AND id = ?",
         )
         .bind(tenant_id)
@@ -705,7 +695,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
 
     async fn get_instance_by_did(&self, did: &str) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, enrolled_by, created_at
              FROM auth.agent_instances WHERE did = ?",
         )
         .bind(did)
@@ -721,22 +711,31 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         id: &str,
         public_key: Option<&str>,
         status: Option<&str>,
+        adder: Option<(&str, i64)>,
     ) -> Result<bool> {
         let mut tx = self.pool.begin().await.context("begin instance update")?;
+        let user = adder.map(|(user, _)| user);
         let res = sqlx::query(
             "UPDATE auth.agent_instances
              SET public_key = COALESCE(?, public_key), status = COALESCE(?, status),
                  card_signature = CASE WHEN ? IS NULL THEN card_signature ELSE NULL END,
-                 card_statement = CASE WHEN ? IS NULL THEN card_statement ELSE NULL END
-             WHERE tenant_id = ? AND id = ? AND (? IS NULL OR custody = 'client')",
+                 card_statement = CASE WHEN ? IS NULL THEN card_statement ELSE NULL END,
+                 enrolled_by = CASE WHEN ? IS NULL THEN enrolled_by ELSE ? END
+             WHERE tenant_id = ? AND id = ? AND status <> 'removed' AND (? IS NULL OR custody = 'client')
+               AND (? IS NULL OR (SELECT auth_epoch FROM auth.users WHERE id = ?) = ?)",
         )
         .bind(public_key)
         .bind(status)
         .bind(public_key)
         .bind(public_key)
+        .bind(public_key)
+        .bind(user)
         .bind(tenant_id)
         .bind(id)
         .bind(public_key)
+        .bind(user)
+        .bind(user)
+        .bind(adder.map(|(_, epoch)| epoch))
         .execute(&mut *tx)
         .await
         .context("auth.agent_instances update")?;
@@ -748,7 +747,8 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
             .map(|d| d.as_secs_f64())
             .unwrap_or(0.0);
         if let Some(key) = public_key {
-            super::sqlite_lifecycle::replace_all_keys(&mut tx, tenant_id, id, key, now).await?;
+            super::sqlite_lifecycle::replace_all_keys(&mut tx, tenant_id, id, key, user, now)
+                .await?;
         }
         super::sqlite_lifecycle::void_codes_in(&mut tx, id, now).await?;
         tx.commit().await.context("commit instance update")?;
@@ -761,7 +761,7 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
         slug: &str,
     ) -> Result<Option<super::AgentInstance>> {
         let row = sqlx::query(
-            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
+            "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, enrolled_by, created_at
              FROM auth.agent_instances WHERE tenant_id = ? AND slug = ?",
         )
         .bind(tenant_id)
@@ -779,9 +779,9 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
     ) -> Result<Vec<super::AgentInstance>> {
         let rows = if let Some(bid) = blueprint_id {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, enrolled_by, created_at
                  FROM auth.agent_instances
-                 WHERE tenant_id = ? AND blueprint_id = ? ORDER BY created_at",
+                 WHERE tenant_id = ? AND blueprint_id = ? AND status <> 'removed' ORDER BY created_at",
             )
             .bind(tenant_id)
             .bind(bid)
@@ -789,9 +789,9 @@ impl super::AgentIdentityStore for SqliteAgentIdentityStore {
             .await
         } else {
             sqlx::query(
-                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, created_at
+                "SELECT id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, card_signature, card_statement, custody, enrolled_by, created_at
                  FROM auth.agent_instances
-                 WHERE tenant_id = ? ORDER BY created_at",
+                 WHERE tenant_id = ? AND status <> 'removed' ORDER BY created_at",
             )
             .bind(tenant_id)
             .fetch_all(&self.pool)
@@ -955,6 +955,7 @@ fn map_instance_row_sqlite(row: sqlx::sqlite::SqliteRow) -> super::AgentInstance
         card_signature: row.get("card_signature"),
         card_statement: row.get("card_statement"),
         custody: row.get("custody"),
+        enrolled_by: row.get("enrolled_by"),
         created_at: row.get("created_at"),
     }
 }

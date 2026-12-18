@@ -7,8 +7,11 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::owner::Owner;
 use super::{Access, Reply, Scope, fail, flatten, internal, new_id, now_secs, owner};
-use crate::console::store::{AuditQuery, AuditRecord, OUTCOME_DENIED, OUTCOME_OK};
+use crate::console::store::{
+    AuditQuery, AuditRecord, OUTCOME_DENIED, OUTCOME_HELD, OUTCOME_OK, SOURCES,
+};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -31,6 +34,7 @@ pub struct Event {
     subject: Option<String>,
     detail: Value,
     collapse: Option<(String, f64)>,
+    source: &'static str,
 }
 
 impl Event {
@@ -46,11 +50,26 @@ impl Event {
             subject: None,
             detail: json!({}),
             collapse: None,
+            source: "console",
         }
     }
 
     pub fn denied(mut self) -> Self {
         self.outcome = OUTCOME_DENIED;
+        self
+    }
+
+    /// Parked for a human decision rather than allowed or refused.
+    pub fn held(mut self) -> Self {
+        self.outcome = OUTCOME_HELD;
+        self
+    }
+
+    /// The surface the event came through (default `console`); one of
+    /// [`SOURCES`].
+    pub fn source(mut self, source: &'static str) -> Self {
+        debug_assert!(SOURCES.contains(&source));
+        self.source = source;
         self
     }
 
@@ -82,13 +101,7 @@ impl Event {
     }
 }
 
-/// Best effort: a failed audit write is logged and never fails the request
-/// that produced it.
-pub async fn record(ctx: &AuthCtx, event: Event) {
-    let Some(store) = ctx.console.as_ref() else {
-        return;
-    };
-    let now = now_secs();
+fn to_record(event: Event, now: f64) -> (AuditRecord, Option<f64>) {
     let (dedupe_key, window) = match event.collapse {
         Some((key, window)) => (Some(key), Some(window)),
         None => (None, None),
@@ -108,9 +121,70 @@ pub async fn record(ctx: &AuthCtx, event: Event) {
         detail: event.detail,
         count: 1,
         dedupe_key,
+        source: event.source.to_string(),
+        seq: None,
+        prev_hash: None,
+        hash: None,
+        delegation: None,
+        commit: Default::default(),
     };
+    (row, window)
+}
+
+/// A system row for a store call that chains it itself.
+pub fn chained_marker(tenant: &str, kind: &str, action: &str, now: f64) -> AuditRecord {
+    to_record(
+        Event::new(tenant, kind, action, "system").source("system"),
+        now,
+    )
+    .0
+}
+
+/// Best effort: a failed audit write is logged and never fails the request
+/// that produced it.
+pub async fn record(ctx: &AuthCtx, event: Event) {
+    let Some(store) = ctx.console.as_ref() else {
+        return;
+    };
+    let (row, window) = to_record(event, now_secs());
     if let Err(e) = store.append_audit(&row, window).await {
         tracing::warn!(error = %e, kind = %row.kind, "console: could not write tenant audit");
+        crate::console::chain::note_dropped();
+        let _ = store.record_dropped(&row.tenant_id).await;
+    }
+    notify(ctx, &row).await;
+}
+
+/// Held grant requests and refusals reach members who opted in by email.
+async fn notify(ctx: &AuthCtx, row: &AuditRecord) {
+    use crate::console::notify::tenant_event;
+    let who = row.agent_did.as_deref().unwrap_or(&row.actor);
+    if row.outcome == OUTCOME_HELD && row.kind == "grant" {
+        let body = format!(
+            "{who} asked for access ({}).\n\nApprove or deny it under Grants in the AgentID console.",
+            row.subject.as_deref().unwrap_or("unspecified")
+        );
+        tenant_event(
+            ctx,
+            &row.tenant_id,
+            "grant_request",
+            "AgentID: access request waiting",
+            &body,
+        )
+        .await;
+    } else if row.outcome == OUTCOME_DENIED {
+        let body = format!(
+            "AgentID refused {} by {who}. Further refusals in the next hour are not emailed.\n\nSee the Audit page for every refusal.",
+            row.action
+        );
+        tenant_event(
+            ctx,
+            &row.tenant_id,
+            "access_denied",
+            "AgentID: access refused",
+            &body,
+        )
+        .await;
     }
 }
 
@@ -124,6 +198,9 @@ pub struct AuditParams {
     pub cursor: Option<String>,
     pub limit: Option<i64>,
     pub format: Option<String>,
+    pub source: Option<String>,
+    /// Server-side search over actor, action, subject and agent DID.
+    pub q: Option<String>,
 }
 
 fn encode_cursor(row: &AuditRecord) -> String {
@@ -167,27 +244,9 @@ async fn list_inner(
     let owner = owner(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
     let store = super::console_store(ctx)?;
     let csv = params.format.as_deref() == Some("csv");
-    let before = match params.cursor.as_deref() {
-        Some(raw) => {
-            Some(decode_cursor(raw).ok_or_else(|| fail(StatusCode::BAD_REQUEST, "bad cursor"))?)
-        }
-        None => None,
-    };
-    let agent_did = match params.agent.as_deref().filter(|a| !a.is_empty()) {
-        Some(raw) => Some(agent_filter(ctx, &owner.tenant_id, raw).await?),
-        None => None,
-    };
     let cap = if csv { MAX_CSV_ROWS } else { MAX_PAGE };
     let limit = params.limit.unwrap_or(DEFAULT_PAGE).clamp(1, cap);
-    let query = AuditQuery {
-        kind: params.kind.filter(|k| !k.is_empty()),
-        agent_did,
-        outcome: params.outcome.filter(|o| !o.is_empty()),
-        since: params.since,
-        before,
-        viewer: Some(owner.user_id.clone()),
-        limit: limit + 1,
-    };
+    let query = audit_query(ctx, &owner, params, limit + 1).await?;
     let mut rows = store
         .list_audit(&owner.tenant_id, &query)
         .await
@@ -199,6 +258,85 @@ async fn list_inner(
     }
     let next_cursor = rows.last().filter(|_| has_more).map(encode_cursor);
     Ok(Json(json!({ "events": rows, "next_cursor": next_cursor })).into_response())
+}
+
+const MAX_SEARCH_CHARS: usize = 100;
+
+async fn audit_query(
+    ctx: &AuthCtx,
+    owner: &Owner,
+    params: AuditParams,
+    limit: i64,
+) -> Result<AuditQuery, Box<Response>> {
+    let before = match params.cursor.as_deref() {
+        Some(raw) => {
+            Some(decode_cursor(raw).ok_or_else(|| fail(StatusCode::BAD_REQUEST, "bad cursor"))?)
+        }
+        None => None,
+    };
+    let agent_did = match params.agent.as_deref().filter(|a| !a.is_empty()) {
+        Some(raw) => Some(agent_filter(ctx, &owner.tenant_id, raw).await?),
+        None => None,
+    };
+    let search = params.q.filter(|q| !q.trim().is_empty());
+    if search
+        .as_ref()
+        .is_some_and(|q| q.chars().count() > MAX_SEARCH_CHARS)
+    {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "search is at most 100 characters",
+        ));
+    }
+    Ok(AuditQuery {
+        kind: params.kind.filter(|k| !k.is_empty()),
+        agent_did,
+        outcome: params.outcome.filter(|o| !o.is_empty()),
+        since: params.since,
+        before,
+        viewer: Some(owner.user_id.clone()),
+        source: params.source.filter(|s| !s.is_empty()),
+        search,
+        limit,
+    })
+}
+
+/// Counts per kind, outcome and source under the same filters as the list,
+/// so the console can label each filter chip.
+pub async fn facets(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Query(params): Query<AuditParams>,
+) -> Response {
+    flatten(facets_inner(&ctx, &keys, &headers, params).await)
+}
+
+async fn facets_inner(
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    headers: &HeaderMap,
+    params: AuditParams,
+) -> Reply {
+    let owner = owner(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
+    let store = super::console_store(ctx)?;
+    let query = audit_query(ctx, &owner, params, 0).await?;
+    let rows = store
+        .audit_facets(&owner.tenant_id, &query)
+        .await
+        .map_err(|e| internal("audit facets", e))?;
+    let (mut kind, mut outcome, mut source) = (json!({}), json!({}), json!({}));
+    let mut total = 0;
+    for (k, o, s, n) in rows {
+        for (map, key) in [(&mut kind, k), (&mut outcome, o), (&mut source, s)] {
+            map[&key] = json!(map[&key].as_i64().unwrap_or(0) + n);
+        }
+        total += n;
+    }
+    Ok(
+        Json(json!({ "total": total, "kind": kind, "outcome": outcome, "source": source }))
+            .into_response(),
+    )
 }
 
 /// A cell an attacker could have influenced (a group name, a DID) must not
@@ -296,6 +434,12 @@ mod tests {
             detail: json!({}),
             count: 1,
             dedupe_key: None,
+            source: "console".into(),
+            seq: None,
+            prev_hash: None,
+            hash: None,
+            delegation: None,
+            commit: Default::default(),
         };
         assert_eq!(
             decode_cursor(&encode_cursor(&row)),

@@ -39,6 +39,10 @@ use assay_auth::zanzibar::{
 // ---------- Sqlite-only test setup ----------
 
 #[cfg(feature = "backend-sqlite")]
+#[path = "zanzibar/expiry.rs"]
+mod expiry;
+
+#[cfg(feature = "backend-sqlite")]
 mod sqlite_tests {
     use super::*;
     use assay_auth::zanzibar::SqliteZanzibarStore;
@@ -750,6 +754,21 @@ mod postgres_tests {
             .ok()?;
         assay_auth::schema::migrate_postgres(&pool).await.ok()?;
         Some(PostgresZanzibarStore::new(pool))
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn pg_expiry_at_seed_hop_and_arrow() {
+        use super::expiry;
+        let Some(store) = maybe_setup_pg().await else {
+            eprintln!("ASSAY_TEST_DATABASE_URL unset — skipping pg expiry");
+            return;
+        };
+        expiry::expiry_applies_at_the_seed_and_in_the_userset_hop(&store).await;
+        let Some(store) = maybe_setup_pg().await else {
+            return;
+        };
+        expiry::expiry_applies_on_an_arrow_edge(&store).await;
     }
 
     #[tokio::test]

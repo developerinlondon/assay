@@ -363,7 +363,7 @@ pub async fn device_post(
     ) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let session = match session_with_csrf(&ctx, &headers, &consent.csrf_token).await {
+    let (session, epoch) = match session_with_csrf(&ctx, &headers, &consent.csrf_token).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -396,6 +396,8 @@ pub async fn device_post(
         mcp,
         store.as_ref(),
         &tenant,
+        &session.user_id,
+        epoch,
         &client,
         consent.choice(),
         &mcp.config.scopes,

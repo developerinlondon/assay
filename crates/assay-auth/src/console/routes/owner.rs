@@ -70,6 +70,9 @@ pub enum Access {
     /// The caller's own account (sessions, passkeys, tokens, preferences),
     /// session only. The selected tenant is ignored.
     Account,
+    /// Cancelling the caller's own pending account deletion, session only:
+    /// the one route a pending account may still call.
+    Restore,
 }
 
 impl Access {
@@ -82,10 +85,11 @@ impl Access {
 
     fn role(self) -> Option<Role> {
         match self {
-            Access::Read(_) | Access::Member => Some(Role::Member),
+            Access::Read(_) => Some(Role::Viewer),
+            Access::Member => Some(Role::Member),
             Access::Manage(_) | Access::Admin => Some(Role::Admin),
             Access::Owner => Some(Role::Owner),
-            Access::Account => None,
+            Access::Account | Access::Restore => None,
         }
     }
 }
@@ -140,6 +144,21 @@ pub async fn owner(
     access: Access,
 ) -> Result<Owner, Box<Response>> {
     let (user_id, via) = authenticate(headers, ctx, keys, access).await?;
+    let pending = console_store(ctx)?
+        .account_state(&user_id)
+        .await
+        .map_err(|e| internal("account state", e))?
+        .is_some();
+    if pending != (access == Access::Restore) {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            if pending {
+                "this account is scheduled for deletion; cancel that to use it again"
+            } else {
+                "no account deletion is pending"
+            },
+        ));
+    }
     let Some(needed) = access.role() else {
         return Ok(Owner {
             tenant_id: user_id.clone(),

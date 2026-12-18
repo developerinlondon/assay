@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from mutant_build import run_tests, target_dir  # noqa: E402
 M = "crates/assay-mail/"
 A = "crates/assay/"
-GUARD = M + "src/outbound/guard.rs"
+GUARD = "crates/assay-auth/src/outbound/guard.rs"
 
 
 def guard_ranges():
@@ -33,20 +33,20 @@ def guard_ranges():
         i = lines.index(head) + 1
         while lines[i].strip() != "];":
             out.append((f"drop range {lines[i].strip()}", GUARD, lines[i] + "\n", "",
-                        "assay-mail", ["--lib", "outbound::guard"], False))
+                        "assay-auth", ["--lib", "outbound::guard"], False))
             i += 1
     return out
 
 
 MUTANTS = guard_ranges() + [
-    ("v6 global-unicast allow-list removed", GUARD, "if !v6_in(ip, GLOBAL_UNICAST.0, GLOBAL_UNICAST.1) {", "if false {", "assay-mail", ["--lib", "outbound::guard"], False),
-    ("6to4 not unwrapped", GUARD, "if let Some(v4) = six_to_four(ip) {", "if let Some(v4) = None::<Ipv4Addr> {", "assay-mail", ["--lib", "outbound::guard"], False),
-    ("mapped v4 not unwrapped", GUARD, "if let Some(v4) = ip.to_ipv4_mapped() {", "if let Some(v4) = None::<Ipv4Addr> {", "assay-mail", ["--lib", "outbound::guard"], False),
+    ("v6 global-unicast allow-list removed", GUARD, "if !v6_in(ip, GLOBAL_UNICAST.0, GLOBAL_UNICAST.1) {", "if false {", "assay-auth", ["--lib", "outbound::guard"], False),
+    ("6to4 not unwrapped", GUARD, "if let Some(v4) = six_to_four(ip) {", "if let Some(v4) = None::<Ipv4Addr> {", "assay-auth", ["--lib", "outbound::guard"], False),
+    ("mapped v4 not unwrapped", GUARD, "if let Some(v4) = ip.to_ipv4_mapped() {", "if let Some(v4) = None::<Ipv4Addr> {", "assay-auth", ["--lib", "outbound::guard"], False),
     ("is_blocked always false", GUARD, "pub fn is_blocked(ip: IpAddr) -> bool {", "pub fn is_blocked(ip: IpAddr) -> bool {\n    if true { return false; }", "assay-mail", ["--test", "delivery"], False),
     ("only first resolved address checked", GUARD, "for addr in &addrs {", "for addr in addrs.iter().take(1) {", "assay-mail", ["--test", "delivery"], False),
     ("http allowed without allowlist", GUARD, '"http" if allowlisted => {}', '"http" => {}', "assay-mail", ["--test", "delivery", "--lib"], False),
-    ("redirects followed", M + "src/outbound/http.rs", "reqwest::redirect::Policy::none()", "reqwest::redirect::Policy::limited(5)", "assay-mail", ["--test", "delivery"], False),
-    ("address not pinned", M + "src/outbound/http.rs", "builder = builder.resolve(&checked.host, checked.addr);", "let _ = &checked.addr;", "assay-mail", ["--test", "delivery"], False),
+    ("redirects followed", "crates/assay-auth/src/outbound/http.rs", "reqwest::redirect::Policy::none()", "reqwest::redirect::Policy::limited(5)", "assay-mail", ["--test", "delivery"], False),
+    ("address not pinned", "crates/assay-auth/src/outbound/http.rs", "builder = builder.resolve(&checked.host, checked.addr);", "let _ = &checked.addr;", "assay-mail", ["--test", "delivery"], False),
     ("grant: owner rule allows everyone", M + "src/principal.rs", "pub async fn authorize_send(", "pub async fn authorize_send_unused(", "assay-mail", ["--test", "grants"], True),
     ("F1 read body before auth", M + "src/api/blobs.rs", "    let caller = req.caller().await?;\n    let body = read_upload(req, body).await?;", "    let body = read_upload(req, body).await?;\n    let caller = req.caller().await?;", "assay-mail", ["--test", "files"], False),
     ("F1 no declared-length check", M + "src/api/blobs.rs", "    if declared.is_some_and(|n| n > max as u64) {", "    if declared.is_some_and(|n| n > u64::MAX - 1) {", "assay-mail", ["--test", "files"], False),

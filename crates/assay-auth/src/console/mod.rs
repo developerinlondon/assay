@@ -2,8 +2,16 @@
 //! owner's session; a few read and grant routes also take a personal access
 //! token with the route's scope. The admin api-key names no tenant.
 
+pub mod account;
+pub mod audit_store;
+pub mod chain;
+pub mod devices;
+pub mod governance;
+pub mod jcs;
+pub mod notify;
 pub mod routes;
 pub mod schema;
+pub(crate) mod schema_v22;
 mod sql;
 pub mod store;
 pub mod tenancy;

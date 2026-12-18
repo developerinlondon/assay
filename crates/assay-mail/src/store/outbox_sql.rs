@@ -24,6 +24,8 @@ pub struct Endpoint {
     pub last_ok_at: Option<f64>,
     pub last_error_at: Option<f64>,
     pub last_error: Option<String>,
+    /// CloudEvents HTTP content mode for `webhook`: `structured` or `binary`.
+    pub ce_mode: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,10 +121,13 @@ pub trait OutboxStore: Send + Sync + 'static {
     /// Record an attempt. Ignored when the job was re-armed since the claim
     /// (`seq` moved on), so a stale success never hides a newer state.
     async fn finish_job(&self, job: &Job, result: &JobResult, now: f64) -> anyhow::Result<()>;
+    /// The newest delivery job for `target` (`endpoint:<id>`), as
+    /// `{job_id, event, state, attempts, http_status, error, at}`.
+    async fn last_job(&self, target: &str) -> anyhow::Result<Option<serde_json::Value>>;
 }
 
 const ENDPOINT_COLS: &str = "id, did, tenant_id, kind, url, secret_enc, auth_scheme, auth_enc, \
-    created_by, created_at, updated_at, last_ok_at, last_error_at, last_error";
+    created_by, created_at, updated_at, last_ok_at, last_error_at, last_error, ce_mode";
 
 const PUSH_COLS: &str =
     "id, task_id, owner_did, url, token_enc, auth_scheme, auth_enc, secret_enc, created_at";
@@ -131,12 +136,12 @@ const DROP_ENDPOINT_JOBS: &str = "DELETE FROM mail.delivery_jobs WHERE state = '
     AND target = (SELECT 'endpoint:' || id FROM mail.endpoints WHERE did = ?1)";
 
 const UPSERT_ENDPOINT: &str = "INSERT INTO mail.endpoints (id, did, tenant_id, kind, url, \
-    secret_enc, auth_scheme, auth_enc, created_by, created_at, updated_at) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10) \
+    secret_enc, auth_scheme, auth_enc, created_by, created_at, updated_at, ce_mode) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11) \
     ON CONFLICT (did) DO UPDATE SET id = excluded.id, kind = excluded.kind, url = excluded.url, \
     secret_enc = excluded.secret_enc, auth_scheme = excluded.auth_scheme, \
     auth_enc = excluded.auth_enc, created_by = excluded.created_by, \
-    updated_at = excluded.updated_at, last_ok_at = NULL, last_error_at = NULL, last_error = NULL";
+    updated_at = excluded.updated_at, ce_mode = excluded.ce_mode, last_ok_at = NULL, last_error_at = NULL, last_error = NULL";
 
 /// Targets with a due job, nothing in flight and no job waiting out a
 /// retry delay (a failed attempt holds its target for at most 5 minutes;
@@ -195,6 +200,7 @@ macro_rules! outbox_store {
                     last_ok_at: row.get("last_ok_at"),
                     last_error_at: row.get("last_error_at"),
                     last_error: row.get("last_error"),
+                    ce_mode: row.get("ce_mode"),
                 }
             }
 
@@ -269,11 +275,37 @@ macro_rules! outbox_store {
                     .bind(&e.auth_enc)
                     .bind(&e.created_by)
                     .bind(e.created_at)
+                    .bind(&e.ce_mode)
                     .execute(&mut *tx)
                     .await
                     .context("upsert mail.endpoints")?;
                 tx.commit().await.context("commit put endpoint")?;
                 Ok(())
+            }
+
+            async fn last_job(&self, target: &str) -> anyhow::Result<Option<serde_json::Value>> {
+                use sqlx::Row;
+                let sql = $sql;
+                let row = sqlx::query(&sql(
+                    "SELECT id, event, state, attempts, last_status, last_error, updated_at \
+                     FROM mail.delivery_jobs WHERE target = ?1 \
+                     ORDER BY updated_at DESC, seq DESC LIMIT 1",
+                ))
+                .bind(target)
+                .fetch_optional(&self.pool)
+                .await
+                .context("select last delivery job")?;
+                Ok(row.map(|r| {
+                    serde_json::json!({
+                        "job_id": r.get::<String, _>("id"),
+                        "event": r.get::<String, _>("event"),
+                        "state": r.get::<String, _>("state"),
+                        "attempts": r.get::<i32, _>("attempts"),
+                        "http_status": r.get::<Option<i32>, _>("last_status"),
+                        "error": r.get::<Option<String>, _>("last_error"),
+                        "at": r.get::<f64, _>("updated_at"),
+                    })
+                }))
             }
 
             async fn get_endpoint(&self, did: &str) -> anyhow::Result<Option<Endpoint>> {

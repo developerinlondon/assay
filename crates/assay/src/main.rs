@@ -158,7 +158,7 @@ async fn dispatch_command(
         Some(Commands::AgentId { global, command }) => {
             cli::dispatch::agentid(global, command).await
         }
-        Some(Commands::Agent { global, command }) => cli::dispatch::agent(global, command).await,
+        Some(Commands::Agent { global, command }) => cli::dispatch::agent(global, *command).await,
         Some(Commands::Worker { global, command }) => cli::dispatch::worker(global, command).await,
         Some(Commands::Queue { global, command }) => cli::dispatch::queue(global, command).await,
         Some(Commands::Install(args)) => install::run(args).await,

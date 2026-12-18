@@ -11,7 +11,7 @@ use crate::deliver::{Outgoing, Placement, SendError, deliver, deny};
 use crate::ids::{is_ulid, now_secs};
 use crate::parts;
 use crate::store::TaskQuery;
-use crate::types::{MailCtx, Stored, TaskInfo};
+use crate::types::{MailCtx, Stored, TaskInfo, View};
 
 const DEFAULT_PAGE: i64 = 50;
 const MAX_PAGE: i64 = 100;
@@ -71,15 +71,17 @@ fn internal(context: &str, e: anyhow::Error) -> RpcError {
 
 pub(super) async fn render_task(
     ctx: &MailCtx,
+    viewer: &str,
     task: &TaskInfo,
     history: Option<usize>,
     inline_raw: bool,
 ) -> Result<Value, RpcError> {
-    let messages = ctx
+    let mut messages = ctx
         .store
         .task_messages(&task.id, now_secs())
         .await
         .map_err(|e| internal("load task messages", e))?;
+    messages.retain(|s| !s.deletion.hidden_for(&s.message, viewer, View::Agent));
     Ok(render::task(task, &messages, history, inline_raw))
 }
 
@@ -168,7 +170,7 @@ async fn check_context(call: &Call<'_>, context_id: &str) -> Result<(), RpcError
     let thread = call
         .ctx
         .store
-        .thread(context_id, &call.caller.did, now_secs())
+        .thread(context_id, &call.caller.did, now_secs(), View::Agent)
         .await
         .map_err(|e| internal("load thread", e))?;
     let shared = thread
@@ -212,7 +214,7 @@ pub(super) async fn send_message(call: &Call<'_>, params: &Value) -> Result<Valu
         .map_err(|e| send_error(part_error(e)))?;
     let Some(target) = call.target.as_ref() else {
         return Err(send_error(
-            deny(ctx, call.auth, &call.caller, &call.path_did).await,
+            deny(ctx, call.auth, &call.caller, &call.path_did, "a2a").await,
         ));
     };
     bind_blobs(ctx, &call.caller, &mut parts)
@@ -251,6 +253,7 @@ pub(super) async fn send_message(call: &Call<'_>, params: &Value) -> Result<Valu
         message_ref: Some(message_id.to_string()),
         ttl_secs: None,
         input_required,
+        source: "a2a",
     };
     let accepted = deliver(ctx, call.auth, out).await.map_err(send_error)?;
     let task_id = accepted.stored.task.id.clone();
@@ -277,7 +280,7 @@ pub(super) async fn send_message(call: &Call<'_>, params: &Value) -> Result<Valu
         .await
         .map_err(|e| internal("reload task", e))?
         .ok_or_else(RpcError::internal)?;
-    let mut rendered = render_task(ctx, &task, history, true).await?;
+    let mut rendered = render_task(ctx, &call.caller.did, &task, history, true).await?;
     if let Some(secret) = push_secret {
         rendered["metadata"]["agentid.rs/pushWebhookSecret"] = secret;
     }
@@ -288,7 +291,14 @@ pub(super) async fn get_task(call: &Call<'_>, params: &Value) -> Result<Value, R
     rate_ok(call, "read")?;
     let id = str_param(params, "id").ok_or_else(|| RpcError::invalid_params("id is required"))?;
     let task = visible_task(call, id).await?;
-    render_task(call.ctx, &task, history_length(Some(params))?, true).await
+    render_task(
+        call.ctx,
+        &call.caller.did,
+        &task,
+        history_length(Some(params))?,
+        true,
+    )
+    .await
 }
 
 /// Messages per task in a `ListTasks` page: none unless asked, at most this.
@@ -349,7 +359,7 @@ pub(super) async fn list_tasks(call: &Call<'_>, params: &Value) -> Result<Value,
         .len();
     let mut rendered = Vec::with_capacity(tasks.len());
     for task in &tasks {
-        rendered.push(render_task(ctx, task, history, false).await?);
+        rendered.push(render_task(ctx, &call.caller.did, task, history, false).await?);
     }
     Ok(json!({
         "tasks": rendered,
@@ -376,5 +386,5 @@ pub(super) async fn cancel_task(call: &Call<'_>, params: &Value) -> Result<Value
     }
     call.ctx.task_changed(id);
     let task = visible_task(call, id).await?;
-    render_task(call.ctx, &task, None, true).await
+    render_task(call.ctx, &call.caller.did, &task, None, true).await
 }

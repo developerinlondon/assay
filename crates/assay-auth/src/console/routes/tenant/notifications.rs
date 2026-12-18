@@ -1,5 +1,6 @@
 //! Notification preferences: an event by channel matrix plus quiet hours,
-//! per user. Stored and served only; nothing is delivered from them yet.
+//! per user. Email goes out through [`crate::console::notify`] when the
+//! engine has an SMTP relay; quiet hours are not yet applied to email.
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -116,7 +117,7 @@ async fn load(ctx: &AuthCtx, user: &str) -> Result<Value, Box<Response>> {
 }
 
 fn respond(prefs: Value) -> Response {
-    Json(json!({ "preferences": prefs, "delivery": "stored_only" })).into_response()
+    Json(json!({ "preferences": prefs, "delivery": "email_when_configured" })).into_response()
 }
 
 pub async fn get(

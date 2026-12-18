@@ -42,6 +42,12 @@ fn audit_row(id: &str, at: f64, outcome: &str, key: Option<&str>) -> AuditRecord
         detail: json!({ "n": 1 }),
         count: 1,
         dedupe_key: key.map(str::to_string),
+        source: "rest".into(),
+        seq: None,
+        prev_hash: None,
+        hash: None,
+        delegation: None,
+        commit: Default::default(),
     }
 }
 
@@ -178,6 +184,8 @@ async fn tokens_audit_and_seen(s: &dyn ConsoleStore) {
                 agent_did: Some("did:x".into()),
                 since: Some(0.0),
                 viewer: None,
+                source: Some("rest".into()),
+                search: None,
                 limit: 10,
             },
         )
@@ -229,17 +237,18 @@ async fn tenancy(s: &dyn ConsoleStore) {
         used_by: None,
         used_at: None,
         revoked_at: None,
+        email: None,
     };
     s.create_invite(&inv).await.unwrap();
     assert!(
-        s.redeem_invite("c1", "usr_b", 200.0)
+        s.redeem_invite("c1", "usr_b", None, 200.0)
             .await
             .unwrap()
             .is_none(),
         "expired"
     );
     assert_eq!(
-        s.redeem_invite("c1", "usr_b", 50.0)
+        s.redeem_invite("c1", "usr_b", None, 50.0)
             .await
             .unwrap()
             .unwrap()
@@ -247,7 +256,7 @@ async fn tenancy(s: &dyn ConsoleStore) {
         "inv_1"
     );
     assert!(
-        s.redeem_invite("c1", "usr_c", 51.0)
+        s.redeem_invite("c1", "usr_c", None, 51.0)
             .await
             .unwrap()
             .is_none(),
@@ -407,6 +416,256 @@ async fn connections(m: &dyn McpStore) {
     assert!(!m.disconnect(T, c).await.unwrap());
 }
 
+async fn governance(s: &dyn ConsoleStore) {
+    use assay_auth::console::audit_store::{AuditSettings, AuditSink};
+    use assay_auth::console::chain::{GENESIS, verify_rows};
+    let g = "usr_gov";
+    for i in 0..4 {
+        let mut r = audit_row(&format!("g{i}"), 10.0 + i as f64, "ok", None);
+        r.tenant_id = g.into();
+        let times: Vec<f64> = (0..200)
+            .map(|k| 1_797_562_323.839_364_3 + (i * 200 + k) as f64 * 0.123_456_789_1)
+            .collect();
+        r.detail = json!({ "expires_at": times });
+        assert_eq!(s.append_audit(&r, None).await.unwrap(), Some(i + 1));
+    }
+    let chain = s.audit_chain(g, 0, 10).await.unwrap();
+    assert!(
+        verify_rows(0, GENESIS.into(), &chain).ok,
+        "fractional timestamps in a detail read back as they were hashed"
+    );
+    let mut marker = audit_row("gp", 50.0, "ok", None);
+    marker.tenant_id = g.into();
+    marker.action = "audit.retention.prune".into();
+    let pruned = s.prune_audit(&marker, 2, 12.5).await.unwrap();
+    assert_eq!(pruned.through_seq, 2);
+    let head = s.audit_head(g).await.unwrap().unwrap();
+    assert_eq!((head.seq, head.anchor_seq), (5, 2));
+    let rest = s.audit_chain(g, head.anchor_seq, 10).await.unwrap();
+    assert!(verify_rows(head.anchor_seq, head.anchor_hash.clone(), &rest).ok);
+    assert!(s.audit_tenants().await.unwrap().contains(&g.to_string()));
+    s.record_dropped(g).await.unwrap();
+    assert_eq!(s.audit_head(g).await.unwrap().unwrap().dropped, 1);
+    assert_eq!(s.count_unchained(g, 0.0).await.unwrap(), 0);
+    let fresh = "usr_never_appended";
+    s.record_dropped(fresh).await.unwrap();
+    let head = s.audit_head(fresh).await.unwrap().unwrap();
+    assert_eq!(
+        (head.seq, head.hash.as_str(), head.dropped),
+        (0, GENESIS, 1),
+        "a drop before the first append is counted on a genesis head"
+    );
+    let mut first = audit_row("f1", 60.0, "ok", None);
+    first.tenant_id = fresh.into();
+    assert_eq!(s.append_audit(&first, None).await.unwrap(), Some(1));
+    assert_eq!(s.audit_head(fresh).await.unwrap().unwrap().dropped, 1);
+
+    let settings = AuditSettings {
+        tenant_id: g.into(),
+        retention_days: 90,
+        pending_days: Some(30),
+        pending_at: Some(5.0),
+        updated_at: 1.0,
+    };
+    s.put_audit_settings(&settings).await.unwrap();
+    assert_eq!(s.audit_settings(g).await.unwrap(), Some(settings));
+    assert_eq!(s.all_audit_settings().await.unwrap().len(), 1);
+    let sink = AuditSink {
+        tenant_id: g.into(),
+        url: "https://x/".into(),
+        secret_enc: "e".into(),
+        cursor_seq: 2,
+        created_at: 1.0,
+        updated_at: 1.0,
+        last_ok_at: None,
+        last_error_at: None,
+        last_error: None,
+        last_test_at: None,
+    };
+    s.put_audit_sink(&sink).await.unwrap();
+    assert!(s.claim_sink_test(g, 100.0).await.unwrap());
+    assert!(
+        !s.claim_sink_test(g, 120.0).await.unwrap(),
+        "one test a minute"
+    );
+    s.sink_progress(g, None, Some("HTTP 5xx"), 3.0)
+        .await
+        .unwrap();
+    s.sink_progress(g, Some(4), None, 4.0).await.unwrap();
+    let got = s.audit_sink(g).await.unwrap().unwrap();
+    assert_eq!((got.cursor_seq, got.last_error.as_deref()), (4, None));
+    assert_eq!(s.all_audit_sinks().await.unwrap().len(), 1);
+    assert!(s.delete_audit_sink(g).await.unwrap());
+
+    s.set_request_block(g, "usr_x", true, 1.0).await.unwrap();
+    s.set_request_block(g, "usr_x", true, 2.0).await.unwrap();
+    assert!(s.request_blocked(g, "usr_x").await.unwrap());
+    s.set_request_block(g, "usr_x", false, 3.0).await.unwrap();
+    assert!(!s.request_blocked(g, "usr_x").await.unwrap());
+}
+
+/// Erasure keeps the chain verifiable, names every redacted row in a
+/// chained `account.erased` row, and a changed unredacted value is caught.
+async fn erasure(s: &dyn ConsoleStore) {
+    use assay_auth::console::chain::{
+        ACCOUNT_ERASED, Erasure, GENESIS, unexplained_redactions, verify_rows,
+    };
+    let g = "usr_era";
+    let mut rows = Vec::new();
+    for (i, (actor, subject)) in [
+        ("user:usr_gone", None),
+        ("user:usr_gone/token:pat_1", Some("grp_1")),
+        ("user:usr_stay", Some("user:usr_gone")),
+        ("user:usr_gone_not", Some("user:usr_stay")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut r = audit_row(&format!("e{i}"), 10.0 + i as f64, "ok", Some("k"));
+        r.tenant_id = g.into();
+        r.actor = actor.into();
+        r.subject = subject.map(str::to_string);
+        s.append_audit(&r, None).await.unwrap();
+        rows.push(r);
+    }
+    assert_eq!(
+        s.tenants_mentioning("usr_gone").await.unwrap(),
+        vec![g.to_string()]
+    );
+    let erasure = Erasure {
+        user_id: "usr_gone".into(),
+        did: "did:web:agentid.rs:usr_gone:me".into(),
+        pseudonym: "erased:p1".into(),
+    };
+    let mut marker = audit_row("e_mark", 20.0, "ok", None);
+    marker.tenant_id = g.into();
+    marker.action = ACCOUNT_ERASED.into();
+    marker.actor = "system".into();
+    let ids = s.erase_mentions(&erasure, &marker).await.unwrap();
+    assert_eq!(
+        ids,
+        vec!["e0", "e1", "e2"],
+        "the look-alike user is left alone"
+    );
+    let chain = s.audit_chain(g, 0, 10).await.unwrap();
+    assert!(
+        verify_rows(0, GENESIS.into(), &chain).ok,
+        "redaction keeps the chain"
+    );
+    assert_eq!(chain[0].actor, "erased:p1");
+    assert_eq!(
+        chain[1].subject.as_deref(),
+        Some("grp_1"),
+        "an unrelated subject stays"
+    );
+    assert!(chain[0].commit.redacted && !chain[3].commit.redacted);
+    assert!(
+        chain.iter().all(
+            |r| !r.actor.contains("usr_gone:") && r.subject.as_deref() != Some("user:usr_gone")
+        )
+    );
+    let (redacted, erasures) = s.redaction_state(g).await.unwrap();
+    assert_eq!(redacted.len(), 3);
+    assert_eq!(unexplained_redactions(&redacted, &erasures), 0);
+    assert_eq!(unexplained_redactions(&redacted, &[]), 3);
+    assert!(
+        s.erase_mentions(&erasure, &marker)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing left to erase"
+    );
+
+    let mut forged = chain.clone();
+    forged[3].subject = Some("user:usr_other".into());
+    assert!(
+        !verify_rows(0, GENESIS.into(), &forged).ok,
+        "a changed subject breaks its commitment"
+    );
+    let mut unsalted = chain.clone();
+    unsalted[3].commit.actor_salt = None;
+    assert!(
+        !verify_rows(0, GENESIS.into(), &unsalted).ok,
+        "only a redacted row may drop a salt"
+    );
+}
+
+/// The pending mark, its last-owner check, the purge claim, holds and the
+/// export slot.
+async fn accounts(s: &dyn ConsoleStore) {
+    use assay_auth::console::account::{ACCOUNT_DELETED, ACCOUNT_PENDING, AccountState, Blocker};
+    let u = "usr_acct";
+    let state = AccountState {
+        user_id: u.into(),
+        status: ACCOUNT_PENDING.into(),
+        delete_after: Some(10.0),
+        erase: true,
+        requested_at: 1.0,
+        updated_at: 1.0,
+    };
+    assert!(s.begin_account_deletion(&state).await.unwrap().is_empty());
+    assert!(
+        s.begin_account_deletion(&state).await.unwrap().is_empty(),
+        "already pending"
+    );
+    assert_eq!(s.account_state(u).await.unwrap(), Some(state.clone()));
+    assert!(s.cancel_account_deletion(u).await.unwrap());
+    assert!(!s.cancel_account_deletion(u).await.unwrap());
+    assert!(s.begin_account_deletion(&state).await.unwrap().is_empty());
+    assert!(s.due_account_deletions(5.0).await.unwrap().is_empty());
+    assert_eq!(s.due_account_deletions(20.0).await.unwrap().len(), 1);
+    assert_eq!(s.claim_account_purge(u, 20.0).await.unwrap(), Ok(()));
+    assert_eq!(
+        s.claim_account_purge(u, 21.0).await.unwrap(),
+        Err(Vec::new()),
+        "claimed once"
+    );
+    s.finish_account_purge(u, 22.0).await.unwrap();
+    assert_eq!(
+        s.account_state(u).await.unwrap().unwrap().status,
+        ACCOUNT_DELETED
+    );
+    assert!(
+        !s.cancel_account_deletion(u).await.unwrap(),
+        "too late to cancel"
+    );
+
+    let a = AccountState {
+        user_id: "usr_a".into(),
+        ..state
+    };
+    assert_eq!(
+        s.begin_account_deletion(&a).await.unwrap(),
+        vec![Blocker {
+            tenant_id: "usr_a".into(),
+            reasons: vec!["agents".into()]
+        }]
+    );
+    assert_eq!(
+        s.account_state("usr_a").await.unwrap(),
+        None,
+        "nothing changes when blocked"
+    );
+
+    assert!(
+        s.set_erasure_hold("t1", u, Some("user:o"), 1.0)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !s.set_erasure_hold("t1", u, Some("user:o"), 2.0)
+            .await
+            .unwrap()
+    );
+    assert!(s.erasure_held("t1", u).await.unwrap());
+    assert!(s.set_erasure_hold("t1", u, None, 3.0).await.unwrap());
+    assert!(!s.erasure_held("t1", u).await.unwrap());
+
+    assert!(s.claim_export(u, 100.0).await.unwrap());
+    assert!(!s.claim_export(u, 200.0).await.unwrap(), "one an hour");
+    assert!(s.claim_export(u, 3700.0).await.unwrap());
+}
+
 /// A token or invite lands only at the creator's current `auth_epoch` (0
 /// for the seeded user); one written for a session from before a takeover
 /// would carry an older one.
@@ -435,6 +694,7 @@ async fn epoch_bound_writes(s: &dyn ConsoleStore) {
         used_by: None,
         used_at: None,
         revoked_at: None,
+        email: Some(format!("{id}@example.com")),
     };
     assert!(
         !s.create_token_at_epoch(&token("pat_stale"), 1)
@@ -454,17 +714,46 @@ async fn epoch_bound_writes(s: &dyn ConsoleStore) {
             .await
             .unwrap()
     );
-    let ids: Vec<String> = s
-        .list_invites(T)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|i| i.id)
-        .collect();
-    assert!(ids.contains(&"inv_now".to_string()) && !ids.contains(&"inv_stale".to_string()));
+    let invites = s.list_invites(T).await.unwrap();
+    let ids: Vec<&str> = invites.iter().map(|i| i.id.as_str()).collect();
+    assert!(ids.contains(&"inv_now") && !ids.contains(&"inv_stale"));
+    let bound = invites.iter().find(|i| i.id == "inv_now").unwrap();
+    assert_eq!(bound.email.as_deref(), Some("inv_now@example.com"));
+}
+
+/// A founder-only tenant as the release before `enrolled_by` left it.
+const BACKFILL_SEED: [&str; 5] = [
+    "INSERT INTO auth.users (id, created_at) VALUES ('usr_bf', 0)",
+    "INSERT INTO auth.agent_blueprints (id, tenant_id, display_name, harness, transport, created_at, updated_at)
+     VALUES ('bp_bf', 'usr_bf', 'b', 'h', 'mcp', 0, 0)",
+    "INSERT INTO auth.agent_instances (id, blueprint_id, tenant_id, slug, display_name, did, public_key, created_at)
+     VALUES ('inst_bf', 'bp_bf', 'usr_bf', 'bf', 'a', 'did:web:agentid.rs:usr_bf:bf', 'k', 0)",
+    "INSERT INTO auth.agent_keys (instance_id, key_id, tenant_id, public_key, status, created_at)
+     VALUES ('inst_bf', 'key-1', 'usr_bf', 'k', 'active', 0)",
+    "DELETE FROM engine.migrations WHERE module = 'auth.enrolled_by_backfill'",
+];
+/// The agent's enroller, found only when its key's adder is the same.
+const BACKFILLED: &str = "SELECT i.enrolled_by FROM auth.agent_instances i
+    JOIN auth.agent_keys k ON k.instance_id = i.id AND k.added_by = i.enrolled_by
+    WHERE i.id = 'inst_bf'";
+
+/// Two boots racing the upgrade attribute the agent and chain its row once.
+async fn backfill_race(a: &dyn ConsoleStore, b: &dyn ConsoleStore) {
+    use assay_auth::console::chain::{GENESIS, verify_rows};
+    let (x, y) = tokio::join!(a.backfill_enrolled_by(1.0), b.backfill_enrolled_by(1.0));
+    assert_eq!(x.unwrap() + y.unwrap(), 1);
+    let rows = a.audit_chain("usr_bf", 0, 10).await.unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].action, "agent.enrolled_by_backfilled");
+    assert_eq!(rows[0].detail["instance_id"], json!("inst_bf"));
+    assert!(verify_rows(0, GENESIS.into(), &rows).ok);
+    assert_eq!(a.backfill_enrolled_by(2.0).await.unwrap(), 0);
 }
 
 async fn exercise(s: Arc<dyn ConsoleStore>, m: Arc<dyn McpStore>) {
+    governance(s.as_ref()).await;
+    erasure(s.as_ref()).await;
+    accounts(s.as_ref()).await;
     groups_and_requests(s.as_ref()).await;
     tokens_audit_and_seen(s.as_ref()).await;
     tenancy(s.as_ref()).await;
@@ -484,6 +773,85 @@ async fn console_store_covers_every_query_sqlite() {
         assay_auth::oidc_provider::mcp::SqliteMcpStore::new(pool).into_dyn(),
     )
     .await;
+}
+
+#[cfg(feature = "backend-sqlite")]
+async fn file_pool(dir: &std::path::Path) -> sqlx::SqlitePool {
+    use sqlx::Executor;
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    let (dir, main) = (dir.to_path_buf(), dir.join("main.db"));
+    SqlitePoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |conn, _| {
+            let dir = dir.clone();
+            Box::pin(async move {
+                for db in ["engine", "auth"] {
+                    let file = dir.join(format!("{db}.db"));
+                    conn.execute(format!("ATTACH DATABASE '{}' AS {db}", file.display()).as_str())
+                        .await?;
+                }
+                Ok(())
+            })
+        })
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(main)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap()
+}
+
+#[cfg(feature = "backend-sqlite")]
+#[tokio::test]
+async fn racing_boots_backfill_each_agent_once_sqlite() {
+    use assay_auth::console::SqliteConsoleStore;
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (file_pool(dir.path()).await, file_pool(dir.path()).await);
+    for stmt in ["CREATE TABLE IF NOT EXISTS engine.migrations (
+            module TEXT NOT NULL, version INTEGER NOT NULL, PRIMARY KEY (module, version))"]
+    {
+        sqlx::query(stmt).execute(&first).await.unwrap();
+    }
+    assay_auth::schema::migrate_sqlite(&first).await.unwrap();
+    for stmt in BACKFILL_SEED {
+        sqlx::query(stmt).execute(&first).await.unwrap();
+    }
+    backfill_race(
+        &SqliteConsoleStore::new(first.clone()),
+        &SqliteConsoleStore::new(second),
+    )
+    .await;
+    let by: Option<String> = sqlx::query_scalar(BACKFILLED)
+        .fetch_one(&first)
+        .await
+        .unwrap();
+    assert_eq!(by.as_deref(), Some("usr_bf"));
+}
+
+/// A boot that scanned before a racing boot committed attributes and
+/// chains nothing.
+#[cfg(feature = "backend-postgres")]
+async fn backfill_behind_a_racing_boot(pool: &sqlx::PgPool) {
+    use assay_auth::console::audit_store::AuditChain;
+    for stmt in [
+        "UPDATE auth.agent_instances SET enrolled_by = NULL WHERE id = 'inst_bf'",
+        BACKFILL_SEED[4],
+    ] {
+        sqlx::query(stmt).execute(pool).await.unwrap();
+    }
+    let mut racing = pool.begin().await.unwrap();
+    sqlx::query("UPDATE auth.agent_instances SET enrolled_by = 'usr_bf' WHERE id = 'inst_bf'")
+        .execute(&mut *racing)
+        .await
+        .unwrap();
+    let store = assay_auth::console::PostgresConsoleStore::new(pool.clone());
+    let late = tokio::spawn(async move { store.backfill_enrolled_by(3.0).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    racing.commit().await.unwrap();
+    assert_eq!(late.await.unwrap().unwrap(), 0);
+    let store = assay_auth::console::PostgresConsoleStore::new(pool.clone());
+    assert_eq!(store.audit_chain("usr_bf", 0, 10).await.unwrap().len(), 1);
 }
 
 #[cfg(feature = "backend-postgres")]
@@ -527,6 +895,20 @@ async fn console_store_covers_every_query_pg() {
     assay_auth::schema::migrate_postgres(&pool)
         .await
         .expect("migrate twice");
+    for stmt in BACKFILL_SEED {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
+    backfill_race(
+        &assay_auth::console::PostgresConsoleStore::new(pool.clone()),
+        &assay_auth::console::PostgresConsoleStore::new(pool.clone()),
+    )
+    .await;
+    let by: Option<String> = sqlx::query_scalar(BACKFILLED)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(by.as_deref(), Some("usr_bf"));
+    backfill_behind_a_racing_boot(&pool).await;
     for stmt in SEED {
         sqlx::query(stmt).execute(&pool).await.unwrap();
     }

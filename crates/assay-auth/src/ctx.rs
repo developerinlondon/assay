@@ -27,6 +27,43 @@ use crate::passkey::PasskeyManager;
 #[cfg(feature = "auth-zanzibar")]
 use crate::zanzibar::ZanzibarStore;
 
+/// Data another module stores about an agent.
+#[async_trait::async_trait]
+pub trait DataHook: Send + Sync {
+    /// The agent with `did` in `tenant_id` was removed: drop what is kept
+    /// for it.
+    async fn agent_removed(&self, tenant_id: &str, did: &str) -> anyhow::Result<()>;
+
+    /// The account `user_id`, whose DID was `did`, was purged: drop what is
+    /// kept for it. Runs again if the purge is retried.
+    async fn account_purged(&self, user_id: &str, did: &str) -> anyhow::Result<()>;
+}
+
+#[derive(Clone, Default)]
+pub struct DataHooks(Arc<std::sync::RwLock<Vec<Arc<dyn DataHook>>>>);
+
+impl DataHooks {
+    pub fn register(&self, hook: Arc<dyn DataHook>) {
+        self.0.write().unwrap_or_else(|e| e.into_inner()).push(hook);
+    }
+
+    pub async fn agent_removed(&self, tenant_id: &str, did: &str) -> anyhow::Result<()> {
+        let hooks = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();
+        for h in hooks {
+            h.agent_removed(tenant_id, did).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn account_purged(&self, user_id: &str, did: &str) -> anyhow::Result<()> {
+        let hooks = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();
+        for h in hooks {
+            h.account_purged(user_id, did).await?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct AuthCtx {
@@ -44,6 +81,13 @@ pub struct AuthCtx {
     /// tokens, tenant audit, agent last-seen. Optional; console routes
     /// answer 503 without it.
     pub console: Option<Arc<dyn crate::console::ConsoleStore>>,
+    /// Email sender for member notifications; `None` sends nothing.
+    pub notifier: Option<Arc<dyn crate::console::notify::Notifier>>,
+    /// URL guard and sealing key for the audit export sink.
+    pub outbound: Option<Arc<crate::outbound::Outbound>>,
+    /// Modules holding per-agent or per-account data (messages) register
+    /// here; removal and erasure call every hook. Shared by every clone.
+    pub data_hooks: DataHooks,
     /// Optional vault-backed profile reader for recovery bundles.
     /// Wired by the engine when the vault module is present.
     pub recovery_profile: Option<Arc<dyn crate::store::RecoveryProfileReader>>,
@@ -123,6 +167,9 @@ impl AuthCtx {
             login_guard: Arc::default(),
             agent_identity: None,
             console: None,
+            notifier: None,
+            outbound: None,
+            data_hooks: DataHooks::default(),
             recovery_profile: None,
             #[cfg(feature = "auth-recovery")]
             recovery: None,

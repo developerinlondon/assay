@@ -18,12 +18,16 @@ use super::store::ConsoleStore;
 pub mod access;
 pub mod audit;
 pub mod clients;
+pub mod cross_requests;
+pub mod deletion;
+pub mod grant_flows;
 pub mod grants;
 pub mod groups;
 pub mod last_seen;
 pub mod me;
 pub mod namespaces;
 pub mod owner;
+pub mod profile;
 pub mod requests;
 pub mod subjects;
 pub mod subscriptions;
@@ -105,6 +109,12 @@ where
                 .delete(grants::remove),
         )
         .route("/grants/vocabulary", get(grants::vocabulary))
+        .route("/grants/presets/{name}", post(grant_flows::apply_preset))
+        .route(
+            "/grants/blocks/{tenant}",
+            axum::routing::put(cross_requests::block).delete(cross_requests::unblock),
+        )
+        .route("/access/explain", get(grant_flows::explain))
         .route("/grants/requests", get(requests::list))
         .route("/grants/requests/{id}/approve", post(requests::approve))
         .route("/grants/requests/{id}/deny", post(requests::deny))
@@ -112,6 +122,30 @@ where
         .route("/access", get(access::view))
         .route("/audit", get(audit::list))
         .route("/audit/summary", get(audit::summary))
+        .route("/audit/facets", get(audit::facets))
+        .route(
+            "/audit/verify",
+            post(crate::console::governance::verify::verify),
+        )
+        .route(
+            "/audit/retention",
+            get(crate::console::governance::retention::get)
+                .put(crate::console::governance::retention::put),
+        )
+        .route(
+            "/audit/retention/pending",
+            axum::routing::delete(crate::console::governance::retention::cancel),
+        )
+        .route(
+            "/audit/sink",
+            get(crate::console::governance::sink::get)
+                .put(crate::console::governance::sink::put)
+                .delete(crate::console::governance::sink::delete),
+        )
+        .route(
+            "/audit/sink/test",
+            post(crate::console::governance::sink::test),
+        )
         .route("/me/sessions", get(me::sessions).delete(me::revoke_others))
         .route("/me/sessions/{id}", delete(me::revoke_session))
         .route("/me/passkeys", get(me::passkeys))
@@ -149,6 +183,27 @@ where
         )
         .route("/danger/{action}", post(tenant::danger::request))
         .route("/danger/{action}/confirm", post(tenant::danger::confirm))
+        .route("/me/export", post(deletion::export::export))
+        .route(
+            "/me/photo",
+            axum::routing::put(profile::put_photo).delete(profile::delete_photo),
+        )
+        .route("/agent-instances/{id}/name", patch(profile::rename_agent))
+        .route("/me/delete", post(deletion::account::request))
+        .route("/me/delete/confirm", post(deletion::account::confirm))
+        .route("/me/delete/cancel", post(deletion::account::cancel))
+        .route(
+            "/audit/erasure-holds/{user_id}",
+            axum::routing::put(deletion::account::hold).delete(deletion::account::hold),
+        )
+        .route(
+            "/agent-instances/{id}/remove",
+            post(deletion::agent::request),
+        )
+        .route(
+            "/agent-instances/{id}/remove/confirm",
+            post(deletion::agent::confirm),
+        )
         .route("/subscriptions/{id}/pause", post(subscriptions::pause))
         .route("/subscriptions/{id}/resume", post(subscriptions::resume))
 }

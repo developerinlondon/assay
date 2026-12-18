@@ -239,6 +239,7 @@ pub(super) async fn harness_cfg(
     )
     .with_oidc(registry)
     .with_oidc_provider(provider)
+    .with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn())
     .with_recovery(assay_auth::recovery::PasswordRecovery::new(
         Arc::new(assay_auth::recovery::SqliteRecoveryStore::new(pool.clone())),
         Arc::new(NoMail),

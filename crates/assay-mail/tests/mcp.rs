@@ -129,7 +129,7 @@ async fn a_revoked_instance_is_refused_before_its_token_expires() {
     let store = l.world.auth.agent_identity.as_ref().unwrap();
     assert!(
         store
-            .update_instance("usr_a", &l.agent.instance_id, None, Some("revoked"))
+            .update_instance("usr_a", &l.agent.instance_id, None, Some("revoked"), None)
             .await
             .unwrap()
     );
@@ -341,7 +341,13 @@ async fn legacy_clients_initialize_and_list_seven_tools() {
             "storage_request_increase",
             "upload_begin",
             "upload_status",
-            "upload_complete"
+            "upload_complete",
+            "set_delivery_endpoint",
+            "get_delivery_endpoint",
+            "grants_describe",
+            "grants_list",
+            "access_check",
+            "grant_request"
         ]
     );
 }
@@ -470,6 +476,7 @@ async fn whoami_names_the_stamped_instance_from_the_token() {
     assert_eq!(me["tenant_id"], "usr_a");
     assert_eq!(me["instance_id"], l.agent.instance_id.as_str());
     assert_eq!(me["scopes"], json!(["mail"]));
+    assert_eq!(me["persona"], json!({ "public": {}, "private": {} }));
 }
 
 #[tokio::test]

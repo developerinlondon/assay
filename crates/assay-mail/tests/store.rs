@@ -154,7 +154,13 @@ async fn inbox_cursor_resumes_after_the_given_row() {
     let rest = w
         .mail
         .store
-        .inbox("did:r", Some(&cursor), 10, now_secs())
+        .inbox(
+            "did:r",
+            Some(&cursor),
+            10,
+            now_secs(),
+            assay_mail::types::View::Agent,
+        )
         .await
         .unwrap();
     let got: Vec<&str> = rest.iter().map(|s| s.message.id.as_str()).collect();

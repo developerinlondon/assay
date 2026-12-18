@@ -3,6 +3,14 @@
 //! endpoints, and its verification keys. Agent-facing reference:
 //! `docs/agent-lifecycle.md`.
 
+pub mod accountable;
+#[cfg(feature = "auth-jwt")]
+pub mod audience;
+pub mod backfill;
+pub mod card;
+#[cfg(feature = "auth-jwt")]
+mod lookup;
+pub mod persona;
 pub mod profile;
 
 #[cfg(feature = "auth-jwt")]
@@ -76,6 +84,8 @@ mod events {
         };
         if let Err(e) = store.record_event(&entry).await {
             tracing::error!(?e, event, did = %instance.did, "agent identity event not stored");
+            crate::console::chain::note_dropped();
+            let _ = store.record_dropped(&instance.tenant_id).await;
         }
     }
 }
@@ -98,6 +108,18 @@ where
             axum::routing::patch(updates::patch_instance),
         )
         .route("/agent-instances/{id}/events", get(updates::list_events))
+        .route(
+            "/agent-self/icon",
+            axum::routing::put(persona::put_self_icon).delete(persona::delete_self_icon),
+        )
+        .route(
+            "/agent-instances/{id}/icon",
+            axum::routing::put(persona::put_instance_icon).delete(persona::delete_instance_icon),
+        )
+        .route("/agents/{did}/persona", get(persona::get_persona))
+        .route("/agents/{did}/presence", get(lookup::presence))
+        .route("/agent-lookup", get(lookup::by_did))
+        .route("/agent-instances/{id}/keys", get(lookup::key_history))
         .route(
             "/agent-instances/{id}/reenrol-code",
             post(keys::issue_reenrol_code).delete(keys::void_reenrol_code),

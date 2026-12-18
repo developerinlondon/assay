@@ -17,6 +17,8 @@ pub const ROLE_NONE: &str = "none";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
+    /// Reads the console; changes nothing.
+    Viewer,
     Member,
     Admin,
     Owner,
@@ -25,6 +27,7 @@ pub enum Role {
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
+            Role::Viewer => "viewer",
             Role::Member => "member",
             Role::Admin => "admin",
             Role::Owner => "owner",
@@ -33,6 +36,7 @@ impl Role {
 
     pub fn parse(raw: &str) -> Option<Role> {
         match raw {
+            "viewer" => Some(Role::Viewer),
             "member" => Some(Role::Member),
             "admin" => Some(Role::Admin),
             "owner" => Some(Role::Owner),
@@ -46,7 +50,7 @@ impl Role {
 pub fn may_grant(holder: Option<Role>, granted: Role) -> bool {
     match holder {
         Some(Role::Owner) => true,
-        Some(Role::Admin) => granted == Role::Member,
+        Some(Role::Admin) => granted <= Role::Member,
         _ => false,
     }
 }
@@ -90,16 +94,28 @@ pub async fn effective_role(
     })
 }
 
-/// Users holding `owner` in `tenant`, the implicit founder included.
+/// Users holding `owner` in `tenant`, the implicit founder included. An
+/// account being purged or purged is no owner: the purge drops its member
+/// rows, which would otherwise make a demoted founder implicit again.
 pub async fn owners(store: &dyn ConsoleStore, tenant: &str) -> anyhow::Result<Vec<String>> {
     let rows = store.list_members(tenant).await?;
-    let mut out: Vec<String> = rows
+    let mut candidates: Vec<String> = rows
         .iter()
         .filter(|m| m.role == Role::Owner.as_str())
         .map(|m| m.user_id.clone())
         .collect();
-    if !rows.iter().any(|m| m.user_id == tenant) && !out.iter().any(|u| u == tenant) {
-        out.push(tenant.to_string());
+    if !rows.iter().any(|m| m.user_id == tenant) && !candidates.iter().any(|u| u == tenant) {
+        candidates.push(tenant.to_string());
+    }
+    let mut out = Vec::with_capacity(candidates.len());
+    for user in candidates {
+        let status = store.account_state(&user).await?.map(|s| s.status);
+        if !matches!(
+            status.as_deref(),
+            Some(super::account::ACCOUNT_PURGING | super::account::ACCOUNT_DELETED)
+        ) {
+            out.push(user);
+        }
     }
     Ok(out)
 }
@@ -170,6 +186,9 @@ mod tests {
     #[test]
     fn roles_order_member_admin_owner() {
         assert!(Role::Owner > Role::Admin && Role::Admin > Role::Member);
+        assert!(Role::Member > Role::Viewer);
+        assert!(may_grant(Some(Role::Admin), Role::Viewer));
+        assert!(!may_grant(Some(Role::Viewer), Role::Viewer));
         assert_eq!(Role::parse(ROLE_NONE), None);
         assert_eq!(Role::parse("owner"), Some(Role::Owner));
     }

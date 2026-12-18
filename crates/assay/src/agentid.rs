@@ -13,10 +13,6 @@ pub const IDENTITY_PREFIX: &str = "/api/v1/engine/auth";
 /// Statement signed per machine-token exchange; see assay-auth
 /// `parse_statement` (prefix + newline + did + newline + exp).
 pub const TOKEN_STATEMENT_PREFIX: &str = "agentid-token-exchange/v1";
-/// Statement signed per agent-card publication; see assay-auth
-/// `parse_card_statement` (prefix + newline + did + newline + compact
-/// card JSON + newline + exp).
-pub const CARD_STATEMENT_PREFIX: &str = "agentid-card/v1";
 /// Statements are accepted for five minutes server-side; sign with two
 /// minutes of validity so a slow round trip cannot expire mid-flight.
 pub const STATEMENT_TTL_SECS: i64 = 120;
@@ -80,8 +76,59 @@ pub fn token_statement(did: &str, exp: i64) -> String {
     format!("{TOKEN_STATEMENT_PREFIX}\n{did}\n{exp}")
 }
 
-pub fn card_statement(did: &str, card_json: &str, exp: i64) -> String {
-    format!("{CARD_STATEMENT_PREFIX}\n{did}\n{card_json}\n{exp}")
+/// RFC 8785 canonical JSON for card values (ASCII keys, strings, booleans,
+/// integers); must match assay-auth `agent_lifecycle::card::canonical`.
+pub fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+            let fields: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{}:{}", Value::String(k.clone()), canonical_json(&map[k])))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", items.join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Detached JWS over a card (A2A section 8.4): returns `(protected,
+/// signature)`. `signatures` is not part of the signed content.
+pub fn card_jws(
+    card: &Value,
+    kid: &str,
+    private_key_b64url: &str,
+) -> Result<(String, String), String> {
+    let mut unsigned = card.clone();
+    if let Some(obj) = unsigned.as_object_mut() {
+        obj.remove("signatures");
+    }
+    let protected =
+        BASE64URL_NOPAD.encode(json!({ "alg": "EdDSA", "kid": kid }).to_string().as_bytes());
+    let input = format!(
+        "{protected}.{}",
+        BASE64URL_NOPAD.encode(canonical_json(&unsigned).as_bytes())
+    );
+    Ok((protected, sign_statement(private_key_b64url, &input)?))
+}
+
+/// The DID document's verification method id holding this private key's
+/// public half.
+fn key_id_in(did_doc: &Value, private_key_b64url: &str) -> Result<String, String> {
+    let public =
+        BASE64URL_NOPAD.encode(signing_key(private_key_b64url)?.verifying_key().as_bytes());
+    did_doc["verificationMethod"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["publicKeyJwk"]["x"].as_str() == Some(public.as_str()))
+        .and_then(|m| m["id"].as_str().map(str::to_string))
+        .ok_or_else(|| "this key is not an active key of the DID".to_string())
 }
 
 /// HTTP client for one engine. `base_url` is the engine origin (identity
@@ -395,10 +442,13 @@ impl AgentIdClient {
         tenant: &str,
         slug: &str,
     ) -> Result<Value, String> {
-        let card_json = self.fetch_card(tenant, slug).await?;
-        let card_json = card_json.trim_end().to_string();
-        let statement = card_statement(did, &card_json, now_secs() + STATEMENT_TTL_SECS);
-        let body = proof_body(did, statement, private_key_b64url)?;
+        let card: Value = serde_json::from_str(&self.fetch_card(tenant, slug).await?)
+            .map_err(|e| format!("card is not JSON: {e}"))?;
+        let did_doc: Value = serde_json::from_str(&self.fetch_did(tenant, slug).await?)
+            .map_err(|e| format!("DID document is not JSON: {e}"))?;
+        let kid = key_id_in(&did_doc, private_key_b64url)?;
+        let (protected, signature) = card_jws(&card, &kid, private_key_b64url)?;
+        let body = json!({ "did": did, "protected": protected, "signature": signature });
         self.request(reqwest::Method::POST, "/agent-card-signature", Some(&body))
             .await
     }
@@ -434,8 +484,8 @@ mod tests {
             "agentid-token-exchange/v1\ndid:web:agentid.rs:usr_x:abc\n42"
         );
         assert_eq!(
-            card_statement("did:x", "{\"a\":1}", 43),
-            "agentid-card/v1\ndid:x\n{\"a\":1}\n43"
+            canonical_json(&json!({ "b": [1, true, null], "a": { "d": "x", "c": "\u{1}" } })),
+            r#"{"a":{"c":"\u0001","d":"x"},"b":[1,true,null]}"#
         );
     }
 
@@ -504,12 +554,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sign_card_signs_exact_fetched_bytes() {
+    async fn sign_card_signs_canonical_card_with_its_kid() {
         let server = MockServer::start().await;
-        let card = json!({ "name": "Paul", "did": "did:web:agentid.rs:usr_x:abc" }).to_string();
+        let kp = fixed_keypair();
+        let did = "did:web:agentid.rs:usr_x:abc";
+        let card = json!({ "name": "Paul", "skills": [], "signatures": [{ "protected": "old" }] });
+        let doc = json!({ "verificationMethod": [
+            { "id": format!("{did}#key-1"), "publicKeyJwk": { "x": "other" } },
+            { "id": format!("{did}#key-2"), "publicKeyJwk": { "x": kp.public_key } },
+        ]});
         Mock::given(method("GET"))
             .and(path("/usr_x/abc/agent-card.json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(card.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(card.to_string()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/usr_x/abc/did.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(doc.to_string()))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -517,8 +578,6 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
             .mount(&server)
             .await;
-        let kp = fixed_keypair();
-        let did = "did:web:agentid.rs:usr_x:abc";
         let client = AgentIdClient::new(server.uri());
         client
             .sign_card(did, &kp.private_key, "usr_x", "abc")
@@ -530,12 +589,17 @@ mod tests {
             .find(|r| r.method == wiremock::http::Method::POST)
             .unwrap();
         let body: Value = serde_json::from_slice(&post.body).unwrap();
-        let lines: Vec<&str> = body["statement"].as_str().unwrap().split('\n').collect();
-        assert_eq!(lines[0], CARD_STATEMENT_PREFIX);
-        assert_eq!(lines[2], card.as_str());
+        let protected = body["protected"].as_str().unwrap();
+        let header: Value =
+            serde_json::from_slice(&BASE64URL_NOPAD.decode(protected.as_bytes()).unwrap()).unwrap();
+        assert_eq!(
+            header,
+            json!({ "alg": "EdDSA", "kid": format!("{did}#key-2") })
+        );
+        let payload = BASE64URL_NOPAD.encode(br#"{"name":"Paul","skills":[]}"#);
         assert!(verify(
             &kp.public_key,
-            body["statement"].as_str().unwrap(),
+            &format!("{protected}.{payload}"),
             body["signature"].as_str().unwrap(),
         ));
     }

@@ -239,8 +239,9 @@ dependencies = [
 
 [[package]]
 name = "assay-auth"
-version = "0.7.9"
+version = "0.8.0"
 dependencies = [
+ "aes-gcm-siv",
  "anyhow",
  "argon2",
  "askama",
@@ -252,6 +253,7 @@ dependencies = [
  "cookie",
  "data-encoding",
  "ed25519-dalek",
+ "hmac",
  "jsonwebtoken",
  "lettre",
  "openidconnect",
@@ -324,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "assay-engine"
-version = "0.7.11"
+version = "0.7.12"
 dependencies = [
  "anyhow",
  "assay-auth",
@@ -356,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "assay-lua"
-version = "0.22.4"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "assay-authz",
@@ -415,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "assay-mail"
-version = "0.2.5"
+version = "0.3.0"
 dependencies = [
  "aes-gcm-siv",
  "anyhow",
@@ -459,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "assay-vault"
-version = "0.6.7"
+version = "0.6.8"
 dependencies = [
  "aes-gcm-siv",
  "anyhow",

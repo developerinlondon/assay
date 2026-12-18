@@ -8,11 +8,19 @@
     feature = "auth-zanzibar"
 ))]
 
+#[path = "console/agent_lookup.rs"]
+mod agent_lookup;
 mod common;
+#[path = "console/deletion.rs"]
+mod deletion;
 #[path = "console/harness.rs"]
 mod harness;
 #[path = "lifecycle/lab.rs"]
 mod lab;
+#[path = "console/profile.rs"]
+mod profile;
+#[path = "console/service_tokens.rs"]
+mod service_tokens;
 
 use assay_auth::store::{PasskeyCred, Session};
 use axum::http::StatusCode;
@@ -395,6 +403,13 @@ async fn entitled(l: &lab::Lab, tenant: &str, slug: &str) -> usize {
 async fn a_paused_subscription_drops_out_of_entitlements_until_resumed() {
     let l = console_lab().await;
     let service = l.agent(STRANGER, "svc", 4).await;
+    l.call(
+        "PATCH",
+        &format!("/api/agent-instances/{}", service.id),
+        Auth::Session(STRANGER),
+        Some(json!({ "kind": "service" })),
+    )
+    .await;
     let (tenant, slug) = lab::did_parts(&service.did);
     let r = l
         .call(

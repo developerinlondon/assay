@@ -125,8 +125,8 @@ async fn mcp_lab_with(broken_refresh: bool) -> Lab {
     ));
     let users = Arc::new(SqliteUserStore::new(pool.clone()));
     let sessions = Arc::new(SqliteSessionStore::new(pool.clone()));
-    add_user(&users, &sessions, OWNER).await;
-    add_user(&users, &sessions, STRANGER).await;
+    add_user(users.as_ref(), sessions.as_ref(), OWNER).await;
+    add_user(users.as_ref(), sessions.as_ref(), STRANGER).await;
     let ctx = AuthCtx::new(users, sessions)
         .with_jwt(jwt)
         .with_agent_identity(Arc::new(SqliteAgentIdentityStore::new(pool.clone())))
@@ -135,7 +135,13 @@ async fn mcp_lab_with(broken_refresh: bool) -> Lab {
         .nest("/auth", assay_auth::oidc_provider::spec_router::<State>())
         .nest("/api", assay_auth::agent_identity::router::<State>())
         .with_state(State { auth: ctx.clone() });
-    Lab { app, ctx, pool }
+    Lab {
+        app,
+        ctx,
+        pool,
+        #[cfg(feature = "backend-postgres")]
+        pg: None,
+    }
 }
 
 struct Page {
@@ -444,6 +450,44 @@ async fn confirmed_transfer_revokes_every_old_key_and_keeps_the_identity() {
     assert_eq!(e["detail"]["old_custody"], "client");
     assert_eq!(e["detail"]["new_custody"], "engine");
     assert_eq!(e["detail"]["client_id"], json!(client));
+}
+
+#[tokio::test]
+async fn a_completed_transfer_makes_the_approving_owner_accountable() {
+    let l = mcp_lab().await;
+    let a = l.agent(OWNER, "Ada", 1).await;
+    sqlx::query("UPDATE auth.agent_instances SET enrolled_by = NULL WHERE id = ?")
+        .bind(&a.id)
+        .execute(&l.pool)
+        .await
+        .unwrap();
+    let enrolled_by = || async {
+        l.ctx
+            .agent_identity
+            .as_ref()
+            .unwrap()
+            .get_instance(OWNER, &a.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .enrolled_by
+    };
+    sqlx::query("UPDATE auth.users SET auth_epoch = 2 WHERE id = ?")
+        .bind(OWNER)
+        .execute(&l.pool)
+        .await
+        .unwrap();
+    let client = register(&l).await;
+    let redirect = approve(
+        &l,
+        OWNER,
+        &client,
+        &[("agent", &a.id), ("confirm_transfer", &a.id)],
+    )
+    .await;
+    assert_eq!(enrolled_by().await, None, "approval alone changes nothing");
+    assert_eq!(redeem(&l, &client, &redirect).await, a.did);
+    assert_eq!(enrolled_by().await.as_deref(), Some(OWNER));
 }
 
 #[tokio::test]
@@ -786,6 +830,33 @@ async fn a_transfer_approved_by_an_owner_dies_if_the_owner_is_demoted_before_red
 }
 
 #[tokio::test]
+async fn a_transfer_dies_if_the_approving_account_changes_hands_before_redemption() {
+    let l = mcp_lab().await;
+    let a = l.agent(OWNER, "Ada", 1).await;
+    let client = register(&l).await;
+    let redirect = approve(
+        &l,
+        OWNER,
+        &client,
+        &[("agent", &a.id), ("confirm_transfer", &a.id)],
+    )
+    .await;
+    assert_eq!(redirect.status, StatusCode::SEE_OTHER, "{}", redirect.body);
+    sqlx::query("UPDATE auth.users SET auth_epoch = auth_epoch + 1 WHERE id = ?")
+        .bind(OWNER)
+        .execute(&l.pool)
+        .await
+        .unwrap();
+    let r = token_for_code(&l, &client, &code_of(&redirect)).await;
+    assert_ne!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        record(&l, &a.id).await["custody"],
+        "client",
+        "nothing moved"
+    );
+}
+
+#[tokio::test]
 async fn a_suspended_tenant_approves_nothing() {
     let l = mcp_lab_console().await;
     let client = register(&l).await;
@@ -802,48 +873,78 @@ async fn a_suspended_tenant_approves_nothing() {
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
 }
 
-#[tokio::test]
-async fn a_removed_founder_cannot_approve_a_device() {
-    let l = mcp_lab_console().await;
-    let client = register(&l).await;
+async fn device_user_code(l: &Lab, client: &str) -> String {
     let start = send(
-        &l,
+        l,
         form_post(
             "/auth/device_authorization",
             "",
-            &[("client_id", &client), ("resource", RESOURCE)],
+            &[("client_id", client), ("resource", RESOURCE)],
         ),
     )
     .await;
-    let user_code = serde_json::from_str::<Value>(&start.body).unwrap()["user_code"]
+    serde_json::from_str::<Value>(&start.body).unwrap()["user_code"]
         .as_str()
         .unwrap()
-        .to_string();
-    founder_becomes(&l, "none").await;
+        .to_string()
+}
+
+async fn approve_device(l: &Lab, user_code: &str) -> Page {
     let cookie = format!("assay_session=sess_{OWNER}");
     let csrf = format!("csrf_{OWNER}");
-    let r = send(
-        &l,
+    send(
+        l,
         form_post(
             "/auth/device",
             &cookie,
             &[
                 ("csrf_token", &csrf),
-                ("user_code", &user_code),
+                ("user_code", user_code),
                 ("decision", "allow"),
                 ("agent_name", "Headless"),
             ],
         ),
     )
-    .await;
+    .await
+}
+
+async fn stamped(l: &Lab) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = ?")
+        .bind(OWNER)
+        .fetch_one(&l.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_removed_founder_cannot_approve_a_device() {
+    let l = mcp_lab_console().await;
+    let client = register(&l).await;
+    let user_code = device_user_code(&l, &client).await;
+    founder_becomes(&l, "none").await;
+    let r = approve_device(&l, &user_code).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
-    let stamped: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = ?")
-            .bind(OWNER)
-            .fetch_one(&l.pool)
-            .await
-            .unwrap();
-    assert_eq!(stamped, 0, "no agent was stamped");
+    assert_eq!(stamped(&l).await, 0, "no agent was stamped");
+}
+
+#[tokio::test]
+async fn an_account_pending_deletion_approves_nothing() {
+    let l = mcp_lab_console().await;
+    let client = register(&l).await;
+    let user_code = device_user_code(&l, &client).await;
+    sqlx::query(
+        "INSERT INTO auth.account_state (user_id, status, delete_after, erase, requested_at, updated_at)
+         VALUES (?, 'pending_deletion', 9e12, FALSE, 0, 0)",
+    )
+    .bind(OWNER)
+    .execute(&l.pool)
+    .await
+    .unwrap();
+    let r = approve(&l, OWNER, &client, &[("agent_name", "New")]).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "consent: {}", r.body);
+    let r = approve_device(&l, &user_code).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "device: {}", r.body);
+    assert_eq!(stamped(&l).await, 0, "no agent was stamped");
 }
 
 #[tokio::test]

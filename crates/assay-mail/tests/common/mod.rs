@@ -301,6 +301,7 @@ impl World {
                 card_signature: None,
                 card_statement: None,
                 custody: "client".to_string(),
+                enrolled_by: None,
                 created_at: 2.0,
             })
             .await
@@ -316,6 +317,7 @@ impl World {
                 &format!("inst_{tenant}_{slug}"),
                 None,
                 Some("revoked"),
+                None,
             )
             .await
             .expect("revoke");

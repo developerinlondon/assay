@@ -239,7 +239,104 @@ pub struct ServeArgs {
     pub record: Option<String>,
     pub preamble_file: Option<String>,
     pub cwd: Option<String>,
+    pub handover_timeout: u64,
+    pub harness: String,
+    pub harness_opts: Vec<String>,
+    pub state_dir: Option<String>,
     pub command: Vec<String>,
+}
+
+fn bindings_for(key_file: &str, state_dir: Option<&str>) -> assay::agent_bindings::BindingStore {
+    let dir = match state_dir {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::Path::new(key_file)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::PathBuf::from(".")),
+    };
+    assay::agent_bindings::BindingStore::new(dir)
+}
+
+fn key_did(key_file: &str, did: Option<String>) -> Result<String, String> {
+    if let Some(did) = did {
+        return Ok(did);
+    }
+    let text = std::fs::read_to_string(key_file)
+        .map_err(|e| format!("reading key file {key_file}: {e}"))?;
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| v.get("did").and_then(Value::as_str).map(str::to_string))
+        .ok_or_else(|| "the key file has no did; pass --did".to_string())
+}
+
+pub struct SendCliArgs {
+    pub key_file: String,
+    pub did: Option<String>,
+    pub to: Option<String>,
+    pub message: String,
+    pub reply: bool,
+    pub task: Option<String>,
+    pub context: Option<String>,
+    pub answers: Option<String>,
+    pub bind: Option<String>,
+    pub publisher: Option<String>,
+    pub state_dir: Option<String>,
+}
+
+fn send_args(opts: &GlobalOpts, a: SendCliArgs) -> Result<assay::agent_send::SendArgs, String> {
+    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let (task_id, context_id, env_to) = if a.reply {
+        let task = a.task.clone().or_else(|| env("AGENTID_TASK_ID"));
+        let context = a.context.clone().or_else(|| env("AGENTID_CONTEXT_ID"));
+        if task.is_none() && context.is_none() {
+            return Err(
+                "--reply needs AGENTID_TASK_ID or AGENTID_CONTEXT_ID (run under agent serve)"
+                    .into(),
+            );
+        }
+        (task, context, env("AGENTID_SENDER_DID"))
+    } else {
+        (a.task.clone(), a.context.clone(), None)
+    };
+    let to_did =
+        a.to.clone()
+            .or(env_to)
+            .ok_or("--to is required (a did:web recipient)")?;
+    let bind = a
+        .bind
+        .as_deref()
+        .map(|b| {
+            b.split_once(':')
+                .filter(|(adapter, r)| !adapter.is_empty() && !r.is_empty())
+                .map(|(adapter, r)| (adapter.to_string(), r.to_string()))
+                .ok_or_else(|| "--bind takes <adapter>:<ref>".to_string())
+        })
+        .transpose()?;
+    let engine_url = opts.engine_url.trim_end_matches('/').to_string();
+    Ok(assay::agent_send::SendArgs {
+        publisher_url: a.publisher.clone().unwrap_or_else(|| engine_url.clone()),
+        engine_url,
+        did: key_did(&a.key_file, a.did.clone())?,
+        private_key: resolve_key(None, Some(&a.key_file))?,
+        to_did,
+        text: a.message.clone(),
+        task_id,
+        context_id,
+        answers: a
+            .answers
+            .clone()
+            .or_else(|| a.reply.then(|| env("AGENTID_MESSAGE_ID")).flatten()),
+        bind,
+        bindings: Some(bindings_for(&a.key_file, a.state_dir.as_deref())),
+    })
+}
+
+pub async fn send(opts: &GlobalOpts, args: SendCliArgs) -> ExitCode {
+    match send_args(opts, args) {
+        Ok(args) => emit_result(opts, assay::agent_send::send(args).await).await,
+        Err(message) => fail(message),
+    }
 }
 
 fn serve_config(
@@ -265,15 +362,30 @@ fn serve_config(
         .map_err(|e| format!("reading secret file {}: {e}", args.secret_file))?
         .trim()
         .to_string();
-    let key_text = std::fs::read_to_string(&args.key_file)
-        .map_err(|e| format!("reading key file {}: {e}", args.key_file))?;
-    let did = match args.did {
-        Some(did) => did,
-        None => serde_json::from_str::<Value>(&key_text)
-            .ok()
-            .and_then(|v| v.get("did").and_then(Value::as_str).map(str::to_string))
-            .ok_or("the key file has no did; pass --did")?,
-    };
+    let did = key_did(&args.key_file, args.did)?;
+    if args.handover_timeout == 0 {
+        return Err("--handover-timeout must be at least 1 second".into());
+    }
+    let harness_opts = args
+        .harness_opts
+        .iter()
+        .map(|o| {
+            o.split_once('=')
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .ok_or_else(|| format!("--harness-opt takes key=value, got {o:?}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let harness = assay::agent_harness::Harness::from_spec(&args.harness, &harness_opts)?;
+    let is_command = matches!(harness, assay::agent_harness::Harness::Command);
+    if is_command && args.command.is_empty() {
+        return Err("--harness command needs a command after `--`".into());
+    }
+    if !is_command && !args.command.is_empty() {
+        return Err(format!(
+            "--harness {} does not run a command after `--`; remove it or use --harness command",
+            args.harness
+        ));
+    }
     Ok(assay::agent_serve::ServeConfig {
         secret,
         engine_url: opts.engine_url.trim_end_matches('/').to_string(),
@@ -288,6 +400,8 @@ fn serve_config(
         } else {
             assay::agent_serve::Mode::Reply
         },
+        harness,
+        bindings: Some(bindings_for(&args.key_file, args.state_dir.as_deref())),
         extras: assay::agent_serve::ServeExtras {
             ack: args.ack,
             record: args
@@ -301,6 +415,7 @@ fn serve_config(
                 None => None,
             },
             cwd,
+            handover_timeout: Some(std::time::Duration::from_secs(args.handover_timeout)),
         },
     })
 }

@@ -171,6 +171,43 @@ async fn a_verified_trusted_email_takes_over_a_bare_unverified_account() {
     let user = h.ctx.users.get_user_by_id(&id).await.unwrap().unwrap();
     assert!(user.email_verified);
     assert_eq!(google_user(&h).await.expect("linked").id, id);
+    assert_claim_chained(&h, &id).await;
+}
+
+/// The takeover is a chained row in the account's own audit, naming the
+/// provider and how many of each credential went. The account appears only
+/// as actor and subject, which erasure pseudonymises; the detail is kept.
+async fn assert_claim_chained(h: &Harness, id: &str) {
+    use assay_auth::console::chain::{GENESIS, verify_rows};
+    let store = h.ctx.console.as_ref().unwrap();
+    let chain = store.audit_chain(id, 0, 50).await.unwrap();
+    assert!(verify_rows(0, GENESIS.into(), &chain).ok);
+    let row = chain
+        .iter()
+        .find(|r| r.action == "account.claimed")
+        .expect("a chained account.claimed row");
+    let user = format!("user:{id}");
+    assert_eq!(row.kind, "account");
+    assert_eq!(row.actor, user);
+    assert_eq!(row.subject.as_deref(), Some(user.as_str()));
+    assert_eq!(row.source, "system");
+    assert!(
+        !row.detail.to_string().contains(id),
+        "actor and subject name the account; the detail must not: {}",
+        row.detail
+    );
+    assert_eq!(row.detail["provider"], "google");
+    let revoked = &row.detail["revoked"];
+    for (kind, n) in [
+        ("password", 1),
+        ("passkeys", 1),
+        ("upstream links", 1),
+        ("recovery tokens", 1),
+        ("refresh tokens", 0),
+        ("sessions", 2),
+    ] {
+        assert_eq!(revoked[kind], n, "{kind}: {revoked}");
+    }
 }
 
 /// The same verified address on both sides is the same person: link, and

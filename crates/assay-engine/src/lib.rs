@@ -408,6 +408,11 @@ async fn build_auth_ctx_pg(
     ctx = ctx.with_console(assay_auth::console::PostgresConsoleStore::new(pool.clone()).into_dyn());
 
     #[cfg(feature = "auth-recovery")]
+    {
+        ctx.notifier = notifier(cfg)?;
+    }
+    ctx.outbound = outbound(cfg)?;
+    #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
         let store = Arc::new(assay_auth::recovery::PostgresRecoveryStore::new(
             pool.clone(),
@@ -556,6 +561,11 @@ async fn build_auth_ctx_sqlite(
     ));
     ctx = ctx.with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn());
 
+    #[cfg(feature = "auth-recovery")]
+    {
+        ctx.notifier = notifier(cfg)?;
+    }
+    ctx.outbound = outbound(cfg)?;
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
         let store = Arc::new(assay_auth::recovery::SqliteRecoveryStore::new(pool.clone()));
@@ -733,6 +743,7 @@ async fn migrate_human_subjects(_: &assay_auth::AuthCtx) -> anyhow::Result<()> {
 /// Tenants past their deletion grace period are purged on a timer.
 #[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
 fn spawn_tenant_purge(ctx: assay_auth::AuthCtx) {
+    let sweep_ctx = ctx.clone();
     assay_domain::supervise::spawn_supervised("tenant-purge", move || {
         let ctx = ctx.clone();
         async move {
@@ -743,6 +754,40 @@ fn spawn_tenant_purge(ctx: assay_auth::AuthCtx) {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(purged = n, "purged deleted tenants"),
                     Err(e) => tracing::warn!(error = %e, "tenant purge"),
+                }
+                match assay_auth::console::routes::deletion::account::purge_due(&ctx).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(purged = n, "purged deleted accounts"),
+                    Err(e) => tracing::warn!(error = %e, "account purge"),
+                }
+                match assay_auth::console::routes::deletion::agent::retry_cleanup(&ctx).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(cleaned = n, "cleaned up removed agents' data"),
+                    Err(e) => tracing::warn!(error = %e, "removed agent cleanup"),
+                }
+            }
+        }
+    });
+    assay_domain::supervise::spawn_supervised("grant-sweep", move || {
+        let ctx = sweep_ctx.clone();
+        async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            let mut rounds: u64 = 0;
+            loop {
+                tick.tick().await;
+                rounds += 1;
+                if let Err(e) = assay_auth::console::routes::grant_flows::sweep_expired(&ctx).await
+                {
+                    tracing::warn!(error = %e, "expired grant sweep");
+                }
+                if let Err(e) = assay_auth::console::governance::sink::sink_pass(&ctx).await {
+                    tracing::warn!(error = %e, "audit sink");
+                }
+                if rounds % 60 == 1
+                    && let Err(e) =
+                        assay_auth::console::governance::retention::retention_pass(&ctx).await
+                {
+                    tracing::warn!(error = %e, "audit retention");
                 }
             }
         }
@@ -836,6 +881,51 @@ impl std::fmt::Debug for RecoveryOptions {
     }
 }
 
+/// Guard and sealing key for the audit export sink: the same delivery key
+/// and allow-list as message delivery.
+fn outbound(cfg: &EngineConfig) -> anyhow::Result<Option<Arc<assay_auth::outbound::Outbound>>> {
+    let m = &cfg.messages;
+    let Some(key) = m.delivery_key()? else {
+        return Ok(None);
+    };
+    let mut secrets = assay_auth::outbound::SecretBox::from_encoded(&key)?;
+    for previous in m.previous_delivery_keys()? {
+        secrets = secrets.with_previous_encoded(&previous)?;
+    }
+    let guard = assay_auth::outbound::Guard::new(&m.outbound_allow_origins);
+    Ok(Some(Arc::new(assay_auth::outbound::Outbound {
+        guard,
+        secrets,
+    })))
+}
+
+/// Member notification email shares the recovery relay and sender. It is
+/// on whenever `auth.recovery.smtp` is set, with or without recovery.
+#[cfg(feature = "auth-recovery")]
+fn notifier(
+    cfg: &EngineConfig,
+) -> anyhow::Result<Option<Arc<dyn assay_auth::console::notify::Notifier>>> {
+    let Some(smtp) = cfg.auth.recovery.smtp.as_ref() else {
+        return Ok(None);
+    };
+    let mailer = assay_auth::recovery::SmtpRecoveryMailer::new(smtp_settings(smtp))?;
+    Ok(Some(Arc::new(mailer)))
+}
+
+#[cfg(feature = "auth-recovery")]
+fn smtp_settings(
+    smtp: &crate::config::AuthSmtpConfig,
+) -> assay_auth::recovery::SmtpRecoverySettings {
+    assay_auth::recovery::SmtpRecoverySettings {
+        host: smtp.host.clone(),
+        port: smtp.port,
+        username: smtp.username.clone(),
+        password: smtp.password.clone(),
+        from: smtp.from.clone(),
+        starttls: smtp.starttls,
+    }
+}
+
 fn recovery_options(cfg: &EngineConfig) -> anyhow::Result<Option<RecoveryOptions>> {
     if !cfg.auth.recovery.enabled {
         return Ok(None);
@@ -847,14 +937,7 @@ fn recovery_options(cfg: &EngineConfig) -> anyhow::Result<Option<RecoveryOptions
         .join("auth/recovery")
         .map_err(|error| anyhow::anyhow!("build auth recovery URL: {error}"))?;
     Ok(Some(RecoveryOptions {
-        smtp: assay_auth::recovery::SmtpRecoverySettings {
-            host: smtp.host.clone(),
-            port: smtp.port,
-            username: smtp.username.clone(),
-            password: smtp.password.clone(),
-            from: smtp.from.clone(),
-            starttls: smtp.starttls,
-        },
+        smtp: smtp_settings(smtp),
         recovery_url,
         token_ttl: std::time::Duration::from_secs(cfg.auth.recovery.token_ttl_seconds),
         request_cooldown: std::time::Duration::from_secs(

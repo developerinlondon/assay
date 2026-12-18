@@ -13,7 +13,7 @@ use super::types::{AgentInstance, CUSTODY_CLIENT, CUSTODY_ENGINE};
 use crate::agent_lifecycle::profile::KIND_SERVICE;
 
 const KEY_COLUMNS: &str =
-    "instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at";
+    "instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at, added_by";
 
 fn map_key(row: sqlx::sqlite::SqliteRow) -> AgentKey {
     AgentKey {
@@ -25,14 +25,17 @@ fn map_key(row: sqlx::sqlite::SqliteRow) -> AgentKey {
         status: row.get("status"),
         created_at: row.get("created_at"),
         revoked_at: row.get("revoked_at"),
+        added_by: row.get("added_by"),
     }
 }
 
-const PROFILE_COLUMNS: &str = "instance_id, tenant_id, runtime, transport, description, kind, model_backends, service_endpoints, updated_at";
+const PROFILE_COLUMNS: &str = "instance_id, tenant_id, runtime, transport, description, kind, model_backends, service_endpoints, persona_public, persona_private, icon, icon_type, updated_at";
 
 fn map_profile(row: sqlx::sqlite::SqliteRow) -> AgentProfile {
     let backends: String = row.get("model_backends");
     let endpoints: String = row.get("service_endpoints");
+    let persona_public: String = row.get("persona_public");
+    let persona_private: String = row.get("persona_private");
     AgentProfile {
         instance_id: row.get("instance_id"),
         tenant_id: row.get("tenant_id"),
@@ -42,6 +45,9 @@ fn map_profile(row: sqlx::sqlite::SqliteRow) -> AgentProfile {
         kind: row.get("kind"),
         model_backends: serde_json::from_str(&backends).unwrap_or_default(),
         service_endpoints: serde_json::from_str(&endpoints).unwrap_or_default(),
+        persona_public: serde_json::from_str(&persona_public).unwrap_or_default(),
+        persona_private: serde_json::from_str(&persona_private).unwrap_or_default(),
+        icon: super::lifecycle::icon_of(row.get("icon"), row.get("icon_type")),
         updated_at: row.get("updated_at"),
     }
 }
@@ -51,11 +57,9 @@ fn json_list<T: serde::Serialize>(list: Option<&[T]>) -> Option<String> {
 }
 
 async fn insert_key(conn: &mut SqliteConnection, key: &AgentKey) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO auth.agent_keys
-             (instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    )
+    sqlx::query(&format!(
+        "INSERT INTO auth.agent_keys ({KEY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ))
     .bind(&key.instance_id)
     .bind(&key.key_id)
     .bind(&key.tenant_id)
@@ -64,6 +68,7 @@ async fn insert_key(conn: &mut SqliteConnection, key: &AgentKey) -> Result<()> {
     .bind(&key.status)
     .bind(key.created_at)
     .bind(key.revoked_at)
+    .bind(&key.added_by)
     .execute(&mut *conn)
     .await
     .context("auth.agent_keys insert")?;
@@ -89,9 +94,124 @@ pub(super) async fn insert_initial_key(
             status: KEY_ACTIVE.to_string(),
             created_at: inst.created_at,
             revoked_at: None,
+            added_by: inst.enrolled_by.clone(),
         },
     )
     .await
+}
+
+const INSERT_INSTANCE: &str = "INSERT INTO auth.agent_instances
+         (id, blueprint_id, tenant_id, slug, display_name, did, public_key, status, created_at,
+          custody, enrolled_by)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
+const INSERT_CODE: &str = "INSERT INTO auth.agent_reenrol_codes
+         (code_hash, instance_id, tenant_id, runtime, keep_existing_keys, created_at, expires_at,
+          used_at, issued_by)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?";
+
+fn epoch_sql(sql: &str, epoch: Option<i64>) -> String {
+    match epoch {
+        Some(_) => super::epoch::guarded(sql, |s: &str| s.to_string()),
+        None => sql.to_string(),
+    }
+}
+
+/// The instance and its first key; with an epoch, only while the
+/// enroller's `auth_epoch` is still that one.
+pub(super) async fn insert_instance(
+    pool: &sqlx::SqlitePool,
+    inst: &AgentInstance,
+    epoch: Option<i64>,
+) -> Result<bool> {
+    let sql = epoch_sql(INSERT_INSTANCE, epoch);
+    let mut q = sqlx::query(&sql)
+        .bind(&inst.id)
+        .bind(&inst.blueprint_id)
+        .bind(&inst.tenant_id)
+        .bind(&inst.slug)
+        .bind(&inst.display_name)
+        .bind(&inst.did)
+        .bind(&inst.public_key)
+        .bind(&inst.status)
+        .bind(inst.created_at)
+        .bind(&inst.custody)
+        .bind(&inst.enrolled_by);
+    if let Some(epoch) = epoch {
+        let enroller = inst
+            .enrolled_by
+            .as_deref()
+            .context("an epoch-bound instance names its enroller")?;
+        q = q.bind(enroller).bind(epoch);
+    }
+    let mut tx = pool.begin().await.context("begin instance insert")?;
+    let done = q
+        .execute(&mut *tx)
+        .await
+        .context("auth.agent_instances insert")?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    insert_initial_key(&mut tx, inst).await?;
+    tx.commit().await.context("commit instance insert")?;
+    Ok(true)
+}
+
+/// Store a code, voiding the instance's earlier unused ones; with an
+/// epoch, only while the issuer's `auth_epoch` is still that one.
+async fn insert_reenrol_code(
+    pool: &sqlx::SqlitePool,
+    code: &ReenrolCode,
+    epoch: Option<i64>,
+) -> Result<bool> {
+    let mut tx = pool.begin().await.context("begin reenrol code")?;
+    sqlx::query(&epoch_sql(
+        "UPDATE auth.agent_reenrol_codes SET used_at = ? WHERE instance_id = ? AND used_at IS NULL",
+        None,
+    ))
+    .bind(code.created_at)
+    .bind(&code.instance_id)
+    .execute(&mut *tx)
+    .await
+    .context("auth.agent_reenrol_codes void")?;
+    let sql = match epoch {
+        Some(_) => super::epoch::guarded(
+            &format!("{INSERT_CODE}{}", super::lifecycle::ISSUER_HOLDS),
+            |s: &str| s.to_string(),
+        ),
+        None => epoch_sql(INSERT_CODE, None),
+    };
+    let mut q = sqlx::query(&sql)
+        .bind(&code.code_hash)
+        .bind(&code.instance_id)
+        .bind(&code.tenant_id)
+        .bind(&code.runtime)
+        .bind(code.keep_existing_keys)
+        .bind(code.created_at)
+        .bind(code.expires_at)
+        .bind(code.used_at)
+        .bind(&code.issued_by);
+    if let Some(epoch) = epoch {
+        let issuer = code
+            .issued_by
+            .as_deref()
+            .context("an epoch-bound code names its issuer")?;
+        q = q
+            .bind(&code.tenant_id)
+            .bind(issuer)
+            .bind(&code.tenant_id)
+            .bind(issuer)
+            .bind(issuer)
+            .bind(epoch);
+    }
+    let done = q
+        .execute(&mut *tx)
+        .await
+        .context("auth.agent_reenrol_codes insert")?;
+    if done.rows_affected() == 0 {
+        return Ok(false);
+    }
+    tx.commit().await.context("commit reenrol code")?;
+    Ok(true)
 }
 
 /// Void the instance's unused re-enrol codes. Every owner key replacement,
@@ -113,13 +233,14 @@ pub(super) async fn void_codes_in(
     Ok(res.rows_affected())
 }
 
-/// Owner-set key: every active key is revoked and `public_key` becomes the
-/// only active one.
+/// Owner-set key: every active key is revoked and `public_key`, added by
+/// `added_by`, becomes the only active one.
 pub(super) async fn replace_all_keys(
     conn: &mut SqliteConnection,
     tenant_id: &str,
     instance_id: &str,
     public_key: &str,
+    added_by: Option<&str>,
     now: f64,
 ) -> Result<()> {
     sqlx::query(
@@ -144,6 +265,7 @@ pub(super) async fn replace_all_keys(
             status: KEY_ACTIVE.to_string(),
             created_at: now,
             revoked_at: None,
+            added_by: added_by.map(str::to_string),
         },
     )
     .await
@@ -232,7 +354,21 @@ async fn key_change_in(
                 .await
                 .context("auth.agent_keys revoke all")?;
         }
-        RevokeKeys::None => {}
+        RevokeKeys::None => {
+            // A key someone else adds is not the enroller's to answer for.
+            if let Some((code_hash, _)) = &change.consume_code {
+                sqlx::query(
+                    "UPDATE auth.agent_instances SET enrolled_by = NULL
+                     WHERE id = ? AND enrolled_by IS NOT
+                         (SELECT issued_by FROM auth.agent_reenrol_codes WHERE code_hash = ?)",
+                )
+                .bind(&change.instance_id)
+                .bind(code_hash)
+                .execute(&mut *conn)
+                .await
+                .context("auth.agent_instances enrolled_by cleared")?;
+            }
+        }
     }
     let active: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM auth.agent_keys WHERE instance_id = ? AND status = ?",
@@ -247,6 +383,14 @@ async fn key_change_in(
     }
     insert_key(conn, &change.new_key).await?;
     refresh_mirror(conn, &change.instance_id).await?;
+    if let Some(user) = &change.enrolled_by {
+        sqlx::query("UPDATE auth.agent_instances SET enrolled_by = ? WHERE id = ?")
+            .bind(user)
+            .bind(&change.instance_id)
+            .execute(&mut *conn)
+            .await
+            .context("auth.agent_instances enrolled_by")?;
+    }
     Ok(KeyChangeOutcome::Applied)
 }
 
@@ -267,40 +411,25 @@ async fn insert_event(conn: &mut SqliteConnection, e: &AgentEvent) -> Result<()>
     .execute(&mut *conn)
     .await
     .context("auth.agent_identity_events insert")?;
-    let (kind, key_id) = crate::store::lifecycle::audit_shape(e);
-    sqlx::query(
-        "INSERT INTO auth.tenant_audit
-             (id, tenant_id, created_at, last_at, kind, action, outcome, actor,
-              agent_did, key_id, detail, count)
-         VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, 1)",
-    )
-    .bind(&e.id)
-    .bind(&e.tenant_id)
-    .bind(e.created_at)
-    .bind(e.created_at)
-    .bind(kind)
-    .bind(&e.event)
-    .bind(&e.actor)
-    .bind(&e.did)
-    .bind(key_id)
-    .bind(e.detail.to_string())
-    .execute(&mut *conn)
-    .await
-    .context("auth.tenant_audit mirror")?;
+    let record = crate::store::lifecycle::audit_record(e);
+    crate::console::audit_store::sqlite::append_in(conn, &record, None).await?;
     Ok(())
 }
 
-async fn transfer_in(conn: &mut SqliteConnection, e: &AgentEvent) -> Result<bool> {
+async fn transfer_in(conn: &mut SqliteConnection, e: &AgentEvent, epoch: i64) -> Result<bool> {
     let eligible: Option<String> = sqlx::query_scalar(
         "SELECT i.id FROM auth.agent_instances i
          WHERE i.tenant_id = ? AND i.id = ? AND i.status = 'active' AND i.custody = ?
            AND NOT EXISTS (SELECT 1 FROM auth.agent_profiles p
-                           WHERE p.instance_id = i.id AND p.kind = ?)",
+                           WHERE p.instance_id = i.id AND p.kind = ?)
+           AND (SELECT auth_epoch FROM auth.users WHERE id = ?) = ?",
     )
     .bind(&e.tenant_id)
     .bind(&e.instance_id)
     .bind(CUSTODY_CLIENT)
     .bind(KIND_SERVICE)
+    .bind(&e.actor)
+    .bind(epoch)
     .fetch_optional(&mut *conn)
     .await
     .context("auth.agent_instances custody lock")?;
@@ -319,8 +448,9 @@ async fn transfer_in(conn: &mut SqliteConnection, e: &AgentEvent) -> Result<bool
     .await
     .context("auth.agent_keys revoke all")?;
     void_codes_in(conn, &e.instance_id, e.created_at).await?;
-    sqlx::query("UPDATE auth.agent_instances SET custody = ? WHERE id = ?")
+    sqlx::query("UPDATE auth.agent_instances SET custody = ?, enrolled_by = ? WHERE id = ?")
         .bind(CUSTODY_ENGINE)
+        .bind(&e.actor)
         .bind(&e.instance_id)
         .execute(&mut *conn)
         .await
@@ -364,8 +494,9 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
         sqlx::query(
             "INSERT INTO auth.agent_profiles
                  (instance_id, tenant_id, runtime, transport, description, kind,
-                  model_backends, service_endpoints, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, '[]'), COALESCE(?8, '[]'), ?9)
+                  model_backends, service_endpoints, updated_at,
+                  persona_public, persona_private, icon, icon_type)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, COALESCE(?7, '[]'), COALESCE(?8, '[]'), ?9, COALESCE(?16, '{}'), COALESCE(?17, '{}'), ?18, ?19)
              ON CONFLICT (instance_id) DO UPDATE SET
                  runtime = CASE WHEN ?10 THEN excluded.runtime ELSE runtime END,
                  transport = CASE WHEN ?11 THEN excluded.transport ELSE transport END,
@@ -373,6 +504,10 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
                  kind = CASE WHEN ?13 THEN excluded.kind ELSE kind END,
                  model_backends = CASE WHEN ?14 THEN excluded.model_backends ELSE model_backends END,
                  service_endpoints = CASE WHEN ?15 THEN excluded.service_endpoints ELSE service_endpoints END,
+                 persona_public = CASE WHEN ?20 THEN excluded.persona_public ELSE persona_public END,
+                 persona_private = CASE WHEN ?21 THEN excluded.persona_private ELSE persona_private END,
+                 icon = CASE WHEN ?22 THEN excluded.icon ELSE icon END,
+                 icon_type = CASE WHEN ?22 THEN excluded.icon_type ELSE icon_type END,
                  updated_at = excluded.updated_at",
         )
         .bind(instance_id)
@@ -390,6 +525,13 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
         .bind(u.kind.is_some())
         .bind(u.model_backends.is_some())
         .bind(u.service_endpoints.is_some())
+        .bind(u.persona_public.as_ref().map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string())))
+        .bind(u.persona_private.as_ref().map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_string())))
+        .bind(u.icon.clone().flatten().map(|i| i.bytes))
+        .bind(u.icon.clone().flatten().map(|i| i.content_type))
+        .bind(u.persona_public.is_some())
+        .bind(u.persona_private.is_some())
+        .bind(u.icon.is_some())
         .execute(self.pool())
         .await
         .context("auth.agent_profiles patch")?;
@@ -419,7 +561,11 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
     }
 
     async fn apply_key_change(&self, change: &KeyChange) -> Result<KeyChangeOutcome> {
-        let mut tx = self.pool().begin().await.context("begin key change")?;
+        let mut tx = self
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .context("begin key change")?;
         let outcome = key_change_in(&mut tx, change).await?;
         if outcome == KeyChangeOutcome::Applied {
             tx.commit().await.context("commit key change")?;
@@ -472,34 +618,11 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
     }
 
     async fn create_reenrol_code(&self, code: &ReenrolCode) -> Result<()> {
-        let mut tx = self.pool().begin().await.context("begin reenrol code")?;
-        sqlx::query(
-            "UPDATE auth.agent_reenrol_codes SET used_at = ?
-             WHERE instance_id = ? AND used_at IS NULL",
-        )
-        .bind(code.created_at)
-        .bind(&code.instance_id)
-        .execute(&mut *tx)
-        .await
-        .context("auth.agent_reenrol_codes void")?;
-        sqlx::query(
-            "INSERT INTO auth.agent_reenrol_codes
-                 (code_hash, instance_id, tenant_id, runtime, keep_existing_keys, created_at, expires_at, used_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&code.code_hash)
-        .bind(&code.instance_id)
-        .bind(&code.tenant_id)
-        .bind(&code.runtime)
-        .bind(code.keep_existing_keys)
-        .bind(code.created_at)
-        .bind(code.expires_at)
-        .bind(code.used_at)
-        .execute(&mut *tx)
-        .await
-        .context("auth.agent_reenrol_codes insert")?;
-        tx.commit().await.context("commit reenrol code")?;
-        Ok(())
+        insert_reenrol_code(self.pool(), code, None).await.map(drop)
+    }
+
+    async fn create_reenrol_code_at_epoch(&self, code: &ReenrolCode, epoch: i64) -> Result<bool> {
+        insert_reenrol_code(self.pool(), code, Some(epoch)).await
     }
 
     async fn void_reenrol_codes(
@@ -561,7 +684,7 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
 
     async fn get_reenrol_code(&self, code_hash: &str) -> Result<Option<ReenrolCode>> {
         let row = sqlx::query(
-            "SELECT code_hash, instance_id, tenant_id, runtime, keep_existing_keys, created_at, expires_at, used_at
+            "SELECT code_hash, instance_id, tenant_id, runtime, keep_existing_keys, created_at, expires_at, used_at, issued_by
              FROM auth.agent_reenrol_codes WHERE code_hash = ?",
         )
         .bind(code_hash)
@@ -577,6 +700,7 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
             created_at: row.get("created_at"),
             expires_at: row.get("expires_at"),
             used_at: row.get("used_at"),
+            issued_by: row.get("issued_by"),
         }))
     }
 
@@ -586,13 +710,129 @@ impl AgentLifecycleStore for SqliteAgentIdentityStore {
         tx.commit().await.context("commit event")
     }
 
-    async fn transfer_to_engine_custody(&self, e: &AgentEvent) -> Result<bool> {
+    async fn remove_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        now: f64,
+    ) -> Result<Option<AgentInstance>> {
+        use super::AgentIdentityStore;
+        use super::lifecycle::{REMOVAL_PURGE, REMOVE_INSTANCE};
+        let conv = |s: &str| s.to_string();
+        let Some(before) = self.get_instance(tenant_id, instance_id).await? else {
+            return Ok(None);
+        };
+        let mut tx = self.pool().begin().await.context("begin agent removal")?;
+        let n = sqlx::query(&conv(REMOVE_INSTANCE))
+            .bind(now)
+            .bind(tenant_id)
+            .bind(instance_id)
+            .execute(&mut *tx)
+            .await
+            .context("auth.agent_instances remove")?
+            .rows_affected();
+        if n != 1 {
+            tx.rollback().await.context("rollback agent removal")?;
+            return Ok(None);
+        }
+        for (sql, binds) in REMOVAL_PURGE {
+            let sql_text = conv(sql);
+            let mut q = sqlx::query(&sql_text);
+            for b in *binds {
+                q = q.bind(b.value(instance_id, &before.did));
+            }
+            q.execute(&mut *tx)
+                .await
+                .with_context(|| format!("agent removal: {sql}"))?;
+        }
+        tx.commit().await.context("commit agent removal")?;
+        self.get_instance(tenant_id, instance_id).await
+    }
+
+    async fn set_enrolled_by(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        user: &str,
+        epoch: i64,
+    ) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE auth.agent_instances SET enrolled_by = ? WHERE tenant_id = ? AND id = ?
+               AND (SELECT auth_epoch FROM auth.users WHERE id = ?) = ?",
+        )
+        .bind(user)
+        .bind(tenant_id)
+        .bind(instance_id)
+        .bind(user)
+        .bind(epoch)
+        .execute(self.pool())
+        .await
+        .context("auth.agent_instances set enrolled_by")?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    async fn rename_instance(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        name: &str,
+    ) -> Result<bool> {
+        let n = sqlx::query(
+            "UPDATE auth.agent_instances SET display_name = ?, card_signature = NULL, card_statement = NULL
+             WHERE tenant_id = ? AND id = ? AND status <> 'removed'",
+        )
+        .bind(name)
+        .bind(tenant_id)
+        .bind(instance_id)
+        .execute(self.pool())
+        .await
+        .context("auth.agent_instances rename")?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    async fn removed_at(&self, did: &str) -> Result<Option<f64>> {
+        let at: Option<Option<f64>> = sqlx::query_scalar(
+            "SELECT removed_at FROM auth.agent_instances WHERE did = ? AND status = 'removed'",
+        )
+        .bind(did)
+        .fetch_optional(self.pool())
+        .await
+        .context("auth.agent_instances removed_at")?;
+        Ok(at.flatten())
+    }
+
+    async fn removed_without_event(&self, event: &str, limit: i64) -> Result<Vec<String>> {
+        sqlx::query_scalar(super::lifecycle::REMOVED_WITHOUT_EVENT)
+            .bind(event)
+            .bind(limit)
+            .fetch_all(self.pool())
+            .await
+            .context("auth.agent_instances removed without event")
+    }
+
+    async fn record_dropped(&self, tenant_id: &str) -> Result<()> {
+        let now = crate::console::chain::now_secs();
+        sqlx::query(super::lifecycle::RECORD_DROPPED)
+            .bind(tenant_id)
+            .bind(crate::console::chain::GENESIS)
+            .bind(now)
+            .bind(crate::console::chain::GENESIS)
+            .bind(now)
+            .execute(self.pool())
+            .await
+            .context("auth.tenant_audit_head dropped")?;
+        Ok(())
+    }
+
+    async fn transfer_to_engine_custody(&self, e: &AgentEvent, epoch: i64) -> Result<bool> {
         let mut tx = self
             .pool()
-            .begin()
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .context("begin custody transfer")?;
-        if !transfer_in(&mut tx, e).await? {
+        if !transfer_in(&mut tx, e, epoch).await? {
             tx.rollback().await.context("rollback custody transfer")?;
             return Ok(false);
         }

@@ -60,6 +60,23 @@ pub trait ZanzibarStore: Send + Sync + 'static {
     /// Pagination via `limit` (default 100, max 1000) and `offset`.
     async fn list_tuples(&self, filter: &TupleFilter) -> anyhow::Result<Vec<Tuple>>;
 
+    /// Write a grant with an expiry (`None` is permanent), creating or
+    /// re-timing it. Only grant flows call this; `write_tuple` never
+    /// changes an existing tuple. Returns the previous expiry when the
+    /// tuple already existed (`Some(None)` was permanent).
+    async fn set_grant(
+        &self,
+        tuple: &Tuple,
+        expires_at: Option<f64>,
+    ) -> anyhow::Result<Option<Option<f64>>>;
+
+    /// Tuples matching `filter` with their expiry, expired ones included.
+    async fn list_grants(&self, filter: &TupleFilter) -> anyhow::Result<Vec<(Tuple, Option<f64>)>>;
+
+    /// Delete up to `limit` tuples whose expiry is at or before `now`;
+    /// returns what was deleted.
+    async fn delete_expired(&self, now: f64, limit: i64) -> anyhow::Result<Vec<Tuple>>;
+
     /// Permission check. Walks the tuple DAG from `resource` along
     /// every relation that resolves to `permission` per the namespace
     /// schema, looking for `subject`.

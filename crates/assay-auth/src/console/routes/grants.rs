@@ -27,6 +27,9 @@ pub struct GrantBody {
     pub object: String,
     pub relation: String,
     pub subject: String,
+    /// 1 to 365; omitted is permanent.
+    #[serde(default)]
+    pub expires_in_days: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -36,7 +39,7 @@ pub struct ListParams {
     pub relation: Option<String>,
 }
 
-fn tuple_json(t: &Tuple, direction: &str) -> serde_json::Value {
+pub(crate) fn tuple_json(t: &Tuple, direction: &str) -> serde_json::Value {
     json!({
         "object": t.object().render(),
         "relation": t.relation,
@@ -189,7 +192,10 @@ pub async fn validated_tuple(
     subject: &str,
 ) -> Result<Tuple, Box<Response>> {
     let (object, _) = grant_object(ctx, tenant, object, relation, true).await?;
-    let subject = live_subject(ctx, tenant, subject).await?;
+    let subject = match super::grant_flows::foreign_agent(ctx, tenant, relation, subject).await? {
+        Some(foreign) => foreign,
+        None => live_subject(ctx, tenant, subject).await?,
+    };
     let kind = crate::console::vocabulary::grant_kind(relation)
         .ok_or_else(|| fail(StatusCode::BAD_REQUEST, "relation is not grantable"))?;
     if !kind.accepts(&subject.subject_type, &subject.subject_rel) {
@@ -235,12 +241,12 @@ async fn create_inner(
         &body.subject,
     )
     .await?;
-    zanzibar(ctx)?
-        .write_tuple(&tuple)
-        .await
-        .map_err(|e| internal("write grant", e))?;
-    grant_event(ctx, &owner, "authz.grant.add", &tuple).await;
-    Ok((StatusCode::CREATED, Json(tuple_json(&tuple, "in"))).into_response())
+    let expires_at = super::grant_flows::expiry(body.expires_in_days, None, false)?;
+    super::grant_flows::write_grant(ctx, &owner, "authz.grant.add", &tuple, expires_at, None)
+        .await?;
+    let mut out = tuple_json(&tuple, "in");
+    out["expires_at"] = json!(expires_at);
+    Ok((StatusCode::CREATED, Json(out)).into_response())
 }
 
 pub async fn remove(

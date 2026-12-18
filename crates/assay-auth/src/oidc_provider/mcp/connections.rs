@@ -33,11 +33,15 @@ fn failed(context: &str, e: impl std::fmt::Display) -> BindError {
 }
 
 /// Reserve a connection slot, then stamp or bind the agent through
-/// [`stamp_or_reuse`]. A refusal releases a slot this call reserved.
+/// [`stamp_or_reuse`] and record `actor` as accountable for it. A refusal
+/// before the bind releases a slot this call reserved.
+#[allow(clippy::too_many_arguments)]
 pub async fn connect_agent(
     mcp: &McpProvider,
     store: &dyn AgentIdentityStore,
     tenant: &str,
+    actor: &str,
+    epoch: i64,
     client: &OidcClient,
     choice: AgentChoice,
     grants: &[String],
@@ -69,12 +73,31 @@ pub async fn connect_agent(
             )));
         }
     }
-    match stamp_or_reuse(store, tenant, client, choice, grants, transfers_allowed).await {
+    match stamp_or_reuse(
+        store,
+        tenant,
+        actor,
+        epoch,
+        client,
+        choice,
+        grants,
+        transfers_allowed,
+    )
+    .await
+    {
         Ok(binding) => {
             mcp.store
                 .bind_connection(tenant, &client.client_id, &binding.instance.id, now_secs())
                 .await
                 .map_err(|e| failed("bind connection", e))?;
+            if !binding.pending_transfer
+                && !store
+                    .set_enrolled_by(tenant, &binding.instance.id, actor, epoch)
+                    .await
+                    .map_err(|e| failed("record enroller", e))?
+            {
+                return Err("that agent does not exist".to_string().into());
+            }
             Ok(binding)
         }
         Err(e) => {
@@ -88,9 +111,17 @@ pub async fn connect_agent(
 }
 
 /// The tenant an approval acts in: the signed-in user's own, where the
-/// user must still hold admin or owner and the tenant must not be
-/// suspended. A browser approval carries no tenant selection.
+/// user must still hold admin or owner, its account must not be scheduled
+/// for deletion and the tenant must not be suspended. A browser approval
+/// carries no tenant selection.
 pub async fn approval_tenant(ctx: &AuthCtx, user: &str) -> Result<String, String> {
+    if let Some(console) = ctx.console.as_deref()
+        && !matches!(console.account_state(user).await, Ok(None))
+    {
+        return Err(
+            "This account is scheduled for deletion; cancel that to use it again.".to_string(),
+        );
+    }
     crate::console::tenancy::managed_tenant(ctx.console.as_deref(), &HeaderMap::new(), user)
         .await
         .map_err(|_| {

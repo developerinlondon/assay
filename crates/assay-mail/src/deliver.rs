@@ -63,6 +63,8 @@ pub struct Outgoing<'a> {
     pub ttl_secs: Option<u64>,
     /// The recipient of the task asks its sender for more input.
     pub input_required: bool,
+    /// Surface the send came through, for the tenant audit.
+    pub source: &'static str,
 }
 
 pub struct Accepted {
@@ -77,10 +79,11 @@ pub async fn deny(
     auth: &AuthCtx,
     sender: &Principal,
     recipient_did: &str,
+    source: &'static str,
 ) -> SendError {
     let sender_did = sender.did.as_str();
     tenant_audit(auth, sender, recipient_did, |e| {
-        e.denied().collapse(
+        e.source(source).denied().collapse(
             &format!("mail:{sender_did}:{recipient_did}"),
             ctx.limits.rate_window_secs as f64,
         )
@@ -279,7 +282,7 @@ pub async fn deliver(
         .await
         .map_err(|e| internal("check message_send grant", &e))?;
     if granted.is_none() {
-        return Err(deny(ctx, auth, out.sender, &out.recipient.did).await);
+        return Err(deny(ctx, auth, out.sender, &out.recipient.did, out.source).await);
     }
     if let Some(key) = out.idempotency_key.as_deref()
         && let Some(prior) = ctx
@@ -332,8 +335,10 @@ pub async fn deliver(
         InsertOutcome::Created => {
             publish(ctx, crate::events::DELIVERED, &message).await;
             let id = message.id.clone();
+            let source = out.source;
             tenant_audit(auth, out.sender, &message.recipient_did, |e| {
-                e.detail(serde_json::json!({ "message_id": id }))
+                e.source(source)
+                    .detail(serde_json::json!({ "message_id": id }))
             })
             .await;
             ctx.task_changed(&message.task_id);

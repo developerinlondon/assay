@@ -1,6 +1,6 @@
 [package]
 name = "assay-mail"
-version = "0.2.5"
+version = "0.3.0"
 categories = ["asynchronous", "database", "web-programming"]
 edition = "2024"
 keywords = ["mail", "agents", "did", "zanzibar", "assay"]
@@ -14,7 +14,7 @@ backend-postgres = ["dep:sqlx", "sqlx/postgres", "assay-domain/backend-postgres"
 backend-sqlite = ["dep:sqlx", "sqlx/sqlite"]
 
 [dependencies]
-assay-auth = { path = "../assay-auth", version = "0.7.6" }
+assay-auth = { path = "../assay-auth", version = "0.8.0" }
 assay-domain = { path = "../assay-domain", version = "0.2.6" }
 assay-sigv4 = { path = "../assay-sigv4", version = "0.1.0" }
 

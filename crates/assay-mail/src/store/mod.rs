@@ -4,7 +4,7 @@
 
 use crate::parts::Part;
 use crate::types::{
-    AuditEntry, InboxCursor, InsertOutcome, Message, PurgeStats, RateLimit, Stored, TaskInfo,
+    AuditEntry, InboxCursor, InsertOutcome, Message, PurgeStats, RateLimit, Stored, TaskInfo, View,
 };
 
 mod blob_sql;
@@ -113,14 +113,15 @@ pub trait MailStore:
     /// `submitted` → `canceled`. `true` only when this call made the move.
     async fn cancel_task(&self, task_id: &str, now: f64) -> anyhow::Result<bool>;
 
-    /// Unread first, newest first within each group. Expired messages and
-    /// messages of canceled tasks are skipped.
+    /// Unread first, newest first within each group. Expired messages,
+    /// messages of canceled tasks and deleted ones (by `view`) are skipped.
     async fn inbox(
         &self,
         recipient_did: &str,
         after: Option<&InboxCursor>,
         limit: i64,
         now: f64,
+        view: View,
     ) -> anyhow::Result<Vec<Stored>>;
 
     /// Unexpired messages `recipient_did` has not read yet.
@@ -133,6 +134,7 @@ pub trait MailStore:
         thread_id: &str,
         participant_did: &str,
         now: f64,
+        view: View,
     ) -> anyhow::Result<Vec<Stored>>;
 
     async fn audit(&self, entry: &AuditEntry<'_>) -> anyhow::Result<()>;
@@ -157,4 +159,24 @@ pub trait MailStore:
         message_grace_secs: u64,
         audit_retention_secs: u64,
     ) -> anyhow::Result<PurgeStats>;
+
+    /// Delete `mailbox_did`'s side of the scoped messages as `by` (`agent`
+    /// or `admin`); returns how many sides changed.
+    async fn delete_messages(
+        &self,
+        scope: DeleteScope<'_>,
+        mailbox_did: &str,
+        by: &str,
+        now: f64,
+    ) -> anyhow::Result<u64>;
+
+    /// The agent was removed or the account purged: drop the DID's
+    /// endpoints and push configs and delete its side of every message.
+    async fn agent_removed(&self, did: &str, now: f64) -> anyhow::Result<()>;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DeleteScope<'a> {
+    Message(&'a str),
+    Thread(&'a str),
 }

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use sqlx::{Row, SqlitePool};
 
-use super::eval::{LeafCheck, Verdict, evaluate};
+use super::eval::{LeafCheck, LeafOutcome, Verdict, decode_tuple, evaluate};
 use super::resolve::resolve;
 use super::store::ZanzibarStore;
 use super::types::{
@@ -111,7 +111,9 @@ impl ZanzibarStore for SqliteZanzibarStore {
                 (object_type, object_id, relation,
                  subject_type, subject_id, subject_rel, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT DO NOTHING",
+             ON CONFLICT (object_type, object_id, relation, subject_type, subject_id, subject_rel)
+             DO UPDATE SET expires_at = NULL, created_at = excluded.created_at
+             WHERE expires_at <= excluded.created_at",
         )
         .bind(&t.object_type)
         .bind(&t.object_id)
@@ -138,7 +140,9 @@ impl ZanzibarStore for SqliteZanzibarStore {
                     (object_type, object_id, relation,
                      subject_type, subject_id, subject_rel, created_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT DO NOTHING",
+                 ON CONFLICT (object_type, object_id, relation, subject_type, subject_id, subject_rel)
+                 DO UPDATE SET expires_at = NULL, created_at = excluded.created_at
+                 WHERE expires_at <= excluded.created_at",
             )
             .bind(&t.object_type)
             .bind(&t.object_id)
@@ -186,7 +190,8 @@ impl ZanzibarStore for SqliteZanzibarStore {
             "SELECT object_type, object_id, relation,
                     subject_type, subject_id, subject_rel
              FROM auth.zanzibar_tuples
-             WHERE (? IS NULL OR object_type  = ?)
+             WHERE (expires_at IS NULL OR expires_at > ((julianday('now') - 2440587.5) * 86400.0))
+               AND (? IS NULL OR object_type  = ?)
                AND (? IS NULL OR object_id    = ?)
                AND (? IS NULL OR relation     = ?)
                AND (? IS NULL OR subject_type = ?)
@@ -220,6 +225,90 @@ impl ZanzibarStore for SqliteZanzibarStore {
                 subject_rel: srel,
             })
             .collect())
+    }
+
+    async fn set_grant(&self, t: &Tuple, expires_at: Option<f64>) -> Result<Option<Option<f64>>> {
+        let mut tx = self.pool.begin().await.context("begin set_grant")?;
+        let previous: Option<(Option<f64>,)> = sqlx::query_as(
+            "SELECT expires_at FROM auth.zanzibar_tuples WHERE object_type = ?1 AND object_id = ?2 AND relation = ?3 AND subject_type = ?4 AND subject_id = ?5 AND subject_rel = ?6",
+        )
+        .bind(&t.object_type)
+        .bind(&t.object_id)
+        .bind(&t.relation)
+        .bind(&t.subject_type)
+        .bind(&t.subject_id)
+        .bind(&t.subject_rel)
+        .fetch_optional(&mut *tx)
+        .await
+        .context("auth.zanzibar_tuples grant lookup")?;
+        let sql = if previous.is_some() {
+            "UPDATE auth.zanzibar_tuples SET expires_at = ?7 WHERE object_type = ?1 AND object_id = ?2 AND relation = ?3 AND subject_type = ?4 AND subject_id = ?5 AND subject_rel = ?6"
+        } else {
+            "INSERT INTO auth.zanzibar_tuples
+                (object_type, object_id, relation, subject_type, subject_id, subject_rel,
+                 expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ((julianday('now') - 2440587.5) * 86400.0))"
+        };
+        sqlx::query(sql)
+            .bind(&t.object_type)
+            .bind(&t.object_id)
+            .bind(&t.relation)
+            .bind(&t.subject_type)
+            .bind(&t.subject_id)
+            .bind(&t.subject_rel)
+            .bind(expires_at)
+            .execute(&mut *tx)
+            .await
+            .context("auth.zanzibar_tuples set grant")?;
+        tx.commit().await.context("commit set_grant")?;
+        Ok(previous.map(|(e,)| e))
+    }
+
+    async fn list_grants(&self, filter: &TupleFilter) -> Result<Vec<(Tuple, Option<f64>)>> {
+        let rows = sqlx::query(
+            "SELECT object_type, object_id, relation, subject_type, subject_id, subject_rel,
+                    expires_at
+             FROM auth.zanzibar_tuples
+             WHERE (?1 IS NULL OR object_type = ?1)
+               AND (?2 IS NULL OR object_id = ?2)
+               AND (?3 IS NULL OR relation = ?3)
+               AND (?4 IS NULL OR subject_type = ?4)
+               AND (?5 IS NULL OR subject_id = ?5)
+             ORDER BY object_type, object_id, relation, subject_type, subject_id
+             LIMIT ?6 OFFSET ?7",
+        )
+        .bind(&filter.object_type)
+        .bind(&filter.object_id)
+        .bind(&filter.relation)
+        .bind(&filter.subject_type)
+        .bind(&filter.subject_id)
+        .bind(filter.effective_limit())
+        .bind(filter.effective_offset())
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.zanzibar_tuples list grants")?;
+        Ok(rows
+            .iter()
+            .map(|r| (tuple_of(r), r.get("expires_at")))
+            .collect())
+    }
+
+    async fn delete_expired(&self, now: f64, limit: i64) -> Result<Vec<Tuple>> {
+        let rows = sqlx::query(
+            "DELETE FROM auth.zanzibar_tuples
+             WHERE (object_type, object_id, relation, subject_type, subject_id, subject_rel) IN (
+                 SELECT object_type, object_id, relation, subject_type, subject_id, subject_rel
+                 FROM auth.zanzibar_tuples
+                 WHERE expires_at IS NOT NULL AND expires_at <= ?1
+                 LIMIT ?2)
+             RETURNING object_type, object_id, relation, subject_type, subject_id, subject_rel",
+        )
+        .bind(now)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.zanzibar_tuples delete expired")?;
+        Ok(rows.iter().map(tuple_of).collect())
     }
 
     async fn check(
@@ -276,7 +365,8 @@ impl ZanzibarStore for SqliteZanzibarStore {
             "SELECT DISTINCT object_type, object_id
              FROM auth.zanzibar_tuples
              WHERE object_type = ?
-               AND relation IN (SELECT value FROM json_each(?))",
+               AND relation IN (SELECT value FROM json_each(?))
+               AND (expires_at IS NULL OR expires_at > ((julianday('now') - 2440587.5) * 86400.0))",
         )
         .bind(resource_type)
         .bind(relation_json)
@@ -324,7 +414,8 @@ impl ZanzibarStore for SqliteZanzibarStore {
                 SELECT t.subject_type, t.subject_id, t.subject_rel, 1,
                        '|' || t.subject_type || ':' || t.subject_id || '|'
                 FROM auth.zanzibar_tuples t
-                WHERE t.object_type = ?1
+                WHERE (t.expires_at IS NULL OR t.expires_at > ((julianday('now') - 2440587.5) * 86400.0))
+                  AND t.object_type = ?1
                   AND t.object_id   = ?2
                   AND t.relation IN (SELECT value FROM json_each(?3))
                 UNION ALL
@@ -336,7 +427,8 @@ impl ZanzibarStore for SqliteZanzibarStore {
                  AND t.object_id   = w.subject_id
                  AND w.subject_rel <> ''
                  AND t.relation = w.subject_rel
-                WHERE w.depth < ?4
+                WHERE (t.expires_at IS NULL OR t.expires_at > ((julianday('now') - 2440587.5) * 86400.0))
+                  AND w.depth < ?4
                   AND instr(w.path, '|' || t.subject_type || ':' || t.subject_id || '|') = 0
             )
             SELECT DISTINCT subject_type, subject_id
@@ -370,10 +462,11 @@ impl LeafCheck for SqliteZanzibarStore {
         object: &'a ObjectRef,
         relations: &'a [String],
         subject: &'a SubjectRef,
-    ) -> Pin<Box<dyn Future<Output = Result<Verdict>> + Send + 'a>> {
+        now: f64,
+    ) -> Pin<Box<dyn Future<Output = Result<LeafOutcome>> + Send + 'a>> {
         Box::pin(async move {
             if relations.is_empty() {
-                return Ok(Verdict::Denied);
+                return Ok((Verdict::Denied, Vec::new()));
             }
             // SQLite has no array type — encode the relation set as a
             // JSON array consumed via `json_each(?)`. Same shape as PG's
@@ -385,16 +478,18 @@ impl LeafCheck for SqliteZanzibarStore {
             // appends `<type>:<id>` and the join refuses to add a node
             // already on the path. SQLite recursive CTEs allow this with
             // ordinary `||` string concat.
-            let row: Option<(i64,)> = sqlx::query_as(
+            let row: Option<(i64, Option<String>)> = sqlx::query_as(
                 r#"
-                WITH RECURSIVE walk(subject_type, subject_id, subject_rel, depth, path) AS (
+                WITH RECURSIVE walk(subject_type, subject_id, subject_rel, depth, path, tpath) AS (
                     SELECT t.subject_type,
                            t.subject_id,
                            t.subject_rel,
                            1 AS depth,
-                           '|' || t.subject_type || ':' || t.subject_id || '|' AS path
+                           '|' || t.subject_type || ':' || t.subject_id || '|' AS path,
+                           t.object_type || char(31) || t.object_id || char(31) || t.relation || char(31) || t.subject_type || char(31) || t.subject_id || char(31) || t.subject_rel AS tpath
                     FROM auth.zanzibar_tuples t
-                    WHERE t.object_type = ?1
+                    WHERE (t.expires_at IS NULL OR t.expires_at > ?7)
+                      AND t.object_type = ?1
                       AND t.object_id = ?2
                       AND t.relation IN (SELECT value FROM json_each(?3))
                     UNION ALL
@@ -402,14 +497,16 @@ impl LeafCheck for SqliteZanzibarStore {
                            t.subject_id,
                            t.subject_rel,
                            w.depth + 1,
-                           w.path || t.subject_type || ':' || t.subject_id || '|'
+                           w.path || t.subject_type || ':' || t.subject_id || '|',
+                           w.tpath || char(30) || t.object_type || char(31) || t.object_id || char(31) || t.relation || char(31) || t.subject_type || char(31) || t.subject_id || char(31) || t.subject_rel
                     FROM auth.zanzibar_tuples t
                     JOIN walk w
                       ON t.object_type = w.subject_type
                      AND t.object_id   = w.subject_id
                      AND w.subject_rel <> ''
                      AND t.relation = w.subject_rel
-                    WHERE w.depth < ?4
+                    WHERE (t.expires_at IS NULL OR t.expires_at > ?7)
+                      AND w.depth < ?4
                       AND instr(w.path, '|' || t.subject_type || ':' || t.subject_id || '|') = 0
                 )
                 SELECT CASE
@@ -419,7 +516,10 @@ impl LeafCheck for SqliteZanzibarStore {
                     ) THEN 1
                     WHEN EXISTS (SELECT 1 FROM walk WHERE depth >= ?4) THEN 2
                     ELSE 0
-                END AS verdict
+                END AS verdict,
+                (SELECT tpath FROM walk
+                  WHERE subject_type = ?5 AND subject_id = ?6 AND subject_rel = ''
+                  ORDER BY depth LIMIT 1) AS tpath
                 "#,
             )
             .bind(&object.object_type)
@@ -428,14 +528,22 @@ impl LeafCheck for SqliteZanzibarStore {
             .bind(MAX_DEPTH as i64)
             .bind(&subject.subject_type)
             .bind(&subject.subject_id)
+            .bind(now)
             .fetch_optional(&self.pool)
             .await
             .context("auth.zanzibar check CTE")?;
 
-            Ok(match row.map(|(v,)| v).unwrap_or(0) {
-                1 => Verdict::Allowed,
-                2 => Verdict::DepthExceeded,
-                _ => Verdict::Denied,
+            let (verdict, path) = row.unwrap_or((0, None));
+            Ok(match verdict {
+                1 => (
+                    Verdict::Allowed,
+                    path.unwrap_or_default()
+                        .split('\u{1e}')
+                        .filter_map(decode_tuple)
+                        .collect(),
+                ),
+                2 => (Verdict::DepthExceeded, Vec::new()),
+                _ => (Verdict::Denied, Vec::new()),
             })
         })
     }
@@ -444,6 +552,7 @@ impl LeafCheck for SqliteZanzibarStore {
         &'a self,
         object: &'a ObjectRef,
         relation: &'a str,
+        now: f64,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<ObjectRef>>> + Send + 'a>> {
         Box::pin(async move {
             // Only object-reference subjects (`subject_rel = ''`) are
@@ -453,11 +562,13 @@ impl LeafCheck for SqliteZanzibarStore {
                 "SELECT subject_type, subject_id
                  FROM auth.zanzibar_tuples
                  WHERE object_type = ? AND object_id = ? AND relation = ?
-                   AND subject_rel = ''",
+                   AND subject_rel = ''
+                   AND (expires_at IS NULL OR expires_at > ?)",
             )
             .bind(&object.object_type)
             .bind(&object.object_id)
             .bind(relation)
+            .bind(now)
             .fetch_all(&self.pool)
             .await
             .context("auth.zanzibar arrow targets")?;
@@ -505,7 +616,8 @@ fn expand_sqlite<'a>(
         let rows = sqlx::query(
             "SELECT subject_type, subject_id, subject_rel
              FROM auth.zanzibar_tuples
-             WHERE object_type = ? AND object_id = ? AND relation = ?",
+             WHERE (expires_at IS NULL OR expires_at > ((julianday('now') - 2440587.5) * 86400.0))
+               AND object_type = ? AND object_id = ? AND relation = ?",
         )
         .bind(&resource.object_type)
         .bind(&resource.object_id)
@@ -541,4 +653,15 @@ fn expand_sqlite<'a>(
         }
         Ok(children)
     })
+}
+
+fn tuple_of(r: &sqlx::sqlite::SqliteRow) -> Tuple {
+    Tuple {
+        object_type: r.get("object_type"),
+        object_id: r.get("object_id"),
+        relation: r.get("relation"),
+        subject_type: r.get("subject_type"),
+        subject_id: r.get("subject_id"),
+        subject_rel: r.get("subject_rel"),
+    }
 }

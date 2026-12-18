@@ -135,11 +135,22 @@ async fn request_inner(
     Ok(r)
 }
 
-async fn danger_event(ctx: &AuthCtx, owner: &Owner, action: &str, which: &str, detail: Value) {
+/// A user named by the action goes in the subject, which an erasure can
+/// redact; the detail never carries a user id.
+async fn danger_event(ctx: &AuthCtx, owner: &Owner, action: &str, which: &str, mut detail: Value) {
+    let named = ["to_user_id", "owner"]
+        .iter()
+        .find_map(|k| detail.as_object_mut().and_then(|d| d.remove(*k)))
+        .and_then(|v| v.as_str().map(|u| format!("user:{u}")));
+    if named.is_some()
+        && let Some(d) = detail.as_object_mut()
+    {
+        d.insert("action".into(), json!(which));
+    }
     record(
         ctx,
         Event::new(&owner.tenant_id, "danger", action, &owner.actor())
-            .subject(which)
+            .subject(named.as_deref().unwrap_or(which))
             .detail(detail),
     )
     .await;
@@ -257,7 +268,7 @@ pub(crate) async fn revoke_agents(ctx: &AuthCtx, tenant: &str) -> Result<usize, 
             continue;
         }
         if store
-            .update_instance(tenant, &i.id, None, Some("revoked"))
+            .update_instance(tenant, &i.id, None, Some("revoked"), None)
             .await
             .map_err(|e| internal("revoke agent", e))?
         {
@@ -357,14 +368,51 @@ pub async fn state(
     flatten(
         async {
             let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
-            let state = console_store(&ctx)?
+            let store = console_store(&ctx)?;
+            let state = store
                 .tenant_state(&owner.tenant_id)
                 .await
                 .map_err(|e| internal("tenant state", e))?;
-            Ok(Json(json!({ "tenant_id": owner.tenant_id, "state": state })).into_response())
+            let impact = impact(&ctx, store.as_ref(), &owner.tenant_id).await?;
+            Ok(
+                Json(json!({ "tenant_id": owner.tenant_id, "state": state, "impact": impact }))
+                    .into_response(),
+            )
         }
         .await,
     )
+}
+
+/// What each action would touch, so the console can show it before the
+/// owner confirms: active agents, their active keys, and members.
+async fn impact(
+    ctx: &AuthCtx,
+    store: &dyn crate::console::ConsoleStore,
+    tenant: &str,
+) -> Result<Value, Box<Response>> {
+    let identity = crate::agent_identity::identity_store(ctx)?;
+    let agents = identity
+        .list_instances(tenant, None)
+        .await
+        .map_err(|e| internal("list agents", e))?
+        .iter()
+        .filter(|i| i.status == "active")
+        .count();
+    let keys = identity
+        .list_tenant_keys(tenant)
+        .await
+        .map_err(|e| internal("list keys", e))?
+        .iter()
+        .filter(|k| k.is_active())
+        .count();
+    let members = store
+        .list_members(tenant)
+        .await
+        .map_err(|e| internal("list members", e))?
+        .iter()
+        .filter(|m| m.role != crate::console::tenancy::ROLE_NONE)
+        .count();
+    Ok(json!({ "active_agents": agents, "active_keys": keys, "members": members }))
 }
 
 /// Purge tenants whose grace period has passed. Each is claimed first, so

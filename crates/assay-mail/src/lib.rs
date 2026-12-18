@@ -19,7 +19,7 @@ pub mod files;
 pub mod ids;
 pub mod maintenance;
 pub mod mcp;
-pub mod outbound;
+pub use assay_auth::outbound;
 pub mod parts;
 pub mod principal;
 pub mod schema;

@@ -16,6 +16,10 @@ const UPSERT_MEMBER: &str =
 const MEMBER_ROLE: &str =
     "SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
 const DELETE_MEMBER: &str = "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
+/// A re-enrol code is spent by whoever redeems it, so it must not outlive
+/// its issuer's role in the tenant.
+const VOID_ISSUED_CODES: &str = "UPDATE auth.agent_reenrol_codes SET used_at = ?
+     WHERE tenant_id = ? AND issued_by = ? AND used_at IS NULL";
 const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(*) FROM auth.tenant_members
                   WHERE tenant_id = ? AND role = 'owner')
               + (CASE WHEN EXISTS (SELECT 1 FROM auth.tenant_members
@@ -59,6 +63,15 @@ macro_rules! run_role_changes {
             q.execute(&mut *$conn)
                 .await
                 .context("auth.tenant_members change")?;
+            if c.role.as_deref() != Some("owner") {
+                sqlx::query(&$conv(VOID_ISSUED_CODES))
+                    .bind($now)
+                    .bind($tenant)
+                    .bind(&c.user_id)
+                    .execute(&mut *$conn)
+                    .await
+                    .context("auth.agent_reenrol_codes void")?;
+            }
         }
         let row = sqlx::query(&$conv(COUNT_OWNERS))
             .bind($tenant)
@@ -97,6 +110,7 @@ macro_rules! tenancy_store_impl {
                 used_by: row.get("used_by"),
                 used_at: row.get("used_at"),
                 revoked_at: row.get("revoked_at"),
+                email: row.get("email"),
             }
         }
 
@@ -224,8 +238,8 @@ macro_rules! tenancy_store_impl {
                 sqlx::query(&$conv(
                     "INSERT INTO auth.tenant_invites
                          (id, tenant_id, code_hash, role, created_by, created_at, expires_at,
-                          used_by, used_at, revoked_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)",
+                          used_by, used_at, revoked_at, email)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)",
                 ))
                 .bind(&i.id)
                 .bind(&i.tenant_id)
@@ -234,6 +248,7 @@ macro_rules! tenancy_store_impl {
                 .bind(&i.created_by)
                 .bind(i.created_at)
                 .bind(i.expires_at)
+                .bind(&i.email)
                 .execute(&self.pool)
                 .await
                 .context("auth.tenant_invites insert")?;
@@ -244,8 +259,8 @@ macro_rules! tenancy_store_impl {
                 let res = sqlx::query(&crate::store::epoch::guarded(
                     "INSERT INTO auth.tenant_invites
                          (id, tenant_id, code_hash, role, created_by, created_at, expires_at,
-                          used_by, used_at, revoked_at)
-                     SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL",
+                          used_by, used_at, revoked_at, email)
+                     SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?",
                     $conv,
                 ))
                 .bind(&i.id)
@@ -255,6 +270,7 @@ macro_rules! tenancy_store_impl {
                 .bind(&i.created_by)
                 .bind(i.created_at)
                 .bind(i.expires_at)
+                .bind(&i.email)
                 .bind(&i.created_by)
                 .bind(epoch)
                 .execute(&self.pool)
@@ -293,17 +309,20 @@ macro_rules! tenancy_store_impl {
                 &self,
                 code_hash: &str,
                 user_id: &str,
+                verified_email: Option<&str>,
                 now: f64,
             ) -> Result<Option<Invite>> {
                 let res = sqlx::query(&$conv(
                     "UPDATE auth.tenant_invites SET used_by = ?, used_at = ?
                      WHERE code_hash = ? AND used_at IS NULL AND revoked_at IS NULL
-                       AND expires_at > ?",
+                       AND expires_at > ?
+                       AND (email IS NULL OR lower(email) = lower(?))",
                 ))
                 .bind(user_id)
                 .bind(now)
                 .bind(code_hash)
                 .bind(now)
+                .bind(verified_email)
                 .execute(&self.pool)
                 .await
                 .context("auth.tenant_invites redeem")?;

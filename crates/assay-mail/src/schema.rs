@@ -10,13 +10,20 @@
 //! and backfills parts, tasks and refs for V1 messages. No V1 table is
 //! altered: SQLite cannot widen a CHECK without rebuilding the table.
 //! V3 adds the delivery claim index; V4 (large files) lives in
-//! [`crate::schema_v4`].
+//! [`crate::schema_v4`]. V5 adds the CloudEvents mode and per-side delete
+//! markers.
 
 pub const MODULE_NAME: &str = "mail";
 
-pub const MIGRATION_VERSION: i32 = 4;
+pub const MIGRATION_VERSION: i32 = 5;
 
-pub const PG_DDL_PACKS: &[&str] = &[PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, crate::schema_v4::PG_DDL_V4];
+pub const PG_DDL_PACKS: &[&str] = &[
+    PG_DDL_V1,
+    PG_DDL_V2,
+    PG_DDL_V3,
+    crate::schema_v4::PG_DDL_V4,
+    PG_DDL_V5,
+];
 
 pub const PG_DDL_V1: &str = r#"
 CREATE SCHEMA IF NOT EXISTS mail;
@@ -456,6 +463,47 @@ pub const SQLITE_DDL_V3: &[(&str, &str)] = &[(
      ON delivery_jobs (target, updated_at)",
 )];
 
+/// V5: CloudEvents content mode per endpoint; per-side delete markers and
+/// the purge stamp on messages.
+pub const PG_DDL_V5: &str =
+    "ALTER TABLE mail.endpoints ADD COLUMN IF NOT EXISTS ce_mode TEXT NOT NULL \
+    DEFAULT 'structured' CHECK (ce_mode IN ('structured', 'binary'));
+ALTER TABLE mail.messages
+    ADD COLUMN IF NOT EXISTS sender_deleted_at DOUBLE PRECISION,
+    ADD COLUMN IF NOT EXISTS sender_deleted_by TEXT,
+    ADD COLUMN IF NOT EXISTS recipient_deleted_at DOUBLE PRECISION,
+    ADD COLUMN IF NOT EXISTS recipient_deleted_by TEXT,
+    ADD COLUMN IF NOT EXISTS purged_at DOUBLE PRECISION;";
+
+/// SQLite V5, as [`PG_DDL_V5`]; the runner tolerates the column existing.
+pub const SQLITE_DDL_V5: &[(&str, &str)] = &[
+    (
+        "endpoints_ce_mode",
+        "ALTER TABLE mail.endpoints ADD COLUMN ce_mode TEXT NOT NULL DEFAULT 'structured' \
+         CHECK (ce_mode IN ('structured', 'binary'))",
+    ),
+    (
+        "messages_sender_deleted_at",
+        "ALTER TABLE mail.messages ADD COLUMN sender_deleted_at REAL",
+    ),
+    (
+        "messages_sender_deleted_by",
+        "ALTER TABLE mail.messages ADD COLUMN sender_deleted_by TEXT",
+    ),
+    (
+        "messages_recipient_deleted_at",
+        "ALTER TABLE mail.messages ADD COLUMN recipient_deleted_at REAL",
+    ),
+    (
+        "messages_recipient_deleted_by",
+        "ALTER TABLE mail.messages ADD COLUMN recipient_deleted_by TEXT",
+    ),
+    (
+        "messages_purged_at",
+        "ALTER TABLE mail.messages ADD COLUMN purged_at REAL",
+    ),
+];
+
 pub const SQLITE_DDL_PACKS: &[&[(&str, &str)]] = &[SQLITE_DDL_V1, SQLITE_DDL_V2, SQLITE_DDL_V3];
 
 #[cfg(feature = "backend-postgres")]
@@ -496,6 +544,13 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
             .with_context(|| format!("mail sqlite migrate: {label}"))?;
     }
     crate::schema_v4::migrate_sqlite_v4(pool).await?;
+    for (label, stmt) in SQLITE_DDL_V5 {
+        if let Err(e) = sqlx::query(stmt).execute(pool).await
+            && !e.to_string().contains("duplicate column name")
+        {
+            return Err(anyhow::Error::new(e).context(format!("mail sqlite migrate: {label}")));
+        }
+    }
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)
@@ -626,7 +681,8 @@ mod tests {
                 "PG V2 is missing {table}"
             );
         }
-        assert_eq!(SQLITE_DDL_PACKS.len() as i32 + 1, MIGRATION_VERSION);
+        // V4 and V5 run outside the SQLite packs.
+        assert_eq!(SQLITE_DDL_PACKS.len() as i32 + 2, MIGRATION_VERSION);
         assert_eq!(PG_DDL_PACKS.len() as i32, MIGRATION_VERSION);
     }
 

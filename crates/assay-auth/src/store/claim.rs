@@ -22,15 +22,16 @@ const OWNED: &[(&str, &str)] = &[
     ),
     (
         "agent instances",
-        "SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = :u",
+        "SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = :u OR enrolled_by = :u",
     ),
     (
         "agent keys",
-        "SELECT COUNT(*) FROM auth.agent_keys WHERE tenant_id = :u",
+        "SELECT COUNT(*) FROM auth.agent_keys WHERE tenant_id = :u OR added_by = :u",
     ),
     (
         "agent re-enrolment codes",
-        "SELECT COUNT(*) FROM auth.agent_reenrol_codes WHERE tenant_id = :u",
+        "SELECT COUNT(*) FROM auth.agent_reenrol_codes
+         WHERE tenant_id = :u OR (issued_by = :u AND used_at IS NULL)",
     ),
     (
         "personal access tokens",
@@ -59,6 +60,11 @@ const OWNED: &[(&str, &str)] = &[
         "subscriptions",
         "SELECT COUNT(*) FROM auth.subscriptions
          WHERE subscriber_tenant_id = :u OR service_tenant_id = :u",
+    ),
+    (
+        "erasure holds",
+        "SELECT COUNT(*) FROM auth.erasure_holds
+         WHERE tenant_id = :u OR user_id = :u OR placed_by = :u",
     ),
     (
         "authorization grants",
@@ -107,7 +113,31 @@ const REVOKE: &[(&str, &str)] = &[
         "passkey ceremonies",
         "DELETE FROM auth.passkey_ceremonies WHERE user_id = :u",
     ),
+    (
+        "pending account deletion",
+        "DELETE FROM auth.account_state WHERE user_id = :u",
+    ),
+    (
+        "profile photo",
+        "DELETE FROM auth.user_photos WHERE user_id = :u",
+    ),
+    (
+        "sign-in records",
+        "DELETE FROM auth.session_meta WHERE user_id = :u",
+    ),
     ("sessions", "DELETE FROM auth.sessions WHERE user_id = :u"),
+    (
+        "audit sink",
+        "DELETE FROM auth.audit_sinks WHERE tenant_id = :u",
+    ),
+    (
+        "audit settings",
+        "DELETE FROM auth.audit_settings WHERE tenant_id = :u",
+    ),
+    (
+        "grant request blocks",
+        "DELETE FROM auth.grant_request_blocks WHERE tenant_id = :u",
+    ),
 ];
 
 /// Runs first: the row lock it takes makes a login that checks the epoch

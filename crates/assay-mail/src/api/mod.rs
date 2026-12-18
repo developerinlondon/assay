@@ -16,6 +16,7 @@ use crate::types::MailCtx;
 
 pub(crate) mod admin;
 pub(crate) mod blobs;
+pub mod delete;
 pub(crate) mod endpoints;
 pub mod envelope;
 pub mod error;
@@ -37,11 +38,14 @@ where
 {
     Router::new()
         .route("/messages", post(send::send))
-        .route("/messages/{id}", get(read::get_message))
+        .route(
+            "/messages/{id}",
+            get(read::get_message).delete(delete::message),
+        )
         .route("/messages/{id}/reply", post(send::reply))
         .route("/messages/{id}/ack", post(read::ack))
         .route("/inbox", get(read::inbox))
-        .route("/threads/{id}", get(read::thread))
+        .route("/threads/{id}", get(read::thread).delete(delete::thread))
         .route("/directory", get(read::directory))
         .route(
             "/endpoints/{did}",

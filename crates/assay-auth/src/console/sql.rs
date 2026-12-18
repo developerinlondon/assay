@@ -8,10 +8,56 @@ use async_trait::async_trait;
 
 use super::store::{
     AuditQuery, AuditRecord, ConsoleStore, GrantRequest, Group, LastSeen, PersonalToken,
+    SessionMeta,
 };
 
 fn encode_scopes(v: &[String]) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Filters shared by the audit list and its facet counts.
+const AUDIT_FILTER: &str = "tenant_id = ?
+       AND (? IS NULL OR kind = ?)
+       AND (? IS NULL OR agent_did = ?)
+       AND (? IS NULL OR outcome = ?)
+       AND (? IS NULL OR source = ?)
+       AND (? IS NULL OR last_at >= ?)
+       AND (kind <> 'account' OR ? IS NULL OR actor = ? OR substr(actor, 1, length(?)) = ?)
+       AND (? IS NULL OR actor LIKE ? ESCAPE '\\' OR action LIKE ? ESCAPE '\\'
+            OR subject LIKE ? ESCAPE '\\' OR agent_did LIKE ? ESCAPE '\\')";
+
+enum AuditParam {
+    Text(Option<String>),
+    Real(Option<f64>),
+}
+
+fn audit_params(tenant_id: &str, q: &AuditQuery) -> Vec<AuditParam> {
+    use AuditParam::{Real, Text};
+    let opt = |v: &Option<String>| Text(v.clone());
+    let viewer_token = q.viewer.as_ref().map(|v| format!("user:{v}/token:"));
+    let like = q.search.as_ref().map(|s| {
+        let escaped = s
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("%{escaped}%")
+    });
+    let mut out = vec![Text(Some(tenant_id.to_string()))];
+    for v in [&q.kind, &q.agent_did, &q.outcome, &q.source] {
+        out.extend([opt(v), opt(v)]);
+    }
+    out.extend([Real(q.since), Real(q.since)]);
+    out.extend([
+        opt(&q.viewer),
+        Text(q.viewer.as_ref().map(|v| format!("user:{v}"))),
+        Text(viewer_token.clone()),
+        Text(viewer_token),
+    ]);
+    out.push(opt(&like));
+    for _ in 0..4 {
+        out.push(opt(&like));
+    }
+    out
 }
 
 fn decode_scopes(s: &str) -> Vec<String> {
@@ -80,7 +126,19 @@ macro_rules! console_store_impl {
             }
         }
 
-        fn map_audit(row: &$row) -> AuditRecord {
+        fn map_session_meta(row: &$row) -> SessionMeta {
+            use sqlx::Row;
+            SessionMeta {
+                session_id: row.get("session_id"),
+                user_id: row.get("user_id"),
+                method: row.get("method"),
+                device: row.get("device"),
+                browser: row.get("browser"),
+                created_at: row.get("created_at"),
+            }
+        }
+
+        pub(crate) fn map_audit(row: &$row) -> AuditRecord {
             use sqlx::Row;
             AuditRecord {
                 id: row.get("id"),
@@ -98,6 +156,24 @@ macro_rules! console_store_impl {
                     .unwrap_or(serde_json::Value::Null),
                 count: row.get("count"),
                 dedupe_key: row.get("dedupe_key"),
+                source: row
+                    .get::<Option<String>, _>("source")
+                    .unwrap_or_else(|| "system".to_string()),
+                seq: row.get("seq"),
+                prev_hash: row.get("prev_hash"),
+                hash: row.get("hash"),
+                delegation: row
+                    .get::<Option<String>, _>("delegation")
+                    .and_then(|d| serde_json::from_str(&d).ok()),
+                commit: crate::console::store::Commitments {
+                    actor_salt: row.try_get("actor_salt").ok().flatten(),
+                    actor_digest: row.try_get("actor_digest").ok().flatten(),
+                    subject_salt: row.try_get("subject_salt").ok().flatten(),
+                    subject_digest: row.try_get("subject_digest").ok().flatten(),
+                    delegation_salt: row.try_get("delegation_salt").ok().flatten(),
+                    delegation_digest: row.try_get("delegation_digest").ok().flatten(),
+                    redacted: row.try_get::<Option<bool>, _>("redacted").ok().flatten().unwrap_or(false),
+                },
             }
         }
 
@@ -400,87 +476,33 @@ macro_rules! console_store_impl {
                 Ok(())
             }
 
-            async fn append_audit(&self, r: &AuditRecord, collapse_secs: Option<f64>) -> Result<()> {
-                if let (Some(window), Some(key)) = (collapse_secs, r.dedupe_key.as_deref()) {
-                    let res = sqlx::query(&$conv(
-                        "UPDATE auth.tenant_audit SET count = count + 1, last_at = ?
-                         WHERE tenant_id = ? AND dedupe_key = ? AND last_at >= ?",
-                    ))
-                    .bind(r.last_at)
-                    .bind(&r.tenant_id)
-                    .bind(key)
-                    .bind(r.last_at - window)
-                    .execute(&self.pool)
-                    .await
-                    .context("auth.tenant_audit collapse")?;
-                    if res.rows_affected() > 0 {
-                        return Ok(());
-                    }
-                }
-                sqlx::query(&$conv(
-                    "INSERT INTO auth.tenant_audit
-                         (id, tenant_id, created_at, last_at, kind, action, outcome, actor,
-                          agent_did, key_id, subject, detail, count, dedupe_key)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                ))
-                .bind(&r.id)
-                .bind(&r.tenant_id)
-                .bind(r.created_at)
-                .bind(r.last_at)
-                .bind(&r.kind)
-                .bind(&r.action)
-                .bind(&r.outcome)
-                .bind(&r.actor)
-                .bind(&r.agent_did)
-                .bind(&r.key_id)
-                .bind(&r.subject)
-                .bind(r.detail.to_string())
-                .bind(r.count)
-                .bind(&r.dedupe_key)
-                .execute(&self.pool)
-                .await
-                .context("auth.tenant_audit insert")?;
-                Ok(())
-            }
-
             async fn list_audit(&self, tenant_id: &str, q: &AuditQuery) -> Result<Vec<AuditRecord>> {
                 let (before_at, before_id) = match &q.before {
                     Some((at, id)) => (Some(*at), Some(id.as_str())),
                     None => (None, None),
                 };
-                let rows = sqlx::query(&$conv(
-                    "SELECT * FROM auth.tenant_audit
-                     WHERE tenant_id = ?
-                       AND (? IS NULL OR kind = ?)
-                       AND (? IS NULL OR agent_did = ?)
-                       AND (? IS NULL OR outcome = ?)
-                       AND (? IS NULL OR last_at >= ?)
+                let sql = $conv(&format!(
+                    "SELECT * FROM auth.tenant_audit WHERE {AUDIT_FILTER}
                        AND (? IS NULL OR created_at < ? OR (created_at = ? AND id < ?))
-                       AND (kind <> 'account' OR ? IS NULL OR actor = ? OR substr(actor, 1, length(?)) = ?)
                      ORDER BY created_at DESC, id DESC
-                     LIMIT ?",
-                ))
-                .bind(tenant_id)
-                .bind(q.kind.as_deref())
-                .bind(q.kind.as_deref())
-                .bind(q.agent_did.as_deref())
-                .bind(q.agent_did.as_deref())
-                .bind(q.outcome.as_deref())
-                .bind(q.outcome.as_deref())
-                .bind(q.since)
-                .bind(q.since)
-                .bind(before_at)
-                .bind(before_at)
-                .bind(before_at)
-                .bind(before_id)
-                .bind(q.viewer.as_deref())
-                .bind(q.viewer.as_ref().map(|v| format!("user:{v}")))
-                .bind(q.viewer.as_ref().map(|v| format!("user:{v}/token:")))
-                .bind(q.viewer.as_ref().map(|v| format!("user:{v}/token:")))
-                .bind(q.limit)
-                .fetch_all(&self.pool)
-                .await
-                .context("auth.tenant_audit list")?;
+                     LIMIT ?"
+                ));
+                let mut query = sqlx::query(&sql);
+                for p in audit_params(tenant_id, q) {
+                    query = match p {
+                        AuditParam::Text(v) => query.bind(v),
+                        AuditParam::Real(v) => query.bind(v),
+                    };
+                }
+                let rows = query
+                    .bind(before_at)
+                    .bind(before_at)
+                    .bind(before_at)
+                    .bind(before_id)
+                    .bind(q.limit)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("auth.tenant_audit list")?;
                 Ok(rows.iter().map(map_audit).collect())
             }
 
@@ -497,6 +519,34 @@ macro_rules! console_store_impl {
                 .await
                 .context("auth.tenant_audit count")?;
                 Ok(row.try_get::<i64, _>("n")?)
+            }
+
+            async fn audit_facets(
+                &self,
+                tenant_id: &str,
+                q: &AuditQuery,
+            ) -> Result<Vec<(String, String, String, i64)>> {
+                use sqlx::Row;
+                let sql = $conv(&format!(
+                    "SELECT kind, outcome, COALESCE(source, 'system') AS source,
+                            CAST(COALESCE(SUM(count), 0) AS BIGINT) AS n
+                     FROM auth.tenant_audit WHERE {AUDIT_FILTER}
+                     GROUP BY kind, outcome, COALESCE(source, 'system')"
+                ));
+                let mut query = sqlx::query(&sql);
+                for p in audit_params(tenant_id, q) {
+                    query = match p {
+                        AuditParam::Text(v) => query.bind(v),
+                        AuditParam::Real(v) => query.bind(v),
+                    };
+                }
+                let rows = query
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("auth.tenant_audit facets")?;
+                rows.iter()
+                    .map(|r| Ok((r.try_get("kind")?, r.try_get("outcome")?, r.try_get("source")?, r.try_get("n")?)))
+                    .collect()
             }
 
             async fn touch_last_seen(
@@ -540,6 +590,102 @@ macro_rules! console_store_impl {
                         key_id: r.get("key_id"),
                     })
                     .collect())
+            }
+
+            async fn set_request_block(
+                &self,
+                tenant_id: &str,
+                blocked: &str,
+                block: bool,
+                now: f64,
+            ) -> Result<()> {
+                let sql = if block {
+                    "INSERT INTO auth.grant_request_blocks (tenant_id, blocked_tenant, created_at)
+                     VALUES (?, ?, ?) ON CONFLICT (tenant_id, blocked_tenant) DO NOTHING"
+                } else {
+                    "DELETE FROM auth.grant_request_blocks
+                     WHERE tenant_id = ? AND blocked_tenant = ? AND ? IS NOT NULL"
+                };
+                sqlx::query(&$conv(sql))
+                    .bind(tenant_id)
+                    .bind(blocked)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await
+                    .context("auth.grant_request_blocks write")?;
+                Ok(())
+            }
+
+            async fn request_blocked(&self, tenant_id: &str, from: &str) -> Result<bool> {
+                let row = sqlx::query(&$conv(
+                    "SELECT 1 FROM auth.grant_request_blocks
+                     WHERE tenant_id = ? AND blocked_tenant = ?",
+                ))
+                .bind(tenant_id)
+                .bind(from)
+                .fetch_optional(&self.pool)
+                .await
+                .context("auth.grant_request_blocks read")?;
+                Ok(row.is_some())
+            }
+
+            async fn passkey_last_used(&self, user_id: &str) -> Result<Vec<(Vec<u8>, f64)>> {
+                use sqlx::Row;
+                let rows = sqlx::query(&$conv(
+                    "SELECT credential_id, last_used_at FROM auth.passkeys
+                     WHERE user_id = ? AND last_used_at IS NOT NULL",
+                ))
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await
+                .context("auth.passkeys last used")?;
+                Ok(rows.iter().map(|r| (r.get("credential_id"), r.get("last_used_at"))).collect())
+            }
+
+            async fn put_session_meta(&self, m: &SessionMeta) -> Result<()> {
+                sqlx::query(&$conv(
+                    "INSERT INTO auth.session_meta
+                         (session_id, user_id, method, device, browser, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?)
+                     ON CONFLICT (session_id) DO NOTHING",
+                ))
+                .bind(&m.session_id)
+                .bind(&m.user_id)
+                .bind(&m.method)
+                .bind(&m.device)
+                .bind(&m.browser)
+                .bind(m.created_at)
+                .execute(&self.pool)
+                .await
+                .context("auth.session_meta insert")?;
+                Ok(())
+            }
+
+            async fn session_meta(&self, user_id: &str) -> Result<Vec<SessionMeta>> {
+                let rows = sqlx::query(&$conv(
+                    "SELECT * FROM auth.session_meta WHERE user_id = ?
+                     ORDER BY created_at DESC LIMIT 200",
+                ))
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await
+                .context("auth.session_meta list")?;
+                Ok(rows.iter().map(map_session_meta).collect())
+            }
+
+            async fn member_sign_ins(&self, tenant_id: &str) -> Result<Vec<SessionMeta>> {
+                let rows = sqlx::query(&$conv(
+                    "SELECT s.* FROM auth.session_meta s
+                     JOIN auth.tenant_members m ON m.user_id = s.user_id
+                     WHERE m.tenant_id = ?
+                       AND s.created_at = (SELECT MAX(x.created_at) FROM auth.session_meta x
+                                           WHERE x.user_id = s.user_id)",
+                ))
+                .bind(tenant_id)
+                .fetch_all(&self.pool)
+                .await
+                .context("auth.session_meta members")?;
+                Ok(rows.iter().map(map_session_meta).collect())
             }
 
             async fn passkey_names(&self, user_id: &str) -> Result<Vec<(Vec<u8>, String)>> {
@@ -592,10 +738,10 @@ macro_rules! console_store_impl {
 }
 
 #[cfg(feature = "backend-postgres")]
-mod pg {
+pub(crate) mod pg {
     use super::*;
 
-    pub(super) fn numbered(sql: &str) -> String {
+    pub(crate) fn numbered(sql: &str) -> String {
         crate::store::numbered(sql)
     }
 
@@ -608,10 +754,10 @@ mod pg {
 }
 
 #[cfg(feature = "backend-sqlite")]
-mod sqlite {
+pub(crate) mod sqlite {
     use super::*;
 
-    pub(super) fn verbatim(sql: &str) -> String {
+    pub(crate) fn verbatim(sql: &str) -> String {
         sql.to_string()
     }
 

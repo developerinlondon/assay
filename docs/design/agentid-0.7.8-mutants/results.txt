@@ -1,0 +1,137 @@
+KILLED   expiry ignored at the CTE seed (sqlite)
+KILLED   expiry ignored in the userset hop (sqlite)
+KILLED   expiry ignored on arrow edges (sqlite)
+KILLED   expiry ignored at the CTE seed (pg)
+KILLED   expiry ignored on arrow edges (pg)
+KILLED   resolved_via dropped
+KILLED   arrow edge left out of the trace
+KILLED   foreign subject allowed on any relation
+KILLED   approve without days or permanent
+KILLED   explain open to every role
+KILLED   cross-tenant pair cap removed
+KILLED   tenant block ignored
+KILLED   service token without consumer
+KILLED   cross-tenant service token without approved subscription
+KILLED   service token outlives its grant
+KILLED   resource accepted with the v1 statement
+KILLED   chain hash ignores detail
+KILLED   chain link not checked
+KILLED   seq not advanced under the lock
+KILLED   no rollup when a window closes
+KILLED   prune ignores the sink cursor
+KILLED   retention decrease applied at once
+KILLED   verify trusts the head without the walk
+KILLED   private persona shown to everyone
+KILLED   svg icon accepted
+KILLED   binary mode sends structured body
+KILLED   ce header not percent-encoded
+KILLED   grant tools without the grants scope
+KILLED   commitment not recomputed
+KILLED   unredacted row may drop a salt
+KILLED   erasure leaves the subject
+KILLED   erasure takes a look-alike user
+KILLED   erased rows not named in the chain
+KILLED   verify ignores unexplained redactions
+KILLED   an active agent can be removed
+KILLED   removal keeps the tuples
+KILLED   a removed agent can be reinstated
+KILLED   a removed DID answers 404
+KILLED   pending account reaches every route
+KILLED   step-up accepts any sign-in method
+KILLED   step-up refuses a fresh upstream sign-in
+KILLED   step-up accepts an invite sign-up
+KILLED   step-up accepts a stale sign-in
+KILLED   last owner leaves a tenant with agents
+KILLED   erasure ignores a hold
+KILLED   export not rate limited
+KILLED   an agent delete is hidden from its owner too
+KILLED   a deleted side stays in the mailbox
+KILLED   purge with one side deleted
+KILLED   an agent delete skips the 7-day floor
+KILLED   an admin reaches another tenant's mailbox
+KILLED   rename reaches another tenant's agent
+KILLED   agent rename left out of the chain
+KILLED   profile rename left out of the chain
+KILLED   photo not shown to members
+KILLED   admin tuple write left out of the chain
+KILLED   admin rows lose their source
+KILLED   admin write chained in one tenant only
+KILLED   backfill attributes a tenant with no founder account
+KILLED   backfill ignores other members
+KILLED   backfill ignores invites
+KILLED   backfill ignores member and danger-zone history
+KILLED   backfill attributes a founder being deleted
+KILLED   act_for given to an enroller who is no longer an owner
+KILLED   act_for given to an enroller pending deletion
+KILLED   act_for given to the enroller whoever added the signing key
+KILLED   claims kept while the tenant is being deleted
+KILLED   tenant_owner names a purged owner
+KILLED   without a console an enroller who is not the founder acts for the agent
+KILLED   without a console any adder's key acts for the founder
+KILLED   act_for read from the enroller, not the signing key
+KILLED   a key admitted by a code records no issuer
+KILLED   a key admitted by a code is credited to the enroller
+KILLED   a rotated key loses its adder
+KILLED   a rotated key is credited to the enroller
+KILLED   a replaced key is credited to no one
+KILLED   a replaced key is credited to the enroller
+KILLED   the first key records no adder (sqlite)
+KILLED   the first key records no adder (pg)
+KILLED   a stored key drops its adder (sqlite)
+KILLED   a stored key drops its adder (pg)
+KILLED   a replacing key drops its adder (sqlite)
+KILLED   a replacing key drops its adder (pg)
+KILLED   a key replacement ignores the adder's auth_epoch (sqlite)
+KILLED   a key replacement ignores the adder's auth_epoch (pg)
+KILLED   a keep-existing code makes its issuer the enroller
+KILLED   a revoking code leaves the enroller
+KILLED   another's keep-existing code keeps the enroller (sqlite)
+KILLED   the enroller's own keep-existing code clears it (sqlite)
+KILLED   another's keep-existing code keeps the enroller (pg)
+KILLED   the enroller's own keep-existing code clears it (pg)
+KILLED   redeeming a code does not record its issuer (sqlite)
+KILLED   redeeming a code does not record its issuer (pg)
+KILLED   a re-enrolment audited as a console action
+KILLED   a code lands for an issuer below admin (sqlite)
+KILLED   a code lands for an issuer below admin (pg)
+KILLED   a founder without a member row issues no code
+KILLED   an account pending deletion approves an agent connection
+KILLED   backfill leaves the keys unattributed
+KILLED   backfill leaves the keys unattributed (pg)
+KILLED   an engine-custodied agent exchanges its old key
+KILLED   custody transfer keeps the old enroller
+KILLED   custody transfer keeps the old enroller (pg)
+KILLED   set_enrolled_by crosses tenants (pg)
+KILLED   set_enrolled_by crosses tenants
+KILLED   stamping records no enroller
+KILLED   MCP binding records no enroller
+KILLED   claim ignores agents the user enrolled elsewhere
+KILLED   claim ignores keys the user added elsewhere
+KILLED   claim ignores codes the user issued elsewhere
+KILLED   a demoted issuer's codes stay redeemable
+KILLED   a deleted account's codes stay redeemable
+KILLED   an account pending deletion manages agent identities
+KILLED   identity events chained as the system
+KILLED   a re-enrol code issued as the system
+KILLED   identity events left out of the chain (sqlite)
+KILLED   identity events left out of the chain (pg)
+KILLED   writing an expired tuple leaves it expired (sqlite)
+KILLED   writing a live tuple drops its expiry (sqlite)
+KILLED   writing an expired tuple leaves it expired (pg)
+KILLED   writing a live tuple drops its expiry (pg)
+KILLED   account.claimed names the user in its detail
+KILLED   a preset writes its grants before filing
+KILLED   a re-enrolment names no issuer in the audit
+KILLED   rotate-key leaves the enroller (sqlite)
+KILLED   rotate-key leaves the enroller (pg)
+KILLED   custody transfer ignores the approver's auth_epoch (sqlite)
+KILLED   custody transfer ignores the approver's auth_epoch (pg)
+KILLED   custody transfer checks epoch 0, not the approval's
+KILLED   custody approval records no epoch
+KILLED   an MCP bind ignores the approver's auth_epoch (sqlite)
+KILLED   an MCP bind ignores the approver's auth_epoch (pg)
+KILLED   a lost identity event is not counted as dropped
+KILLED   a code does not wait out a founder's removal (pg)
+KILLED   a drop before the first append is not counted (sqlite store)
+KILLED   a drop before the first append is not counted (pg store)
+KILLED   a drop before the first append is not counted (console chain)

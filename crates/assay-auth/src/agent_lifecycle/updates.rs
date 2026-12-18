@@ -10,14 +10,14 @@ use serde_json::{Value, json};
 use super::profile::{self, ProfilePatch, empty_profile, record_for};
 use super::proof::{AgentTokenClaims, agent_caller, is_agent_did, live_agent};
 use super::{internal, record_event, respond};
-use crate::agent_identity::{err, identity_store, now_secs, resolve};
+use crate::agent_identity::{err, identity_store, now_secs, resolve, resolve_actor};
 use crate::ctx::AuthCtx;
 use crate::gate::{CallerSource, extract_caller};
 use crate::state::AdminApiKeys;
 use crate::store::lifecycle::EventQuery;
 use crate::store::{AgentIdentityStore, AgentInstance};
 
-async fn owned_instance(
+pub(super) async fn owned_instance(
     store: &dyn AgentIdentityStore,
     tenant: &str,
     id: &str,
@@ -38,14 +38,23 @@ async fn update_profile(
     if patch.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "nothing to update"));
     }
+    let update = patch
+        .validate()
+        .map_err(|m| err(StatusCode::BAD_REQUEST, &m))?;
+    apply_update(store, instance, update, actor).await
+}
+
+pub(super) async fn apply_update(
+    store: &dyn AgentIdentityStore,
+    instance: &AgentInstance,
+    update: crate::store::lifecycle::ProfileUpdate,
+    actor: &str,
+) -> Result<Value, Box<Response>> {
     let before = store
         .get_profile(&instance.id)
         .await
         .map_err(|e| internal("get profile", e))?
         .unwrap_or_else(|| empty_profile(instance));
-    let update = patch
-        .validate()
-        .map_err(|m| err(StatusCode::BAD_REQUEST, &m))?;
     let after = update.applied_to(before.clone());
     if after == before {
         return record_for(store, instance)
@@ -116,7 +125,7 @@ pub async fn patch_instance(
     headers: HeaderMap,
     Json(patch): Json<ProfilePatch>,
 ) -> Response {
-    let (tenant, store) = match resolve(&headers, &ctx, &keys).await {
+    let (tenant, store, actor) = match resolve_actor(&headers, &ctx, &keys).await {
         Ok(v) => v,
         Err(r) => return *r,
     };
@@ -124,7 +133,7 @@ pub async fn patch_instance(
         Ok(i) => i,
         Err(r) => return *r,
     };
-    respond(update_profile(store.as_ref(), &instance, patch, &tenant).await)
+    respond(update_profile(store.as_ref(), &instance, patch, &actor).await)
 }
 
 #[derive(Debug, Deserialize)]
@@ -162,7 +171,7 @@ pub async fn list_events(
 
 /// The tenant a caller acts for: an agent's tenant (engine-issued tokens
 /// only), or a signed-in user. The admin key has no tenant.
-async fn caller_tenant(
+pub(super) async fn caller_tenant(
     headers: &HeaderMap,
     ctx: &AuthCtx,
     keys: &AdminApiKeys,

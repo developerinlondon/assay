@@ -140,6 +140,8 @@ async fn still_active(
     }
 }
 
+use crate::api::endpoints::CE_BINARY;
+
 async fn build_endpoint(
     ctx: &MailCtx,
     delivery: &DeliveryCtx,
@@ -180,12 +182,22 @@ async fn build_endpoint(
             payload::doorbell(ctx, &job.id, &endpoint.did, Some(&stored))
         }
     };
-    let content_type = if a2a {
-        "application/json"
+    let (mut headers, body) = if a2a {
+        (
+            vec![("content-type".to_string(), "application/json".to_string())],
+            body,
+        )
+    } else if endpoint.ce_mode == CE_BINARY {
+        payload::binary_mode(&body)
     } else {
-        payload::CLOUDEVENTS_JSON
+        (
+            vec![(
+                "content-type".to_string(),
+                payload::CLOUDEVENTS_JSON.to_string(),
+            )],
+            body,
+        )
     };
-    let mut headers = vec![("content-type".to_string(), content_type.to_string())];
     if a2a {
         headers.push(("a2a-version".to_string(), "1.0".to_string()));
     }

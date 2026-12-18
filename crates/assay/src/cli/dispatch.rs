@@ -339,10 +339,14 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
             timeout,
             stdin,
             mode,
+            harness,
+            harness_opt,
+            state_dir,
             ack,
             record,
             preamble_file,
             cwd,
+            handover_timeout,
             command,
         } => {
             let args = cli::agentid::ServeArgs {
@@ -354,13 +358,45 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
                 timeout,
                 text_input: stdin == "text",
                 notify: mode == "notify",
+                harness,
+                harness_opts: harness_opt,
+                state_dir,
                 ack,
                 record,
                 preamble_file,
                 cwd,
+                handover_timeout,
                 command,
             };
             cli::agentid::serve(&opts, args).await
+        }
+        AgentCommands::Send {
+            key_file,
+            did,
+            to,
+            message,
+            reply,
+            task,
+            context,
+            answers,
+            bind,
+            publisher,
+            state_dir,
+        } => {
+            let args = cli::agentid::SendCliArgs {
+                key_file,
+                did,
+                to,
+                message,
+                reply,
+                task,
+                context,
+                answers,
+                bind,
+                publisher,
+                state_dir,
+            };
+            cli::agentid::send(&opts, args).await
         }
     }
 }

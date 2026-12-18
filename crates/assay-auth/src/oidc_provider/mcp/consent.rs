@@ -202,6 +202,11 @@ fn permissions(scopes: &[String]) -> String {
                     "Read and send mail",
                     "List, read, search and send messages as the agent you choose below.",
                 ),
+                "grants" => (
+                    Icon::Key,
+                    "See and request grants",
+                    "List the agent's grants, check whether it may message someone, and ask an owner for access. It cannot grant anything itself.",
+                ),
                 super::OFFLINE_ACCESS => (
                     Icon::Refresh,
                     "Stay connected",
@@ -440,11 +445,14 @@ impl AgentConsentForm {
 }
 
 /// Live session whose CSRF token equals `presented`.
+/// The signed-in session behind a form post, and its user's `auth_epoch`
+/// read before the session is looked up again: a takeover before the read
+/// deleted the session, one after it moved the epoch.
 pub async fn session_with_csrf(
     ctx: &AuthCtx,
     headers: &HeaderMap,
     presented: &str,
-) -> Result<Session, Response> {
+) -> Result<(Session, i64), Response> {
     let session = match parse_cookie(headers, crate::session::SESSION_COOKIE) {
         Some(sid) => ctx.sessions.get(&sid).await.ok().flatten(),
         None => None,
@@ -455,7 +463,12 @@ pub async fn session_with_csrf(
     if !bool::from(session.csrf_token.as_bytes().ct_eq(presented.as_bytes())) {
         return Err(error_html(StatusCode::FORBIDDEN, "csrf mismatch"));
     }
-    Ok(session)
+    let epoch = ctx.users.auth_epoch(&session.user_id).await.ok().flatten();
+    let still = ctx.sessions.get(&session.id).await.ok().flatten();
+    match (epoch, still) {
+        (Some(epoch), Some(s)) if s.user_id == session.user_id => Ok((session, epoch)),
+        _ => Err(error_html(StatusCode::UNAUTHORIZED, "no active session")),
+    }
 }
 
 fn clear_resume(provider: &OidcProviderConfig, mut r: Response) -> Response {
@@ -485,7 +498,7 @@ pub async fn agent_consent_post(
     let Some(resume) = parse_cookie(&headers, resume_cookie(provider).0) else {
         return error_html(StatusCode::BAD_REQUEST, "consent flow has no resume state");
     };
-    let session = match session_with_csrf(&ctx, &headers, &form.csrf_token).await {
+    let (session, epoch) = match session_with_csrf(&ctx, &headers, &form.csrf_token).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -558,6 +571,8 @@ pub async fn agent_consent_post(
         mcp,
         store.as_ref(),
         &tenant,
+        &session.user_id,
+        epoch,
         &client,
         form.choice(),
         &mcp.config.scopes,
@@ -589,6 +604,7 @@ pub async fn agent_consent_post(
             instance_id: instance.id.clone(),
             tenant_id: instance.tenant_id.clone(),
             actor: session.user_id.clone(),
+            epoch: Some(epoch),
         });
     }
     if let Err(e) = provider.codes.create(&code).await {
@@ -720,6 +736,7 @@ mod tests {
                 card_signature: None,
                 card_statement: None,
                 custody: custody.into(),
+                enrolled_by: None,
                 created_at: 0.0,
             },
             runtime: runtime.into(),

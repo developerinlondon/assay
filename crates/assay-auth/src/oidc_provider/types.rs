@@ -163,6 +163,10 @@ pub struct CustodyTransfer {
     pub tenant_id: String,
     /// The signed-in user who approved it.
     pub actor: String,
+    /// The approver's `auth_epoch` at approval; the transfer runs only
+    /// while it is unchanged.
+    #[serde(default)]
+    pub epoch: Option<i64>,
 }
 
 /// One issued refresh token — row in `auth.oidc_refresh_tokens`.

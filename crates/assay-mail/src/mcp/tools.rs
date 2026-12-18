@@ -52,7 +52,12 @@ pub async fn call(
     }
     let me = &caller.principal;
     let outcome = match name {
-        "whoami" => Ok(whoami(ctx, caller)),
+        "whoami" => Ok(whoami(ctx, auth, caller).await),
+        "set_delivery_endpoint" => super::endpoint_tools::set(ctx, me, args).await,
+        "get_delivery_endpoint" => super::endpoint_tools::get(ctx, me).await,
+        n if super::grant_tools::NAMES.contains(&n) => {
+            super::grant_tools::call(auth, caller, n, args).await
+        }
         "directory" => unpack(read::directory_as(ctx, auth, me).await).await,
         "upload_file" => super::files::upload(ctx, me, args).await,
         "download_file" => super::files::download(ctx, me, args).await,
@@ -110,17 +115,17 @@ fn unreachable_tool(name: &str) -> Outcome {
     Err(tool_error("unknown_tool", name))
 }
 
-pub(super) fn tool_error(code: &str, description: &str) -> Failure {
+pub(crate) fn tool_error(code: &str, description: &str) -> Failure {
     Failure::Tool(json!({ "error": code, "error_description": description }))
 }
 
-pub(super) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, Failure> {
+pub(crate) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, Failure> {
     serde_json::from_value(args).map_err(|e| tool_error("invalid_arguments", &e.to_string()))
 }
 
 /// A mail response as tool output: 2xx is the result, 4xx a tool error the
 /// model can correct, 5xx a protocol error.
-async fn unpack(result: Result<Response, Box<Response>>) -> Outcome {
+pub(super) async fn unpack(result: Result<Response, Box<Response>>) -> Outcome {
     let response = result.unwrap_or_else(|r| *r);
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES)
@@ -176,10 +181,12 @@ struct ReplyArgs {
     content: Content,
 }
 
-fn whoami(ctx: &MailCtx, caller: &McpCaller) -> Value {
+async fn whoami(ctx: &MailCtx, auth: &AuthCtx, caller: &McpCaller) -> Value {
     let c = &caller.claims;
     let a2a = read::a2a_url(ctx.base(), &caller.principal.did);
+    let persona = read::persona(auth, &caller.principal.tenant_id, &caller.principal.did).await;
     json!({
+        "persona": persona,
         "a2a_url": a2a,
         "card_url": a2a.as_ref().map(|u| u.replace("/a2a", "/agent-card.json")),
         "did": caller.principal.did,
@@ -199,7 +206,9 @@ async fn inbox(ctx: &MailCtx, caller: &McpCaller, args: Value) -> Outcome {
         limit: a.limit,
         cursor: a.cursor,
     };
-    let mut page = unpack(read::inbox_as(ctx, &caller.principal, query).await).await?;
+    let mut page =
+        unpack(read::inbox_as(ctx, &caller.principal, query, crate::types::View::Agent).await)
+            .await?;
     page["untrusted_fields"] = json!(["messages[].subject"]);
     Ok(page)
 }
@@ -238,13 +247,13 @@ async fn send(ctx: &MailCtx, auth: &AuthCtx, caller: &McpCaller, args: Value) ->
         to_name,
         content: a.content,
     };
-    unpack(send::send_as(ctx, auth, &caller.principal, body).await).await
+    unpack(send::send_as(ctx, auth, &caller.principal, body, "mcp").await).await
 }
 
 async fn reply(ctx: &MailCtx, auth: &AuthCtx, caller: &McpCaller, args: Value) -> Outcome {
     let a: ReplyArgs = parse(args)?;
     within_send_limit(ctx, caller)?;
-    unpack(send::reply_as(ctx, auth, &caller.principal, &a.id, a.content).await).await
+    unpack(send::reply_as(ctx, auth, &caller.principal, &a.id, a.content, "mcp").await).await
 }
 
 /// `tools/list`, in a fixed order.

@@ -20,17 +20,19 @@ use crate::principal::{
 };
 use crate::types::{
     AuditEntry, InboxCursor, MailCtx, STATE_ACKED, Stored, TASK_COMPLETED, TASK_FAILED,
-    TASK_REJECTED, inbox_rank,
+    TASK_REJECTED, View, inbox_rank,
 };
 
 const DEFAULT_PAGE: i64 = 50;
 
-/// The message if `viewer` sent or received it and it has not expired.
-/// Anyone else gets the same 404 as a missing id, so ids leak nothing.
+/// The message if `viewer` sent or received it, it has not expired, and its
+/// side is not deleted in `view`. Anyone else gets the same 404 as a
+/// missing id, so ids leak nothing.
 pub(super) async fn visible_message(
     ctx: &MailCtx,
     viewer: &Principal,
     id: &str,
+    view: View,
 ) -> Result<Stored, Box<Response>> {
     let not_found = || api_error(ApiError::NotFound, "message not found");
     if !is_ulid(id) {
@@ -45,7 +47,8 @@ pub(super) async fn visible_message(
     let m = &stored.message;
     let participant = m.sender_did == viewer.did || m.recipient_did == viewer.did;
     let expired = m.expires_at.is_some_and(|t| t <= now_secs());
-    if participant && !expired {
+    let deleted = stored.deletion.hidden_for(m, &viewer.did, view);
+    if participant && !expired && !deleted {
         Ok(stored)
     } else {
         Err(not_found())
@@ -92,7 +95,7 @@ pub(crate) async fn message_as(
     viewer: &Principal,
     id: &str,
 ) -> Result<Response, Box<Response>> {
-    let mut stored = visible_message(ctx, viewer, id).await?;
+    let mut stored = visible_message(ctx, viewer, id, View::Agent).await?;
     if stored.message.recipient_did == viewer.did {
         let now = now_secs();
         let task = (stored.task.recipient_did == viewer.did).then_some(stored.task.id.as_str());
@@ -175,7 +178,7 @@ pub(crate) async fn ack_as(
             &format!("reason exceeds {MAX_REASON_CHARS} characters"),
         ));
     }
-    let stored = visible_message(ctx, caller, id).await?;
+    let stored = visible_message(ctx, caller, id, View::Agent).await?;
     if stored.message.recipient_did != caller.did {
         return Err(api_error(
             ApiError::Forbidden,
@@ -241,13 +244,14 @@ async fn inbox_inner(
     query: InboxQuery,
 ) -> Result<Response, Box<Response>> {
     let caller = caller_principal(headers, auth, keys).await?;
-    inbox_as(ctx, &caller, query).await
+    inbox_as(ctx, &caller, query, View::Agent).await
 }
 
 pub(crate) async fn inbox_as(
     ctx: &MailCtx,
     caller: &Principal,
     query: InboxQuery,
+    view: View,
 ) -> Result<Response, Box<Response>> {
     let cursor = match query.cursor.as_deref() {
         Some(raw) => Some(
@@ -263,7 +267,7 @@ pub(crate) async fn inbox_as(
     // One extra row tells us whether another page exists.
     let mut rows = ctx
         .store
-        .inbox(&caller.did, cursor.as_ref(), limit + 1, now_secs())
+        .inbox(&caller.did, cursor.as_ref(), limit + 1, now_secs(), view)
         .await
         .map_err(|e| internal("load inbox", &e))?;
     let has_more = rows.len() as i64 > limit;
@@ -309,7 +313,7 @@ async fn thread_inner(
     let caller = caller_principal(headers, auth, keys).await?;
     let rows = if is_ulid(id) {
         ctx.store
-            .thread(id, &caller.did, now_secs())
+            .thread(id, &caller.did, now_secs(), View::Agent)
             .await
             .map_err(|e| internal("load thread", &e))?
     } else {
@@ -340,15 +344,42 @@ pub(crate) fn a2a_url(base: &str, did: &str) -> Option<String> {
     crate::principal::parse_did(did).map(|(tenant, slug)| format!("{base}/{tenant}/{slug}/a2a"))
 }
 
-fn entry(base: &str, principal: &Principal, via: &str) -> Value {
-    json!({
+async fn entry(
+    auth: &AuthCtx,
+    base: &str,
+    caller: &Principal,
+    principal: &Principal,
+    via: &str,
+) -> Value {
+    let mut out = json!({
         "did": principal.did,
         "name": principal.name,
         "kind": principal.kind_str(),
         "tenant_id": principal.tenant_id,
         "via": via,
         "a2a_url": a2a_url(base, &principal.did),
-    })
+    });
+    if let Some(persona) = persona(auth, &caller.tenant_id, &principal.did).await {
+        out["persona"] = persona;
+    }
+    if principal.is_owner()
+        && let Some(photo) =
+            assay_auth::console::routes::profile::photo_url(auth, &principal.tenant_id).await
+    {
+        out["photo"] = json!(photo);
+    }
+    out
+}
+
+/// Public persona, plus the private voice for the agent's own tenant and
+/// approved subscribers. Lookup failures leave it out.
+pub(crate) async fn persona(auth: &AuthCtx, viewer_tenant: &str, did: &str) -> Option<Value> {
+    let store = assay_auth::agent_identity::identity_store(auth).ok()?;
+    assay_auth::agent_lifecycle::persona::persona_for(store.as_ref(), viewer_tenant, did)
+        .await
+        .inspect_err(|e| tracing::warn!(error = %e, "mail directory: persona lookup failed"))
+        .ok()
+        .flatten()
 }
 
 async fn directory_inner(
@@ -379,7 +410,7 @@ pub(crate) async fn directory_as(
         match authorize_send(auth, caller, &peer).await {
             Ok(Some(grant)) => {
                 seen.push(peer.did.clone());
-                principals.push(entry(base, &peer, grant.as_str()));
+                principals.push(entry(auth, base, caller, &peer, grant.as_str()).await);
             }
             Ok(None) => {}
             Err(e) => {
@@ -393,7 +424,7 @@ pub(crate) async fn directory_as(
         }
         if let Ok(Some(peer)) = resolve_did(auth, &did).await {
             seen.push(peer.did.clone());
-            principals.push(entry(base, &peer, "tuple"));
+            principals.push(entry(auth, base, caller, &peer, "tuple").await);
         }
     }
     Ok(Json(json!({ "principals": principals })).into_response())

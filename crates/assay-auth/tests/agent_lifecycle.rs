@@ -10,6 +10,8 @@
 mod common;
 #[path = "lifecycle/lab.rs"]
 mod lab;
+#[path = "lifecycle/persona.rs"]
+mod persona;
 
 use axum::http::{StatusCode, header};
 use ed25519_dalek::SigningKey;
@@ -564,7 +566,10 @@ async fn service_endpoints_never_reach_public_documents_or_outsiders() {
         card.body["description"],
         json!("Fresh, time-limited agent desktops")
     );
-    assert_eq!(card.body["extensions"]["kind"], json!("service"));
+    assert_eq!(
+        card.body["capabilities"]["extensions"][1]["params"]["kind"],
+        json!("service")
+    );
     let doc = l
         .call(
             "GET",

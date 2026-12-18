@@ -181,6 +181,7 @@ pub(crate) async fn resolve_recipient(
     sender: &Principal,
     to_did: Option<&str>,
     to_name: Option<&str>,
+    source: &'static str,
 ) -> Result<Principal, Box<Response>> {
     match (to_did, to_name) {
         (Some(did), None) => {
@@ -196,7 +197,7 @@ pub(crate) async fn resolve_recipient(
                 return Err(api_error(ApiError::NotFound, "recipient not found"));
             }
             Err(error_response(
-                deny(ctx, auth, sender, "(unresolved)").await,
+                deny(ctx, auth, sender, "(unresolved)", source).await,
             ))
         }
         (None, Some(name)) => resolve_by_name(auth, sender, name).await,
@@ -276,7 +277,7 @@ async fn send_inner(
     body: SendBody,
 ) -> Result<Response, Box<Response>> {
     let sender = caller_principal(headers, auth, keys).await?;
-    send_as(ctx, auth, &sender, body).await
+    send_as(ctx, auth, &sender, body, "rest").await
 }
 
 fn outgoing<'a>(
@@ -286,6 +287,7 @@ fn outgoing<'a>(
     parts: Vec<Part>,
     subject: String,
     placement: Placement<'a>,
+    source: &'static str,
 ) -> Outgoing<'a> {
     Outgoing {
         sender,
@@ -298,6 +300,7 @@ fn outgoing<'a>(
         message_ref: None,
         ttl_secs: content.ttl_secs,
         input_required: content.input_required,
+        source,
     }
 }
 
@@ -307,6 +310,7 @@ pub(crate) async fn send_as(
     auth: &AuthCtx,
     sender: &Principal,
     body: SendBody,
+    source: &'static str,
 ) -> Result<Response, Box<Response>> {
     let mut parts = content_parts(&body.content, ctx).map_err(error_response)?;
     let recipient = resolve_recipient(
@@ -315,6 +319,7 @@ pub(crate) async fn send_as(
         sender,
         body.to_did.as_deref(),
         body.to_name.as_deref(),
+        source,
     )
     .await?;
     bind_blobs(ctx, sender, &mut parts)
@@ -328,6 +333,7 @@ pub(crate) async fn send_as(
         parts,
         subject,
         Placement::Fresh,
+        source,
     );
     deliver(ctx, auth, out)
         .await
@@ -355,7 +361,7 @@ async fn reply_inner(
     content: Content,
 ) -> Result<Response, Box<Response>> {
     let sender = caller_principal(headers, auth, keys).await?;
-    reply_as(ctx, auth, &sender, id, content).await
+    reply_as(ctx, auth, &sender, id, content, "rest").await
 }
 
 /// Reply to message `id` as `sender`, an already-authenticated principal.
@@ -365,9 +371,10 @@ pub(crate) async fn reply_as(
     sender: &Principal,
     id: &str,
     content: Content,
+    source: &'static str,
 ) -> Result<Response, Box<Response>> {
     let mut parts = content_parts(&content, ctx).map_err(error_response)?;
-    let parent = super::read::visible_message(ctx, sender, id).await?;
+    let parent = super::read::visible_message(ctx, sender, id, crate::types::View::Agent).await?;
     let other = if parent.message.sender_did == sender.did {
         &parent.message.recipient_did
     } else {
@@ -388,7 +395,9 @@ pub(crate) async fn reply_as(
         parent: &parent,
         strict: false,
     };
-    let out = outgoing(sender, &recipient, content, parts, subject, placement);
+    let out = outgoing(
+        sender, &recipient, content, parts, subject, placement, source,
+    );
     deliver(ctx, auth, out)
         .await
         .map(|a| accepted(&a))

@@ -26,6 +26,8 @@ pub struct Invite {
     pub used_by: Option<String>,
     pub used_at: Option<f64>,
     pub revoked_at: Option<f64>,
+    /// Only a user whose verified email matches may accept it.
+    pub email: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +114,7 @@ pub trait TenancyStore: Send + Sync + 'static {
         &self,
         code_hash: &str,
         user_id: &str,
+        verified_email: Option<&str>,
         now: f64,
     ) -> anyhow::Result<Option<Invite>>;
 

@@ -1514,6 +1514,14 @@ pub async fn upstream_callback(
             return response;
         }
     };
+    crate::console::devices::record_sign_in(
+        &ctx,
+        &session.id,
+        &user.id,
+        crate::console::devices::METHOD_OIDC,
+        &headers,
+    )
+    .await;
     let mut response = Redirect::to(info.return_to.as_deref().unwrap_or("/")).into_response();
     let cookie = crate::session::cookie_for(&session, &provider.public_url);
     if let Ok(value) = cookie.to_string().parse() {

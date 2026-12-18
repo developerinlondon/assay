@@ -181,14 +181,19 @@ pub struct Binding {
 /// Device-flow refusal for an agent that holds its own key.
 pub const BROWSER_ONLY_TRANSFER: &str = "connect from a browser to move this agent";
 
-/// Stamp a new engine-custodied instance for `client`, or name one of the
-/// owner's existing agents. A client-custodied agent needs the owner's
-/// confirmation and `transfers_allowed`; nothing about it changes here.
-/// The transfer itself runs only when the code is redeemed
-/// ([`complete_transfer`]).
+/// Stamp a new engine-custodied instance for `client` while `actor`, the
+/// approving user, still has `auth_epoch` `epoch`, or name one of the
+/// owner's existing agents; either way `actor` becomes accountable for it,
+/// recorded for an existing agent once its connection is bound. A
+/// client-custodied agent needs the owner's confirmation and
+/// `transfers_allowed`; nothing about it changes here. The transfer itself
+/// runs only when the code is redeemed ([`complete_transfer`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn stamp_or_reuse(
     store: &dyn AgentIdentityStore,
     tenant: &str,
+    actor: &str,
+    epoch: i64,
     client: &OidcClient,
     choice: AgentChoice,
     grants: &[String],
@@ -199,8 +204,9 @@ pub async fn stamp_or_reuse(
             instance_id,
             transfer_custody,
         } => {
-            let instance = bind_existing(store, tenant, &instance_id).await?;
+            let mut instance = bind_existing(store, tenant, &instance_id).await?;
             if instance.custody == CUSTODY_ENGINE {
+                instance.enrolled_by = Some(actor.to_string());
                 return Ok(Binding {
                     instance,
                     pending_transfer: false,
@@ -227,10 +233,19 @@ pub async fn stamp_or_reuse(
             let bp = ensure_blueprint(store, tenant, client, grants)
                 .await
                 .map_err(|e| internal("ensure blueprint", e))?;
-            let inst =
-                create_instance_with_fresh_slug(store, tenant, &bp, name, "", CUSTODY_ENGINE)
-                    .await
-                    .map_err(|e| internal("stamp instance", e))?;
+            let inst = create_instance_with_fresh_slug(
+                store,
+                tenant,
+                &bp,
+                name,
+                "",
+                CUSTODY_ENGINE,
+                actor,
+                epoch,
+            )
+            .await
+            .map_err(|e| internal("stamp instance", e))?
+            .ok_or_else(|| crate::agent_identity::ACCOUNT_CHANGED.to_string())?;
             audit(
                 "oauth.agent.stamped",
                 &[
@@ -306,6 +321,9 @@ pub async fn complete_transfer(
     client_id: &str,
 ) -> Result<(), &'static str> {
     let refused = "the agent can no longer be transferred";
+    let Some(epoch) = transfer.epoch else {
+        return Err(refused);
+    };
     if !super::connections::may_transfer(ctx, &transfer.tenant_id, &transfer.actor).await {
         return Err(refused);
     }
@@ -321,7 +339,7 @@ pub async fn complete_transfer(
         }
     };
     let event = transfer_event(&instance, transfer, client_id);
-    match store.transfer_to_engine_custody(&event).await {
+    match store.transfer_to_engine_custody(&event, epoch).await {
         Ok(true) => {
             audit(
                 "oauth.agent.custody_transferred",
@@ -654,12 +672,14 @@ mod tests {
             card_signature: None,
             card_statement: None,
             custody: "client".into(),
+            enrolled_by: None,
             created_at: 0.0,
         };
         let t = CustodyTransfer {
             instance_id: "inst_a".into(),
             tenant_id: "usr_t".into(),
             actor: "usr_member".into(),
+            epoch: Some(0),
         };
         let e = transfer_event(&inst, &t, "dcr_x");
         assert_eq!(e.actor, "usr_member");

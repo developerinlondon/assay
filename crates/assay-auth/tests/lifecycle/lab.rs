@@ -54,7 +54,10 @@ pub enum Auth<'a> {
 pub struct Lab {
     pub app: Router,
     pub ctx: AuthCtx,
+    /// Unmigrated and unused when the lab runs on Postgres.
     pub pool: SqlitePool,
+    #[cfg(feature = "backend-postgres")]
+    pub pg: Option<crate::common::PgDb>,
 }
 
 pub struct Agent {
@@ -87,7 +90,7 @@ pub fn did_parts(did: &str) -> (String, String) {
     (parts[3].to_string(), parts[4].to_string())
 }
 
-pub async fn add_user(users: &SqliteUserStore, sessions: &SqliteSessionStore, id: &str) {
+pub async fn add_user(users: &dyn UserStore, sessions: &dyn SessionStore, id: &str) {
     users
         .create_user(&User {
             id: id.to_string(),
@@ -123,8 +126,8 @@ pub async fn lab() -> Lab {
     jwt.set_active(generate_ephemeral_ed25519("k1").unwrap(), Vec::new());
     let users = Arc::new(SqliteUserStore::new(pool.clone()));
     let sessions = Arc::new(SqliteSessionStore::new(pool.clone()));
-    add_user(&users, &sessions, OWNER).await;
-    add_user(&users, &sessions, STRANGER).await;
+    add_user(users.as_ref(), sessions.as_ref(), OWNER).await;
+    add_user(users.as_ref(), sessions.as_ref(), STRANGER).await;
     let ctx = AuthCtx::new(users, sessions)
         .with_jwt(jwt)
         .with_agent_identity(Arc::new(SqliteAgentIdentityStore::new(pool.clone())));
@@ -136,10 +139,50 @@ pub async fn lab() -> Lab {
             assay_auth::agent_identity::publisher_router::<TestState>(),
         )
         .with_state(TestState { auth: ctx.clone() });
-    Lab { app, ctx, pool }
+    Lab {
+        app,
+        ctx,
+        pool,
+        #[cfg(feature = "backend-postgres")]
+        pg: None,
+    }
 }
 
 impl Lab {
+    /// Run `sql`, with `?` placeholders bound to `binds`, on the lab's
+    /// database whichever backend it is.
+    pub async fn exec(&self, sql: &str, binds: &[&str]) {
+        #[cfg(feature = "backend-postgres")]
+        if let Some(db) = &self.pg {
+            let mut numbered = String::new();
+            for (n, part) in sql.split('?').enumerate() {
+                if n > 0 {
+                    numbered.push_str(&format!("${n}"));
+                }
+                numbered.push_str(part);
+            }
+            let mut q = sqlx::query(&numbered);
+            for b in binds {
+                q = q.bind(*b);
+            }
+            q.execute(&db.pool).await.unwrap();
+            return;
+        }
+        let mut q = sqlx::query(sql);
+        for b in binds {
+            q = q.bind(*b);
+        }
+        q.execute(&self.pool).await.unwrap();
+    }
+
+    /// Drop the lab's Postgres database, if it has one.
+    pub async fn finish(self) {
+        #[cfg(feature = "backend-postgres")]
+        if let Some(db) = &self.pg {
+            db.drop_database().await;
+        }
+    }
+
     pub async fn call(
         &self,
         method: &str,

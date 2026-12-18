@@ -119,7 +119,7 @@ pub(crate) enum Commands {
         #[command(flatten)]
         global: CliEngineOpts,
         #[command(subcommand)]
-        command: AgentCommands,
+        command: Box<AgentCommands>,
     },
     /// Manage AgentID agent blueprints, instances and subscriptions
     AgentId {
@@ -487,6 +487,20 @@ pub(crate) enum AgentCommands {
         /// which answers on its own; nothing is replied or acked here.
         #[arg(long, default_value = "reply", value_parser = ["reply", "notify"])]
         mode: String,
+        /// Where messages go: `command` (run the command), `openbot`,
+        /// `claude-code`, `codex` or `grok`. A conversation (contextId) bound
+        /// to a harness thread continues there.
+        #[arg(long, default_value = "command",
+              value_parser = ["command", "openbot", "claude-code", "codex", "grok"])]
+        harness: String,
+        /// Harness setting, `key=value`, repeatable. openbot: `agent`,
+        /// `routine`, `automation-dir`. claude-code, codex: `program`.
+        /// grok: `url`, `secret-file`.
+        #[arg(long = "harness-opt", value_name = "KEY=VALUE")]
+        harness_opt: Vec<String>,
+        /// Directory for conversation bindings; default: the key file's directory.
+        #[arg(long)]
+        state_dir: Option<String>,
         /// Post this text as an interim reply as soon as a message arrives, before it
         /// waits for a free slot. Not allowed with `--mode notify`.
         #[arg(long)]
@@ -502,12 +516,56 @@ pub(crate) enum AgentCommands {
         /// Working directory of the command.
         #[arg(long)]
         cwd: Option<String>,
+        /// Seconds a message handed to `openbot` or `grok` may wait for the
+        /// harness's in-task reply before its task is failed.
+        #[arg(long, default_value = "1800")]
+        handover_timeout: u64,
         /// The command and its arguments, after `--`. `{prompt}`, `{prompt_file}`
         /// and `{reply_file}` in an argument are replaced (`{prompt}` shows in `ps` and
         /// is limited to 120 KiB; prefer `{prompt_file}`, a private 0600 file); a non-empty reply
         /// file wins over stdout.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+    /// Send one A2A message as this agent, in a task or conversation.
+    ///
+    /// `--reply` answers the message `assay agent serve` is handling: it
+    /// reads AGENTID_SENDER_DID, AGENTID_TASK_ID and AGENTID_CONTEXT_ID from
+    /// the environment, so the answer stays in the sender's conversation.
+    Send {
+        /// The agent's key file (`private_key`, and `did` unless --did is given).
+        #[arg(long)]
+        key_file: String,
+        #[arg(long)]
+        did: Option<String>,
+        /// Recipient DID (did:web:...). Default with --reply: the sender.
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        message: String,
+        /// Answer the message being handled (task and conversation from the environment).
+        #[arg(long)]
+        reply: bool,
+        /// Reply inside this task.
+        #[arg(long)]
+        task: Option<String>,
+        /// Join this conversation.
+        #[arg(long)]
+        context: Option<String>,
+        /// The message this send answers; completes it when serve handed it
+        /// to a live harness. `--reply` fills it from AGENTID_MESSAGE_ID.
+        #[arg(long)]
+        answers: Option<String>,
+        /// Bind the conversation to a harness thread, `<adapter>:<ref>`,
+        /// for example `openbot:<waitId>`.
+        #[arg(long, value_name = "ADAPTER:REF")]
+        bind: Option<String>,
+        /// Publisher URL for A2A endpoints; default: the engine URL.
+        #[arg(long)]
+        publisher: Option<String>,
+        /// Directory for conversation bindings; default: the key file's directory.
+        #[arg(long)]
+        state_dir: Option<String>,
     },
 }
 

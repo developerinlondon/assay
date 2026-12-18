@@ -110,6 +110,29 @@ impl RecoveryMailer for SmtpRecoveryMailer {
     }
 }
 
+#[async_trait::async_trait]
+impl crate::console::notify::Notifier for SmtpRecoveryMailer {
+    async fn send(&self, recipient: &str, subject: &str, body: &str) -> anyhow::Result<()> {
+        use lettre::AsyncTransport;
+        use lettre::message::header::ContentType;
+        let to = recipient
+            .parse()
+            .map_err(|error| anyhow::anyhow!("invalid notification recipient: {error}"))?;
+        let message = lettre::Message::builder()
+            .from(self.from.clone())
+            .to(to)
+            .subject(subject)
+            .header(ContentType::TEXT_PLAIN)
+            .body(body.to_string())
+            .map_err(|error| anyhow::anyhow!("build notification: {error}"))?;
+        self.transport
+            .send(message)
+            .await
+            .map_err(|error| anyhow::anyhow!("send notification: {error}"))?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryRequestStatus {
     Delivered,

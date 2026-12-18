@@ -24,7 +24,8 @@ pub mod sqlite;
 mod sqlite_lifecycle;
 
 pub use lifecycle::{
-    AgentEvent, AgentKey, AgentLifecycleStore, AgentProfile, ModelBackend, ServiceEndpoint,
+    AgentEvent, AgentKey, AgentLifecycleStore, AgentProfile, ModelBackend, STATUS_REMOVED,
+    ServiceEndpoint,
 };
 pub mod claim;
 pub(crate) mod epoch;
@@ -251,6 +252,16 @@ pub trait AgentIdentityStore: AgentLifecycleStore + Send + Sync + 'static {
     async fn get_blueprint(&self, tenant_id: &str, id: &str) -> anyhow::Result<Option<Blueprint>>;
     async fn list_blueprints(&self, tenant_id: &str) -> anyhow::Result<Vec<Blueprint>>;
     async fn create_instance(&self, instance: &AgentInstance) -> anyhow::Result<()>;
+    /// [`Self::create_instance`] while the enroller's `auth_epoch` is still
+    /// `epoch`; `Ok(false)` when a takeover moved it.
+    async fn create_instance_at_epoch(
+        &self,
+        instance: &AgentInstance,
+        epoch: i64,
+    ) -> anyhow::Result<bool> {
+        let _ = (instance, epoch);
+        anyhow::bail!("this agent identity store has no auth epoch")
+    }
     async fn get_instance(
         &self,
         tenant_id: &str,
@@ -270,16 +281,19 @@ pub trait AgentIdentityStore: AgentLifecycleStore + Send + Sync + 'static {
         slug: &str,
     ) -> anyhow::Result<Option<AgentInstance>>;
     /// Rotate the instance key and/or flip its status, tenant-scoped.
-    /// `None` leaves that column unchanged. A new key revokes every
-    /// active key in `auth.agent_keys` and becomes the only one. Returns
-    /// false when no row matched (unknown id, another tenant's instance, or
-    /// a new key for an agent that is not client-custodied).
+    /// `None` leaves that column unchanged. A new key, recorded as added by
+    /// the `adder` user, revokes every active key in `auth.agent_keys`,
+    /// becomes the only one and makes the adder the enroller. Returns false when no row matched (unknown id,
+    /// another tenant's instance, a new key for an agent that is not
+    /// client-custodied, or an adder whose `auth_epoch` is no longer the
+    /// one given).
     async fn update_instance(
         &self,
         tenant_id: &str,
         id: &str,
         public_key: Option<&str>,
         status: Option<&str>,
+        adder: Option<(&str, i64)>,
     ) -> anyhow::Result<bool>;
     async fn list_instances(
         &self,
