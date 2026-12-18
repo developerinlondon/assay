@@ -122,10 +122,9 @@ pub fn card_jws(
 fn key_id_in(did_doc: &Value, private_key_b64url: &str) -> Result<String, String> {
     let public =
         BASE64URL_NOPAD.encode(signing_key(private_key_b64url)?.verifying_key().as_bytes());
-    did_doc["verificationMethod"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    ["verificationMethod", "assertionMethod"]
+        .iter()
+        .flat_map(|k| did_doc[k].as_array().into_iter().flatten())
         .find(|m| m["publicKeyJwk"]["x"].as_str() == Some(public.as_str()))
         .and_then(|m| m["id"].as_str().map(str::to_string))
         .ok_or_else(|| "this key is not an active key of the DID".to_string())
@@ -478,6 +477,22 @@ mod tests {
     }
 
     #[test]
+    fn key_id_is_found_under_either_verification_relationship() {
+        let kp = fixed_keypair();
+        let method = json!([{ "id": "did:x#key-1", "publicKeyJwk": { "x": kp.public_key } }]);
+        for field in ["assertionMethod", "verificationMethod"] {
+            let doc = json!({ field: method.clone() });
+            assert_eq!(
+                key_id_in(&doc, &kp.private_key).unwrap(),
+                "did:x#key-1",
+                "{field}"
+            );
+        }
+        let other = json!({ "assertionMethod": [{ "id": "did:x#key-1", "publicKeyJwk": { "x": "other" } }] });
+        assert!(key_id_in(&other, &kp.private_key).is_err());
+    }
+
+    #[test]
     fn statement_formats_match_server_contract() {
         assert_eq!(
             token_statement("did:web:agentid.rs:usr_x:abc", 42),
@@ -559,10 +574,13 @@ mod tests {
         let kp = fixed_keypair();
         let did = "did:web:agentid.rs:usr_x:abc";
         let card = json!({ "name": "Paul", "skills": [], "signatures": [{ "protected": "old" }] });
-        let doc = json!({ "verificationMethod": [
-            { "id": format!("{did}#key-1"), "publicKeyJwk": { "x": "other" } },
-            { "id": format!("{did}#key-2"), "publicKeyJwk": { "x": kp.public_key } },
-        ]});
+        let doc = json!({
+            "assertionMethod": [
+                { "id": format!("{did}#key-1"), "publicKeyJwk": { "x": "other" } },
+                { "id": format!("{did}#key-2"), "publicKeyJwk": { "x": kp.public_key } },
+            ],
+            "authentication": [format!("{did}#key-1"), format!("{did}#key-2")],
+        });
         Mock::given(method("GET"))
             .and(path("/usr_x/abc/agent-card.json"))
             .respond_with(ResponseTemplate::new(200).set_body_string(card.to_string()))
