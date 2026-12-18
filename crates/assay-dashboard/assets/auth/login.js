@@ -21,6 +21,9 @@
   const params = new URLSearchParams(window.location.search);
   const returnTo = safeReturnTo(params.get('return_to'));
 
+  const returnUrl = new URL(returnTo, window.location.origin);
+  const relativeReturnTo = returnUrl.pathname + returnUrl.search + returnUrl.hash;
+
   const container = document.getElementById('upstreams');
   const upstreamSection = document.getElementById('upstream-login');
   const upstreamStatus = document.getElementById('upstream-status');
@@ -32,9 +35,10 @@
 
   function safeReturnTo(raw) {
     try {
-      const candidate = new URL(raw || '/', window.location.origin);
-      if (candidate.origin !== window.location.origin) return '/';
-      return candidate.pathname + candidate.search + candidate.hash;
+      const target = new URL(raw || '/', window.location.origin);
+      if (target.origin !== window.location.origin) return '/';
+      if (target.pathname.startsWith('//')) return '/';
+      return target.href;
     } catch (_error) {
       return '/';
     }
@@ -94,7 +98,7 @@
       passkeyError.textContent = '';
       const userId = passkeyUserId.value.trim();
       if (!userId) {
-        passkeyError.textContent = 'Enter your user ID (shown when you created your tenant).';
+        passkeyError.textContent = 'Enter your user ID (shown when you created your account).';
         return;
       }
       fetch('/api/v1/engine/auth/passkey/auth/start', {
@@ -214,7 +218,7 @@
         const a = document.createElement('a');
         a.className = 'login-button';
         a.href = '/auth/oidc/upstream/' + encodeURIComponent(u.slug)
-          + '/start?return_to=' + encodeURIComponent(returnTo);
+          + '/start?return_to=' + encodeURIComponent(relativeReturnTo);
         a.dataset.slug = u.slug;
         const brandClass = brandClassFor(u.slug, u.display_name);
         if (brandClass) a.classList.add(brandClass);

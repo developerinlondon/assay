@@ -214,6 +214,10 @@ async fn harness_opts(mcp_on: bool, docs: HashMap<String, Value>, opts: Opts) ->
         )
         .merge(assay_auth::oidc_provider::mcp::root_routes::<TestState>())
         .nest("/api", assay_auth::agent_identity::router::<TestState>())
+        .nest(
+            "/api/v1/engine/auth",
+            assay_auth::session::router::<TestState>(),
+        )
         .with_state(TestState { auth: ctx.clone() });
     Harness {
         app,
@@ -892,6 +896,67 @@ async fn every_oauth_stamp_or_binding_records_the_approving_user() {
         enrolled_by(&h, &c.instance_id).await.as_deref(),
         Some(h.user_id.as_str()),
         "device binding an existing agent"
+    );
+}
+
+#[tokio::test]
+async fn signing_up_from_the_device_link_lands_on_the_approval_page_signed_in() {
+    let h = harness().await;
+    let id = h.register_client().await;
+    let start = h
+        .post_form(
+            "/auth/device_authorization",
+            "",
+            &[("client_id", &id), ("resource", RESOURCE)],
+        )
+        .await;
+    let user_code = start.json()["user_code"].as_str().unwrap().to_string();
+    let device_url = format!("/auth/device?user_code={user_code}");
+
+    let bounced = h.get(&device_url, "").await;
+    assert_eq!(bounced.status, StatusCode::SEE_OTHER, "{}", bounced.body);
+    let back = bounced.headers[header::LOCATION]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(back.starts_with("/auth/login?return_to="), "{back}");
+
+    let code = "SIGN-UPDE-VICE-0001";
+    h.ctx
+        .users
+        .create_signup_invite(&assay_auth::store::SignupInvite {
+            code_hash: data_encoding::HEXLOWER.encode(&Sha256::digest(code.as_bytes())),
+            created_at: 1.0,
+            expires_at: None,
+            used_by_user_id: None,
+            used_at: None,
+            created_by_tenant: None,
+            sent_to_email: None,
+            revoked_at: None,
+        })
+        .await
+        .unwrap();
+    let signup = h
+        .send(
+            Request::post("/api/v1/engine/auth/signup/start")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"invite_code": code, "display_name": "New Person"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(signup.status, StatusCode::OK, "{}", signup.body);
+    let sid = signup
+        .cookie("assay_session")
+        .expect("sign-up sets a session");
+
+    let page = h.get(&device_url, &format!("assay_session={sid}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(&user_code), "{}", page.body);
+    assert!(
+        page.body
+            .contains("Only approve if you started this on your own device")
     );
 }
 

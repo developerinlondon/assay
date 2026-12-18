@@ -1638,6 +1638,28 @@ fn is_plain_http(url: &url::Url) -> bool {
     url.scheme() != "https"
 }
 
+/// A root-relative target a browser will not re-interpret as another site:
+/// no backslash or control character, no empty or dot segments, and no
+/// encoded dot, slash or backslash in the path. The same rule is applied to
+/// the sign-in and sign-up pages by `same_site_return_to` in
+/// `assay-dashboard/src/auth_router.rs`; keep the two in step.
+fn is_clean_local_path(s: &str) -> bool {
+    if s.len() > 2048 || s.chars().any(|c| c.is_control() || c == '\\') {
+        return false;
+    }
+    let path = &s[..s.find(['?', '#']).unwrap_or(s.len())];
+    let lower = path.to_ascii_lowercase();
+    if ["%2e", "%2f", "%5c"].iter().any(|e| lower.contains(e)) {
+        return false;
+    }
+    let segments: Vec<&str> = path[1..].split('/').collect();
+    let last = segments.len() - 1;
+    !segments
+        .iter()
+        .enumerate()
+        .any(|(i, seg)| *seg == "." || *seg == ".." || (seg.is_empty() && i != last))
+}
+
 /// Validate the `return_to` parameter passed to `/oidc/upstream/{slug}/start`.
 /// Without this check, an attacker can craft a link to the legitimate
 /// login surface that, after a successful upstream login, bounces the
@@ -1665,7 +1687,7 @@ fn validate_return_to(
     }
     // Accept same-origin path-only redirects.
     if s.starts_with('/') {
-        return Some(s);
+        return is_clean_local_path(&s).then_some(s);
     }
     // Accept absolute URLs on our own origin or an operator-allowlisted one.
     match url::Url::parse(&s) {
@@ -1921,6 +1943,30 @@ mod tests {
         let u = return_to_issuer();
         let here = "https://app.example.com/some/path".to_string();
         assert_eq!(validate_return_to(Some(here.clone()), &u, &[]), Some(here));
+    }
+
+    #[test]
+    fn validate_return_to_rejects_paths_a_browser_reads_as_another_site() {
+        let u = url::Url::parse("https://auth.example.com").unwrap();
+        for evil in [
+            "/\\evil.example",
+            "/.//evil.example/x",
+            "/%2e//evil.example/x",
+            "/x/..//evil.example/x",
+            "/a//b",
+            "/a/./b",
+            "/a\nb",
+        ] {
+            assert_eq!(
+                validate_return_to(Some(evil.into()), &u, &[]),
+                None,
+                "{evil}"
+            );
+        }
+        assert_eq!(
+            validate_return_to(Some("/dir/?a=//x".into()), &u, &[]),
+            Some("/dir/?a=//x".into())
+        );
     }
 
     #[test]

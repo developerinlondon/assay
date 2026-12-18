@@ -9,7 +9,7 @@
 //! whitelabel knobs.
 
 use axum::Router;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::get;
 
@@ -196,13 +196,101 @@ fn login_notice(query: &std::collections::HashMap<String, String>) -> String {
     )
 }
 
+/// A post-sign-in destination that stays on this site, returned as a
+/// root-relative `path?query#fragment`. Accepts a root-relative path, or an
+/// absolute URL whose authority is the request's own `Host` (the origin is
+/// then dropped). The path must be already normalized: no empty or dot
+/// segments and no encoded dots, slashes or backslashes, because a browser
+/// collapses those and a result starting with `//` leaves the site.
+/// Anything else yields `None`, so it can never become an open redirect.
+fn same_site_return_to(raw: &str, host: Option<&str>) -> Option<String> {
+    if raw.is_empty() || raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c == '\\') {
+        return None;
+    }
+    let local = match raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+    {
+        Some(rest) => {
+            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let (authority, tail) = rest.split_at(end);
+            if authority.contains('@') || !authority.eq_ignore_ascii_case(host?) {
+                return None;
+            }
+            if tail.is_empty() || !tail.starts_with('/') {
+                format!("/{tail}")
+            } else {
+                tail.to_string()
+            }
+        }
+        None => raw.to_string(),
+    };
+    if !local.starts_with('/') {
+        return None;
+    }
+    let path = &local[..local.find(['?', '#']).unwrap_or(local.len())];
+    let lower = path.to_ascii_lowercase();
+    let segments: Vec<&str> = path[1..].split('/').collect();
+    let last = segments.len() - 1;
+    let bad_segment = segments
+        .iter()
+        .enumerate()
+        .any(|(i, seg)| *seg == "." || *seg == ".." || (seg.is_empty() && i != last));
+    let encoded = ["%2e", "%2f", "%5c"].iter().any(|e| lower.contains(e));
+    if bad_segment || encoded {
+        return None;
+    }
+    Some(local)
+}
+
+fn return_to_param(
+    query: &std::collections::HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    query
+        .get("return_to")
+        .and_then(|raw| same_site_return_to(raw, host))
+}
+
+fn url_encode(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn html_attr(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn signup_link(return_to: Option<&str>) -> String {
+    let href = match return_to {
+        Some(r) => format!("/auth/signup?return_to={}", url_encode(r)),
+        None => "/auth/signup".to_string(),
+    };
+    format!(
+        r#"<p class="login-subtitle" id="signup-prompt">New to AgentID? You'll need an invite code from an existing member. <a class="login-link" id="signup-link" href="{}">Create an account</a></p>"#,
+        html_attr(&href)
+    )
+}
+
 async fn login_index(
+    headers: HeaderMap,
     query: Result<
         axum::extract::Query<std::collections::HashMap<String, String>>,
         axum::extract::rejection::QueryRejection,
     >,
 ) -> impl IntoResponse {
     let query = query.map(|q| q.0).unwrap_or_default();
+    let signup_link = signup_link(return_to_param(&query, &headers).as_deref());
     // The title token is literal in the template; only the sign-in notice
     // is substituted after rendering.
     let body = {
@@ -213,6 +301,7 @@ async fn login_index(
             &crate::whitelabel::WHITELABEL,
         )
         .replace("__LOGIN_NOTICE__", &login_notice(&query))
+        .replace("__SIGNUP_LINK__", &signup_link)
     };
     (
         StatusCode::OK,
@@ -232,7 +321,15 @@ async fn login_css() -> impl IntoResponse {
     asset("text/css", AUTH_LOGIN_CSS)
 }
 
-async fn signup_index() -> impl IntoResponse {
+async fn signup_index(
+    headers: HeaderMap,
+    query: Result<
+        axum::extract::Query<std::collections::HashMap<String, String>>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> impl IntoResponse {
+    let query = query.map(|q| q.0).unwrap_or_default();
+    let return_to = return_to_param(&query, &headers).unwrap_or_default();
     let body = {
         let asset_version = env!("CARGO_PKG_VERSION");
         crate::whitelabel::render_index(
@@ -240,6 +337,7 @@ async fn signup_index() -> impl IntoResponse {
             asset_version,
             &crate::whitelabel::WHITELABEL,
         )
+        .replace("__SIGNUP_RETURN_TO__", &html_attr(&return_to))
     };
     (
         StatusCode::OK,
@@ -315,6 +413,128 @@ mod tests {
         String::from_utf8_lossy(&body).into_owned()
     }
 
+    async fn get_page(path: &str, host: &str) -> String {
+        let reply = public_router()
+            .oneshot(
+                Request::get(path)
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let body = to_bytes(reply.into_body(), 256 * 1024).await.unwrap();
+        String::from_utf8_lossy(&body).into_owned()
+    }
+
+    const DEVICE_LOCAL: &str = "/auth/device?user_code=ABCD-EFGH";
+    const DEVICE_LOCAL_ENC: &str = "%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
+    const DEVICE_BACK_ENC: &str =
+        "https%3A%2F%2Fauth.agentid.rs%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
+
+    #[tokio::test]
+    async fn login_page_create_account_link_keeps_return_to() {
+        let page = get_page(
+            &format!("/auth/login?return_to={DEVICE_BACK_ENC}"),
+            "auth.agentid.rs",
+        )
+        .await;
+        assert!(
+            page.contains(
+                "New to AgentID? You'll need an invite code from an existing member. <a class=\"login-link\" id=\"signup-link\""
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!(
+                r#"href="/auth/signup?return_to={DEVICE_LOCAL_ENC}""#
+            )),
+            "{page}"
+        );
+        assert!(!page.contains("__SIGNUP_LINK__"));
+        let bare = get_page("/auth/login", "auth.agentid.rs").await;
+        assert!(bare.contains(r#"href="/auth/signup""#), "{bare}");
+    }
+
+    #[tokio::test]
+    async fn signup_page_carries_only_a_same_site_return_to() {
+        let ok = get_page(
+            &format!("/auth/signup?return_to={DEVICE_BACK_ENC}"),
+            "auth.agentid.rs",
+        )
+        .await;
+        assert!(
+            ok.contains(&format!(r#"data-return-to="{DEVICE_LOCAL}""#)),
+            "{ok}"
+        );
+        assert!(ok.contains("Create your AgentID account"));
+        assert!(ok.contains("Org name"));
+        assert!(ok.contains("AgentID is invite-only. Ask an existing member for an invite code."));
+        assert!(!ok.contains("Workspace name") && !ok.contains("tenant"));
+        for evil in [
+            "https%3A%2F%2Fevil.example%2Fx",
+            "%2F%2Fevil.example%2Fx",
+            "https%3A%2F%2Fauth.agentid.rs.evil.example%2Fx",
+            "https%3A%2F%2Fauth.agentid.rs%40evil.example%2Fx",
+            "javascript%3Aalert(1)",
+            "%2F%5Cevil.example",
+            "%2F.%2F%2Fevil.example%2Fx",
+            "%2F%2e%2F%2Fevil.example%2Fx",
+            "%2Fx%2F..%2F%2Fevil.example%2Fx",
+            "https%3A%2F%2Fauth.agentid.rs%2F%2Fevil.example%2Fx",
+        ] {
+            let page = get_page(&format!("/auth/signup?return_to={evil}"), "auth.agentid.rs").await;
+            assert!(page.contains(r#"data-return-to="""#), "{evil}: {page}");
+            let login = get_page(&format!("/auth/login?return_to={evil}"), "auth.agentid.rs").await;
+            assert!(login.contains(r#"href="/auth/signup""#), "{evil}: {login}");
+        }
+    }
+
+    #[test]
+    fn same_site_return_to_keeps_clean_paths_and_drops_the_origin() {
+        let host = Some("auth.agentid.rs");
+        for (raw, want) in [
+            ("/auth/device?user_code=A-B", "/auth/device?user_code=A-B"),
+            ("/dir/", "/dir/"),
+            ("/", "/"),
+            ("/a?next=http://x.example/y", "/a?next=http://x.example/y"),
+            ("https://auth.agentid.rs", "/"),
+            ("https://AUTH.agentid.rs/p#f", "/p#f"),
+        ] {
+            assert_eq!(
+                super::same_site_return_to(raw, host).as_deref(),
+                Some(want),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/.//e.example/x",
+            "/%2e//e.example/x",
+            "/x/..//e.example/x",
+            "/a/./b",
+            "/a//b",
+            "https://auth.agentid.rs//e.example/x",
+        ] {
+            assert_eq!(super::same_site_return_to(raw, host), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn login_hands_upstream_sign_in_a_relative_return_to() {
+        assert!(AUTH_LOGIN_JS.contains("encodeURIComponent(relativeReturnTo)"));
+        assert!(!AUTH_LOGIN_JS.contains("encodeURIComponent(returnTo)"));
+    }
+
+    #[test]
+    fn signup_redirects_to_return_to_only_after_the_passkey_is_registered() {
+        let js = crate::assets::AUTH_SIGNUP_JS;
+        assert!(js.contains("target.origin !== window.location.origin"));
+        let finish = js.find("passkey/register/finish").unwrap();
+        let redirect = js.find("window.location.assign(returnTo)").unwrap();
+        assert!(redirect > finish);
+    }
+
     #[tokio::test]
     async fn login_form_explains_an_invite_required_sign_in_with_its_reference() {
         let page =
@@ -385,7 +605,7 @@ mod tests {
     #[test]
     fn password_login_rejects_external_return_targets() {
         assert!(AUTH_LOGIN_JS.contains("function safeReturnTo"));
-        assert!(AUTH_LOGIN_JS.contains("candidate.origin !== window.location.origin"));
+        assert!(AUTH_LOGIN_JS.contains("target.origin !== window.location.origin"));
         assert!(AUTH_LOGIN_JS.contains("return '/';"));
         assert!(AUTH_LOGIN_JS.contains("window.location.assign(returnTo)"));
     }

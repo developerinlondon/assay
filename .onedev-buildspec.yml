@@ -78,8 +78,8 @@ jobs:
             cargo build --locked --profile server -p assay-engine --bin assay-engine
             test -x target/server/assay-engine
         envVars:
-        - name: CARGO_INCREMENTAL
-          value: "0"
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -115,8 +115,8 @@ jobs:
             echo "assay-auth Postgres tests passed: $n"
             test "$n" -ge 7
         envVars:
-        - name: CARGO_INCREMENTAL
-          value: "0"
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
     triggers:
@@ -205,8 +205,8 @@ jobs:
             cargo build --locked --profile server -p assay-engine --bin assay-engine
             test -x target/server/assay-engine
         envVars:
-        - name: CARGO_INCREMENTAL
-          value: "0"
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -242,8 +242,8 @@ jobs:
             echo "assay-auth Postgres tests passed: $n"
             test "$n" -ge 7
         envVars:
-        - name: CARGO_INCREMENTAL
-          value: "0"
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
     triggers:
@@ -343,9 +343,19 @@ jobs:
             npx vitest run
         useTTY: false
         condition: SUCCESSFUL
+      - !CommandStep
+        name: sign-in return_to scripts
+        runInContainer: true
+        image: node:25.9.0@@sha256:78839ac448c23517f8eab2e8f7943d9b4f73979eb7f8bed2c73dbf72ff869e7b
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            node crates/assay-dashboard/tests-js/return_to.mjs
+        useTTY: false
+        condition: ALWAYS
     triggers:
       - !PullRequestUpdateTrigger
-        paths: openclaw-extension/** .onedev-buildspec.yml
+        paths: openclaw-extension/** crates/assay-dashboard/assets/auth/** crates/assay-dashboard/tests-js/** .onedev-buildspec.yml
     retryCondition: never
     maxRetries: 0
     retryDelay: 30
@@ -550,7 +560,7 @@ jobs:
     triggers:
       - !BranchUpdateTrigger
         branches: main
-    sequentialGroup: '@project_path@:mirror'
+    sequentialGroup: "@project_path@:mirror"
     retryCondition: never
     maxRetries: 0
     retryDelay: 30

@@ -1,4 +1,4 @@
-/* Sign-up controller: redeem invite, create passkey, show the new tenant. */
+/* Sign-up controller: redeem invite, create passkey, show the new account. */
 (function () {
   'use strict';
 
@@ -7,6 +7,19 @@
   const errorBox = document.getElementById('signup-error');
   const submit = document.getElementById('signup-submit');
   if (!form) return;
+
+  function safeReturnTo(raw) {
+    if (!raw) return null;
+    try {
+      const target = new URL(raw, window.location.origin);
+      if (target.origin !== window.location.origin) return null;
+      if (target.pathname.startsWith('//')) return null;
+      return target.href;
+    } catch (_error) {
+      return null;
+    }
+  }
+  const returnTo = safeReturnTo(form.dataset.returnTo);
 
   function postJson(url, body) {
     return fetch(url, {
@@ -22,7 +35,7 @@
     errorBox.textContent = '';
     submit.disabled = true;
     const idleLabel = submit.textContent;
-    submit.textContent = 'Creating tenant…';
+    submit.textContent = 'Creating account…';
 
     const displayName = document.getElementById('display-name').value.trim();
     const email = document.getElementById('email').value.trim();
@@ -56,6 +69,10 @@
         return r.json();
       })
       .then(function () {
+        if (returnTo) {
+          window.location.assign(returnTo);
+          return;
+        }
         document.getElementById('signup-user-id').textContent =
           localStorage.getItem('assay-user-id') || '';
         form.hidden = true;
