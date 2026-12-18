@@ -1032,7 +1032,25 @@ fn build_passkey_manager(
             .unwrap_or_else(|| "Assay".to_string()),
         origin: url,
     };
-    match assay_auth::passkey::PasskeyManager::new(pk_cfg, users, ceremonies) {
+    let extra_origins: Vec<url::Url> = cfg
+        .auth
+        .passkey
+        .allowed_origins
+        .iter()
+        .filter_map(|o| match url::Url::parse(o) {
+            Ok(u) => Some(u),
+            Err(e) => {
+                tracing::warn!(origin = %o, ?e, "ignoring bad auth.passkey.allowed_origins entry");
+                None
+            }
+        })
+        .collect();
+    match assay_auth::passkey::PasskeyManager::new_with_origins(
+        pk_cfg,
+        &extra_origins,
+        users,
+        ceremonies,
+    ) {
         Ok(m) => Some(m),
         Err(e) => {
             tracing::warn!(?e, "passkeys disabled — manager construction failed");

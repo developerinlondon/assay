@@ -65,9 +65,24 @@ impl PasskeyManager {
         users: Arc<dyn UserStore>,
         ceremonies: Arc<dyn PasskeyCeremonyStore>,
     ) -> Result<Self> {
-        let webauthn = WebauthnBuilder::new(&config.rp_id, &config.origin)
+        Self::new_with_origins(config, &[], users, ceremonies)
+    }
+
+    /// [`PasskeyManager::new`] with further origins allowed to run ceremonies
+    /// for `rp_id`, such as the site that hosts the sign-in pages.
+    pub fn new_with_origins(
+        config: PasskeyConfig,
+        extra_origins: &[Url],
+        users: Arc<dyn UserStore>,
+        ceremonies: Arc<dyn PasskeyCeremonyStore>,
+    ) -> Result<Self> {
+        let mut builder = WebauthnBuilder::new(&config.rp_id, &config.origin)
             .map_err(|e| Error::Passkey(format!("WebauthnBuilder::new: {e}")))?
-            .rp_name(&config.rp_name)
+            .rp_name(&config.rp_name);
+        for origin in extra_origins {
+            builder = builder.append_allowed_origin(origin);
+        }
+        let webauthn = builder
             .build()
             .map_err(|e| Error::Passkey(format!("WebauthnBuilder::build: {e}")))?;
         Ok(Self {
@@ -150,6 +165,29 @@ impl PasskeyManager {
             .map_err(|e| Error::Passkey(format!("start_passkey_registration: {e}")))
     }
 
+    /// [`PasskeyManager::start_registration`] with the challenge as JSON that
+    /// asks for a discoverable credential so sign-in needs no email, but does
+    /// not require one: authenticators that cannot store them still register
+    /// and sign in by email.
+    pub async fn start_registration_discoverable(
+        &self,
+        user_unique_id: Uuid,
+        user_name: &str,
+        display_name: &str,
+        auth_user_id: Option<&str>,
+    ) -> Result<(serde_json::Value, PasskeyRegistration)> {
+        let (challenge, state) = self
+            .start_registration(user_unique_id, user_name, display_name, auth_user_id)
+            .await?;
+        let mut challenge = serde_json::to_value(&challenge)
+            .map_err(|e| Error::Passkey(format!("encode registration challenge: {e}")))?;
+        if let Some(selection) = challenge.pointer_mut("/publicKey/authenticatorSelection") {
+            selection["requireResidentKey"] = serde_json::json!(false);
+            selection["residentKey"] = serde_json::json!("preferred");
+        }
+        Ok((challenge, state))
+    }
+
     /// Step 2 of registration. Verifies the browser's
     /// [`RegisterPublicKeyCredential`] against the stored
     /// [`PasskeyRegistration`] state and returns the
@@ -224,6 +262,44 @@ impl PasskeyManager {
         self.webauthn
             .start_passkey_authentication(creds)
             .map_err(|e| Error::Passkey(format!("start_passkey_authentication: {e}")))
+    }
+
+    /// Start a sign-in that names no account: the authenticator offers the
+    /// passkeys it holds for this relying party. Modal, not conditional, so
+    /// a button press opens the picker.
+    pub fn start_discoverable_authentication(
+        &self,
+    ) -> Result<(
+        RequestChallengeResponse,
+        webauthn_rs::prelude::DiscoverableAuthentication,
+    )> {
+        let (mut challenge, state) = self
+            .webauthn
+            .start_discoverable_authentication()
+            .map_err(|e| Error::Passkey(format!("start_discoverable_authentication: {e}")))?;
+        challenge.mediation = None;
+        Ok((challenge, state))
+    }
+
+    /// The user handle the authenticator asserted, when it sent one.
+    pub fn identify_discoverable(&self, response: &PublicKeyCredential) -> Option<Uuid> {
+        self.webauthn
+            .identify_discoverable_authentication(response)
+            .ok()
+            .map(|(user, _)| user)
+    }
+
+    pub fn finish_discoverable_authentication(
+        &self,
+        state: webauthn_rs::prelude::DiscoverableAuthentication,
+        response: &PublicKeyCredential,
+        stored: &[Passkey],
+    ) -> Result<webauthn_rs::prelude::AuthenticationResult> {
+        let keys: Vec<webauthn_rs::prelude::DiscoverableKey> =
+            stored.iter().map(Into::into).collect();
+        self.webauthn
+            .finish_discoverable_authentication(response, state, &keys)
+            .map_err(|e| Error::Passkey(format!("finish_discoverable_authentication: {e}")))
     }
 
     /// Step 2 of authentication. Verifies the browser's
@@ -570,13 +646,17 @@ mod tests {
         let m = manager();
         let user_id = Uuid::new_v4();
         let (challenge, _state) = m
-            .start_registration(user_id, "alice@example.com", "Alice", None)
+            .start_registration_discoverable(user_id, "alice@example.com", "Alice", None)
             .await
             .expect("start_registration");
         // The challenge struct exposes `public_key` — sanity-check the
         // user shape made it through.
-        assert_eq!(challenge.public_key.user.name, "alice@example.com");
-        assert_eq!(challenge.public_key.user.display_name, "Alice");
+        assert_eq!(challenge["publicKey"]["user"]["name"], "alice@example.com");
+        assert_eq!(challenge["publicKey"]["user"]["displayName"], "Alice");
+        assert_eq!(
+            challenge["publicKey"]["authenticatorSelection"]["residentKey"],
+            "preferred"
+        );
     }
 
     #[tokio::test]

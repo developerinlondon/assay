@@ -60,9 +60,16 @@ pub trait PasskeyCeremonyStore: Send + Sync + 'static {
     async fn take(&self, nonce_hash: &str, now: f64) -> anyhow::Result<Option<CeremonyRow>>;
 }
 
+/// Discoverable sign-ins have no account, so they park under a client-address
+/// key with this prefix. The ceremony table only allows the kinds `register`
+/// and `auth`; the prefix, which no account id carries, tells the two `auth`
+/// shapes apart.
+pub(crate) const ANON_PREFIX: &str = "anon:";
+
 pub(crate) enum CeremonyState {
     Register(PasskeyRegistration),
     Auth(PasskeyAuthentication),
+    Discoverable(webauthn_rs::prelude::DiscoverableAuthentication),
 }
 
 pub(crate) struct Ceremony {
@@ -90,6 +97,7 @@ impl PasskeyManager {
         let (kind, state_json) = match &state {
             CeremonyState::Register(s) => ("register", serde_json::to_string(s)),
             CeremonyState::Auth(s) => ("auth", serde_json::to_string(s)),
+            CeremonyState::Discoverable(s) => ("auth", serde_json::to_string(s)),
         };
         let nonce = random_nonce();
         let now = (self.clock)();
@@ -117,6 +125,9 @@ impl PasskeyManager {
         };
         let state = match row.kind.as_str() {
             "register" => CeremonyState::Register(serde_json::from_str(&row.state_json)?),
+            "auth" if row.user_id.starts_with(ANON_PREFIX) => {
+                CeremonyState::Discoverable(serde_json::from_str(&row.state_json)?)
+            }
             "auth" => CeremonyState::Auth(serde_json::from_str(&row.state_json)?),
             other => anyhow::bail!("unknown ceremony kind {other:?}"),
         };

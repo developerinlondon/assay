@@ -261,6 +261,10 @@ pub struct AuthPasskeyConfig {
     pub rp_id: Option<String>,
     /// Human-readable label browsers show. Defaults to `"Assay"`.
     pub rp_name: Option<String>,
+    /// Extra origins allowed to run passkey ceremonies for `rp_id`, such as
+    /// the site that hosts the sign-in pages (`https://agentid.rs`).
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
 }
 
 /// Self-service password-recovery deployment knobs.

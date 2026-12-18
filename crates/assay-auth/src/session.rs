@@ -263,6 +263,8 @@ where
         .route("/passkey/register/finish", post(passkey_register_finish))
         .route("/passkey/auth/start", post(passkey_auth_start))
         .route("/passkey/auth/finish", post(passkey_auth_finish))
+        .route("/passkey/login/start", post(passkey_login_start))
+        .route("/passkey/login/finish", post(passkey_login_finish))
 }
 
 #[derive(Deserialize)]
@@ -798,7 +800,7 @@ async fn passkey_register_start(
         .unwrap_or_else(|| user_name.clone());
     let uuid = uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, user.id.as_bytes());
     match mgr
-        .start_registration(uuid, &user_name, &display_name, Some(&user.id))
+        .start_registration_discoverable(uuid, &user_name, &display_name, Some(&user.id))
         .await
     {
         Ok((challenge, state)) => {
@@ -980,6 +982,92 @@ async fn passkey_auth_finish(
         Err(e) => return unauthorized(&format!("finish_authentication: {e}")),
     };
 
+    finish_passkey_session(&ctx, &headers, &bound_user, epoch, &result).await
+}
+
+/// Start a sign-in that names no account; the browser offers the passkeys
+/// it holds for this site. The ceremony is parked under the caller's address
+/// so strangers cannot evict each other's.
+async fn passkey_login_start(
+    State(ctx): State<AuthCtx>,
+    peer: client_ip::PeerIp,
+    headers: HeaderMap,
+) -> Response {
+    let Some(mgr) = ctx.passkeys.as_ref() else {
+        return svc_unavailable("passkey manager not configured");
+    };
+    let bound = format!(
+        "{}{}",
+        crate::passkey::ceremony::ANON_PREFIX,
+        ctx.login_guard.client_ip().key(&headers, &peer)
+    );
+    match mgr.start_discoverable_authentication() {
+        Ok((challenge, state)) => {
+            ceremony_started(mgr, &bound, CeremonyState::Discoverable(state), &challenge).await
+        }
+        Err(e) => server_error(&format!("start discoverable login: {e}")),
+    }
+}
+
+async fn passkey_login_finish(
+    State(ctx): State<AuthCtx>,
+    headers: HeaderMap,
+    Json(body): Json<PasskeyAuthFinishBody>,
+) -> Response {
+    let Some(mgr) = ctx.passkeys.as_ref() else {
+        return svc_unavailable("passkey manager not configured");
+    };
+    let state = match mgr.take_ceremony(&body.nonce).await {
+        Ok(Some(Ceremony {
+            state: CeremonyState::Discoverable(state),
+            ..
+        })) => state,
+        Ok(_) => return invalid_ceremony(),
+        Err(e) => return ceremony_store_error(&e),
+    };
+    let response: webauthn_rs::prelude::PublicKeyCredential =
+        match serde_json::from_value(body.response) {
+            Ok(r) => r,
+            Err(e) => return bad_request(&format!("decode response: {e}")),
+        };
+    let cred_id = response.get_credential_id().to_vec();
+    let (user_id, stored_cred) = match ctx.users.get_passkey(&cred_id).await {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return unauthorized("unknown credential"),
+        Err(e) => return server_error(&format!("get passkey: {e}")),
+    };
+    let handle_matches = mgr.identify_discoverable(&response).is_some_and(|handle| {
+        handle == uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, user_id.as_bytes())
+    });
+    if !handle_matches {
+        return unauthorized("unknown credential");
+    }
+    let epoch = match ctx.users.auth_epoch(&user_id).await {
+        Ok(Some(epoch)) => epoch,
+        Ok(None) => return unauthorized("unknown credential"),
+        Err(e) => return server_error(&format!("read auth epoch: {e}")),
+    };
+    let passkey = match crate::passkey::cred_to_passkey(&stored_cred) {
+        Ok(p) => p,
+        Err(e) => return server_error(&format!("rebuild stored passkey: {e}")),
+    };
+    let result = match mgr.finish_discoverable_authentication(state, &response, &[passkey]) {
+        Ok(r) => r,
+        Err(e) => return unauthorized(&format!("finish_discoverable_authentication: {e}")),
+    };
+    finish_passkey_session(&ctx, &headers, &user_id, epoch, &result).await
+}
+
+/// Everything after a verified assertion: resolve the credential's owner,
+/// persist the sign-counter bump, and mint the session. `expected_user` is
+/// the account the ceremony was bound to, when there was one.
+async fn finish_passkey_session(
+    ctx: &AuthCtx,
+    headers: &HeaderMap,
+    expected_user: &str,
+    epoch: i64,
+    result: &webauthn_rs::prelude::AuthenticationResult,
+) -> Response {
     // Resolve the owning user from the credential the authenticator
     // asserted — server-side, never from the client.
     let cred_id = result.cred_id().as_ref().to_vec();
@@ -988,7 +1076,7 @@ async fn passkey_auth_finish(
         Ok(None) => return unauthorized("unknown credential"),
         Err(e) => return server_error(&format!("get passkey: {e}")),
     };
-    if user_id != bound_user {
+    if user_id != expected_user {
         return unauthorized("unknown credential");
     }
 
@@ -1008,7 +1096,7 @@ async fn passkey_auth_finish(
         Err(e) => return server_error(&format!("rebuild stored passkey: {e}")),
     };
     if result.needs_update() {
-        match crate::passkey::apply_auth_update(&mut passkey, &result) {
+        match crate::passkey::apply_auth_update(&mut passkey, result) {
             Ok(blob) => {
                 if let Err(e) = ctx
                     .users
@@ -1029,11 +1117,11 @@ async fn passkey_auth_finish(
         _ => None,
     };
     mint_session_response(
-        &ctx,
+        ctx,
         &user_id,
         email,
         Some(epoch),
-        (crate::console::devices::METHOD_PASSKEY, &headers),
+        (crate::console::devices::METHOD_PASSKEY, headers),
     )
     .await
 }
@@ -2578,6 +2666,56 @@ mod tests {
         assert_eq!(probe.pending().await, 1);
     }
 
+    const LOGIN_START: &str = "/passkey/login/start";
+    const LOGIN_FINISH: &str = "/passkey/login/finish";
+
+    #[tokio::test]
+    async fn discoverable_login_names_no_account_and_its_nonce_is_single_use() {
+        let (_, ctx, _) = registration_fixture().await;
+        let resp = post_json(ctx.clone(), LOGIN_START, None, json!({})).await;
+        let status = resp.status();
+        let start = body_json(resp).await;
+        assert_eq!(status, StatusCode::OK, "{start}");
+        let pk = &start["challenge"]["publicKey"];
+        assert!(
+            pk["allowCredentials"].as_array().is_none_or(Vec::is_empty),
+            "the authenticator picks the account: {pk}"
+        );
+        assert!(
+            start["challenge"]
+                .get("mediation")
+                .is_none_or(|m| m.is_null())
+        );
+
+        let junk = json!({"nonce": start["nonce"], "response": {"id": "x"}});
+        let first = post_json(ctx.clone(), LOGIN_FINISH, None, junk.clone()).await;
+        assert_eq!(
+            first.status(),
+            StatusCode::BAD_REQUEST,
+            "undecodable response"
+        );
+        let again = post_json(ctx, LOGIN_FINISH, None, junk).await;
+        assert_eq!(
+            again.status(),
+            StatusCode::BAD_REQUEST,
+            "nonce already spent"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_account_bound_ceremony_cannot_finish_a_discoverable_login() {
+        let (_, ctx, _) = registration_fixture().await;
+        let (_, nonce) = start(&ctx, AUTH_START, None).await;
+        let resp = post_json(
+            ctx,
+            LOGIN_FINISH,
+            None,
+            json!({"nonce": nonce, "response": {"id": "x"}}),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
     // ---- Full ceremonies against a software authenticator --------------
 
     use webauthn_authenticator_rs::WebauthnAuthenticator;
@@ -2593,8 +2731,10 @@ mod tests {
     /// Registers a soft passkey for the session's user through the HTTP API.
     async fn soft_register(ctx: &AuthCtx, sid: &str, authenticator: &mut SoftAuthenticator) {
         let start = body_json(post_json(ctx.clone(), REG_START, Some(sid), json!({})).await).await;
-        let options: CreationChallengeResponse =
-            serde_json::from_value(start["challenge"].clone()).unwrap();
+        // The software authenticator cannot store resident keys: registering
+        // with it proves a non-discoverable passkey still works.
+        let challenge = start["challenge"].clone();
+        let options: CreationChallengeResponse = serde_json::from_value(challenge).unwrap();
         let credential = authenticator
             .do_registration(Url::parse(TEST_ORIGIN).unwrap(), options)
             .unwrap();
