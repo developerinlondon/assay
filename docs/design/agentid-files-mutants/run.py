@@ -17,19 +17,19 @@ from mutant_build import run_tests, target_dir  # noqa: E402
 M = "crates/assay-mail/src/"
 USAGE = M + "store/usage_sql.rs"
 UPL = M + "store/files_sql.rs"
-LF = ["--test", "large_files"]
+LF = ["--test", "large_files", "--test", "files_sweeps"]
 ST = ["--test", "storage"]
 PG = ["--test", "files_pg"]  # needs TEST_DATABASE_URL
 
 MUTANTS = [
     ("Fable L2 purge deletes a blob a send just referenced", M + "store/sql.rs", "AND NOT EXISTS (SELECT 1 FROM mail.parts p WHERE p.blob_id = ?1)\",", "\",", PG),
     ("Fable L1 refused create still calls the store", M + "files/uploads.rs", "    if pre != Create::Created {", "    if false {", LF),
-    ("Fable L1 complete not rate limited", M + "files/uploads.rs", "    let u = owned(ctx, me, id).await?;\n    rate_check(ctx, id).await?;\n    match u.state.as_str() {", "    let u = owned(ctx, me, id).await?;\n    match u.state.as_str() {", LF),
+    ("Fable L1 complete not rate limited", M + "files/uploads.rs", "    let u = owned(ctx, me, id).await?;\n    rate_check(ctx, &format!(\"us:{id}\")).await?;\n    match u.state.as_str() {", "    let u = owned(ctx, me, id).await?;\n    match u.state.as_str() {", LF),
     ("Fable M4 request-created event dropped", M + "files/storage.rs", "                notify::REQUEST_CREATED_EVENT,", '                "storage.never",', ST),
     ("Fable L8 db download not audited", M + "files/download.rs", '"files.download",\n            json!({ "blob_id": blob.id, "viewer": viewer.did, "backend": "db" }),', '"files.never",\n            json!({ "blob_id": blob.id, "viewer": viewer.did, "backend": "db" }),', ST),
     ("Fable M3 outbox key outside the prefix deleted", M + "files/sweep.rs", '"key" if !job.target.starts_with(&own) || own == "/" => {', '"key" if false => {', LF),
-    ("Fable M3 outbox drains with the breaker open", M + "files/sweep.rs", "    if breaker(ctx).await? {\n        return Ok(0);\n    }\n    let own", "    let own", LF),
-    ("Fable L4 capped breaker not persisted", M + "files/sweep.rs", "Ok(ctx.files.breaker_open() || ctx.store.alert_level(&breaker_key(ctx)).await? > 0)", "Ok(ctx.files.breaker_open())", LF),
+    ("Fable M3 outbox drains with the breaker open", M + "files/sweep.rs", "    if ctx.files.breaker_open() && !ctx.files.marker_error() {\n        return Ok(None);\n    }", "    if false {\n        return Ok(None);\n    }", LF),
+    ("Fable L4 capped breaker not persisted", M + "files/sweep.rs", "if !ctx.files.marker_checked() || ctx.store.alert_level(&breaker_key(ctx)).await? > 0 {", "if !ctx.files.marker_checked() {", LF),
     ("Fable L4 fraction applied to tiny listings", M + "files/sweep.rs", "let fraction_cap = if listed.len() < FRACTION_FLOOR {", "let fraction_cap = if false {", LF),
     ("H1 verify attempts decoded as INT4", UPL, "SELECT j.upload_id, j.tenant_id, CAST(j.attempts AS BIGINT) FROM", "SELECT j.upload_id, j.tenant_id, j.attempts FROM", PG),
     ("M2 short or misaligned read counted as a mismatch", M + "files/verify.rs", "None if offset != u.size_bytes as u64 => {", "None if false => {", LF),
@@ -46,7 +46,7 @@ MUTANTS = [
     ("owner branch chosen from ?did=", M + "api/storage.rs", "    let limit = q.limit.unwrap_or(50);\n    if owner_credential(&req.headers) {", "    let limit = q.limit.unwrap_or(50);\n    if owner_credential(&req.headers) || q.did.is_some() {", ST),
     ("tenant dropped from request lookup", USAGE, '"SELECT {REQ_COLS} FROM mail.storage_requests WHERE id = ?1 AND tenant_id = ?2"', '"SELECT {REQ_COLS} FROM mail.storage_requests WHERE id = ?1 AND ?2 = ?2"', ST),
     ("cap_bytes IS NOT DISTINCT FROM dropped", USAGE, "AND did = ?2 AND cap_bytes IS NOT DISTINCT FROM ?4", "AND did = ?2 AND ?4 IS ?4", ST),
-    ("sweep breaker check removed", M + "files/sweep.rs", "    if breaker(ctx).await? || !probe::check_marker(ctx, false).await? {", "    if false {", LF),
+    ("sweep breaker check removed", M + "files/sweep.rs", "    if !probe::check_marker(ctx, false).await? {\n        return Ok(None);", "    if false {\n        return Ok(None);", LF),
     ("download charged to the sender's tenant", M + "files/download.rs", '&format!("db:t:{}", viewer.tenant_id),', '&format!("db:t:{}", blob.tenant_id),', LF),
     ("verifying bytes counted as used", USAGE, 'pub(super) const RESERVED_TO_S3: &str = "reserved_bytes = reserved_bytes - ?3, \\', 'pub(super) const RESERVED_TO_S3: &str = "reserved_bytes = reserved_bytes - 0, \\', LF),
     ("settings write needs only storage:read", M + "api/storage.rs", "pub(super) async fn put_settings(req: Req, b: axum::body::Body) -> Response {\n    let o = tri!(as_owner(&req, Scope::StorageWrite).await);", "pub(super) async fn put_settings(req: Req, b: axum::body::Body) -> Response {\n    let o = tri!(as_owner(&req, Scope::StorageRead).await);", ST),

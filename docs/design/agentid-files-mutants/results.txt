@@ -1,6 +1,6 @@
-# Mutation run 2026-12-17 after the Fable fixes, at head fd5c9935 plus the test and runner edits committed with this file. Postgres mutants ran against TEST_DATABASE_URL (local PostgreSQL 17).
-# Full pass: 39 KILLED, 1 PASS ('Fable L4 capped breaker not persisted': the restart check went through orphan_objects, which re-capped and hid it), 2 NOT_APPLIED (patterns moved by the L11 and L4 edits).
-# Fixes: the test now asserts sweep::breaker() after a simulated restart; the two patterns were updated. Those four were re-run and are KILLED below.
+# Mutation run 2026-12-18 at main b8e22cf8 plus the runner and test edits committed with this file. Postgres mutants ran against a local PostgreSQL 17 (TEST_DATABASE_URL).
+# Before: 10 PASS and 4 NOT_APPLIED. Most of the PASS results came from the runner: the sweep and refusal tests moved to tests/files_sweeps.rs and the runner only ran tests/large_files.rs, so LF now runs both binaries. Four patterns followed the sweep guards into armed() and were updated.
+# Two real gaps remained after that (a mismatch breaker that waits for the operator re-arm, a capped breaker that survives a restart); new tests in files_sweeps.rs kill them. Full pass: 42 KILLED; the two re-armed mutants were re-run on their own after the tests landed.
 KILLED   Fable L2 purge deletes a blob a send just referenced
 KILLED   Fable L1 refused create still calls the store
 KILLED   Fable L1 complete not rate limited

@@ -307,6 +307,59 @@ async fn the_outbox_deletes_only_inside_the_prefix_and_never_with_the_breaker_op
 }
 
 #[tokio::test]
+async fn a_breaker_opened_by_a_mismatch_stays_open_until_the_operator_re_arms() {
+    let lab = lab_with(cfg()).await;
+    let ctx = &lab.world.mail;
+    probe::check_marker(ctx, true).await.unwrap();
+    let marker = lab.store.object("agid-test/_meta/deployment").unwrap();
+    lab.store
+        .delete("agid-test/_meta/deployment")
+        .await
+        .unwrap();
+    assert!(!probe::check_marker(ctx, false).await.unwrap());
+    lab.store.insert_object("agid-test/o/mine", b"x", 0.0);
+    ctx.store
+        .enqueue_delete("key", "agid-test/o/mine", "test", 0.0)
+        .await
+        .unwrap();
+    lab.store
+        .insert_object("agid-test/_meta/deployment", &marker, 0.0);
+    sweep::drain_outbox(ctx).await.unwrap();
+    assert!(
+        lab.store.object("agid-test/o/mine").is_some(),
+        "a marker that agrees again does not close the breaker; only a re-arm does"
+    );
+    probe::rearm(ctx).await.unwrap();
+    sweep::drain_outbox(ctx).await.unwrap();
+    assert!(lab.store.object("agid-test/o/mine").is_none());
+}
+
+#[tokio::test]
+async fn a_capped_breaker_blocks_a_later_pass_that_is_under_the_cap() {
+    let lab = lab_with(cfg()).await;
+    let ctx = &lab.world.mail;
+    for i in 0..21 {
+        lab.store
+            .insert_object(&format!("agid-test/o/stray-{i}"), b"x", 2.0 * 86_400.0);
+    }
+    probe::check_marker(ctx, true).await.unwrap();
+    assert_eq!(sweep::orphan_objects(ctx).await.unwrap(), 0);
+    ctx.files.set_breaker(false);
+    for i in 1..21 {
+        lab.store
+            .delete(&format!("agid-test/o/stray-{i}"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        sweep::orphan_objects(ctx).await.unwrap(),
+        0,
+        "after a restart the persisted breaker still waits for the operator"
+    );
+    assert!(lab.store.object("agid-test/o/stray-0").is_some());
+}
+
+#[tokio::test]
 async fn prefix_deletes_name_exactly_the_deployment_prefix() {
     let lab = lab_with(cfg()).await;
     let ctx = &lab.world.mail;
