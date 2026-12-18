@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use super::screens::{
-    AgentJoin, JOIN_PENDING, JOIN_REJECTED, JoinCode, OrgLink, OrgScreensStore,
+    AgentJoin, JOIN_APPROVED, JOIN_PENDING, JOIN_REJECTED, JoinCode, OrgLink, OrgScreensStore,
     PENDING_JOIN_TTL_SECS, Redeemed, ServiceListing,
 };
 use crate::console::tenancy_store::Invite;
@@ -312,10 +312,12 @@ macro_rules! org_screens_impl {
                 .await
                 .context("auth.agent_join_codes read")?;
                 let pending: i64 = sqlx::query_scalar(&$conv(
-                    "SELECT COUNT(*) FROM auth.agent_joins WHERE tenant_id = ? AND status = ?",
+                    "SELECT COUNT(*) FROM auth.agent_joins
+                     WHERE tenant_id = ? AND status = ? AND created_at > ?",
                 ))
                 .bind(&tenant_id)
                 .bind(JOIN_PENDING)
+                .bind(now - PENDING_JOIN_TTL_SECS)
                 .fetch_one(&mut *tx)
                 .await
                 .context("auth.agent_joins count")?;
@@ -388,7 +390,11 @@ macro_rules! org_screens_impl {
                 .bind(tenant_id)
                 .bind(id)
                 .bind(JOIN_PENDING)
-                .bind(now - PENDING_JOIN_TTL_SECS)
+                .bind(if status == JOIN_APPROVED {
+                    now - PENDING_JOIN_TTL_SECS
+                } else {
+                    f64::MIN
+                })
                 .execute(&self.pool)
                 .await
                 .context("auth.agent_joins decide")?;
