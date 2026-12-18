@@ -10,12 +10,10 @@ Arguments, if any, select mutants whose name contains one of them. CARGO
 overrides the cargo command (for a resource-bounded wrapper).
 """
 import os
-import shlex
-import signal
-import subprocess
 import sys
 
-CARGO = shlex.split(os.environ.get("CARGO", "cargo"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from mutant_build import run_tests, target_dir  # noqa: E402
 M = "crates/assay-mail/src/"
 USAGE = M + "store/usage_sql.rs"
 UPL = M + "store/files_sql.rs"
@@ -69,17 +67,7 @@ MUTANTS = [
 ]
 
 
-def run(pkg, args):
-    proc = subprocess.run(CARGO + ["test", "-p", pkg] + args, capture_output=True, text=True)
-    out = proc.stdout + proc.stderr
-    if "error[" in out or "could not compile" in out:
-        return "COMPILE_ERROR"
-    return "PASS" if proc.returncode == 0 else "FAIL"
-
-
-def main():
-    # A SIGTERM must still run the `finally` that restores the mutated file.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+def main(env):
     survivors = 0
     only = sys.argv[1:]
     for entry in MUTANTS:
@@ -94,14 +82,15 @@ def main():
             continue
         open(path, "w").write(orig.replace(old, new, 1))
         try:
-            result = run(pkg, args)
+            result = run_tests(env, pkg, args)
         finally:
             open(path, "w").write(orig)
-        if result != "FAIL":
+        if result != "KILLED":
             survivors += 1
-        print(f"{'KILLED' if result == 'FAIL' else result:8} {name}", flush=True)
+        print(f"{result:11} {name}", flush=True)
     sys.exit(1 if survivors else 0)
 
 
 if __name__ == "__main__":
-    main()
+    with target_dir("files") as env:
+        main(env)

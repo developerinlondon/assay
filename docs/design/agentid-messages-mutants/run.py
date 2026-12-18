@@ -10,17 +10,17 @@ Arguments, if any, select mutants whose name contains one of them.
 The in-flight check is enforced twice (due query and claim UPDATE), so its
 mutant removes both.
 
-CARGO overrides the cargo command (for a resource-bounded wrapper). The
+Each run builds into its own CARGO_TARGET_DIR under /var/build/cargo/tmp, removed when
+the run ends. A build failure is reported as BUILD_ERROR, never KILLED. CARGO overrides the cargo command; CARGO_WRAPPER prefixes it
+(for example `agentkit-run --profile compile --`). The
 Postgres-only mutants (R2 advisory locks) are listed but need
 TEST_DATABASE_URL; without it they are reported as SKIPPED.
 """
 import os
-import shlex
-import signal
-import subprocess
 import sys
 
-CARGO = shlex.split(os.environ.get("CARGO", "cargo"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from mutant_build import run_tests, target_dir  # noqa: E402
 M = "crates/assay-mail/"
 A = "crates/assay/"
 GUARD = M + "src/outbound/guard.rs"
@@ -83,17 +83,7 @@ MUTANTS = guard_ranges() + [
 ]
 
 
-def run(pkg, args):
-    proc = subprocess.run(CARGO + ["test", "-p", pkg] + args, capture_output=True, text=True)
-    out = proc.stdout + proc.stderr
-    if "error[" in out or "could not compile" in out:
-        return "COMPILE_ERROR"
-    return "PASS" if proc.returncode == 0 else "FAIL"
-
-
-def main():
-    # A SIGTERM must still run the `finally` that restores the mutated file.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(130))
+def main(env):
     survivors = 0
     only = sys.argv[1:]
     for name, path, old, new, pkg, args, rename in MUTANTS:
@@ -115,14 +105,15 @@ def main():
             mutated += "\npub async fn authorize_send(\n    _auth: &AuthCtx,\n    _sender: &Principal,\n    _recipient: &Principal,\n) -> anyhow::Result<Option<Grant>> {\n    Ok(Some(Grant::Tuple))\n}\n"
         open(path, "w").write(mutated)
         try:
-            result = run(pkg, args)
+            result = run_tests(env, pkg, args)
         finally:
             open(path, "w").write(orig)
-        if result != "FAIL":
+        if result != "KILLED":
             survivors += 1
-        print(f"{'KILLED' if result == 'FAIL' else result:8} {name}", flush=True)
+        print(f"{result:11} {name}", flush=True)
     sys.exit(1 if survivors else 0)
 
 
 if __name__ == "__main__":
-    main()
+    with target_dir("messages") as env:
+        main(env)
