@@ -6,7 +6,7 @@
 use super::agent_joins::{ask, code, exec, join_status};
 use super::lab::{Auth, Lab, OWNER, Reply, STRANGER, TestState, public};
 use super::orgs::{create, join_org};
-use super::{THIRD, as_in, with_third_on};
+use super::{THIRD, as_in, join_as, with_third_on};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -292,6 +292,51 @@ async fn services_are_published_and_listed_sqlite() {
 #[tokio::test]
 async fn services_are_published_and_listed_pg() {
     services_are_published_and_listed(true).await;
+}
+
+async fn a_service_cannot_take_the_founders_did(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    l.exec(
+        "UPDATE auth.users SET did_slug = 'alice' WHERE id = ?",
+        &[OWNER],
+    )
+    .await;
+    join_as(&l, OWNER, THIRD, "admin").await;
+    let r = add_service(&l, THIRD, OWNER, "alice", 81).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+
+    let r = add_service(&l, THIRD, OWNER, "board", 81).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let human = format!("did:web:agentid.rs:{OWNER}:alice");
+    l.exec(
+        "UPDATE auth.agent_instances SET slug = 'alice', did = ? WHERE did = ?",
+        &[&human, r.body["did"].as_str().unwrap()],
+    )
+    .await;
+    let doc = did_document(&l, &human).await;
+    assert_eq!(
+        doc["service"][0]["serviceEndpoint"],
+        format!("https://agentid.rs/{OWNER}/alice"),
+        "the founder's DID resolves to the human: {doc}"
+    );
+    let who = assay_auth::principal::resolve_did(&l.ctx, &human)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(who.kind, assay_auth::principal::PrincipalKind::Human);
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn a_service_cannot_take_the_founders_did_sqlite() {
+    a_service_cannot_take_the_founders_did(false).await;
+}
+
+#[tokio::test]
+async fn a_service_cannot_take_the_founders_did_pg() {
+    a_service_cannot_take_the_founders_did(true).await;
 }
 
 async fn resolve(l: &Lab, did: &str) -> (StatusCode, Vec<u8>) {
