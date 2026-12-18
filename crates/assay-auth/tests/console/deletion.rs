@@ -1100,3 +1100,171 @@ async fn an_account_pending_deletion_manages_no_agent_identities() {
         "only cancel is reachable"
     );
 }
+
+#[tokio::test]
+async fn an_operator_purge_wipes_a_populated_org_now_and_frees_the_email() {
+    use assay_auth::console::routes::deletion::account::purge_account_now;
+
+    let l = console_lab_configured(
+        |s| s,
+        |ctx| ctx.with_signup(None, "https://agentid.example/signup".to_string(), vec![]),
+    )
+    .await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let bob = l.agent(OWNER, "bob", 2).await;
+    assert_eq!(
+        grant(
+            &l,
+            Auth::Session(OWNER),
+            &agent_subject(&ada.did),
+            &agent_subject(&bob.did)
+        )
+        .await,
+        StatusCode::CREATED
+    );
+    let email = format!("{OWNER}@example.com");
+    let invite = l
+        .call(
+            "POST",
+            "/api/signup-invites",
+            Auth::Session(STRANGER),
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(invite.status, StatusCode::CREATED, "{:?}", invite.body);
+    let code = invite.body["code"].as_str().unwrap().to_string();
+    let signup = |code: String, email: String| {
+        l.call(
+            "POST",
+            "/api/signup/start",
+            Auth::None,
+            Some(json!({ "invite_code": code, "display_name": "Fresh", "email": email })),
+        )
+    };
+    assert_eq!(
+        signup(code.clone(), email.clone()).await.status,
+        StatusCode::BAD_REQUEST,
+        "the email is taken while the account lives"
+    );
+
+    let tuple_sql =
+        "SELECT COUNT(*) FROM auth.zanzibar_tuples WHERE subject_id LIKE ?1 OR object_id LIKE ?1";
+    let live = format!("%{}%", ada.did);
+    assert!(count(&l, tuple_sql, &live).await > 0, "the grant exists");
+
+    purge_account_now(&l.ctx, OWNER, false).await.unwrap();
+
+    let tenant_state: String =
+        sqlx::query_scalar("SELECT status FROM auth.tenant_state WHERE tenant_id = ?")
+            .bind(OWNER)
+            .fetch_one(&l.pool)
+            .await
+            .unwrap();
+    assert_eq!(tenant_state, "deleted");
+    let active: i64 = count(
+        &l,
+        "SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = ? AND status = 'active'",
+        OWNER,
+    )
+    .await;
+    assert_eq!(active, 0, "every agent is revoked");
+    assert_eq!(count(&l, tuple_sql, &live).await, 0, "the grant is gone");
+    let old = l.ctx.users.get_user_by_id(OWNER).await.unwrap().unwrap();
+    assert_eq!(old.email, None);
+    assert!(
+        l.ctx
+            .users
+            .get_user_by_email(&email)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let sessions: i64 = count(
+        &l,
+        "SELECT COUNT(*) FROM auth.sessions WHERE user_id = ?",
+        OWNER,
+    )
+    .await;
+    assert_eq!(sessions, 0);
+
+    let fresh = signup(code, email.clone()).await;
+    assert_eq!(fresh.status, StatusCode::OK, "{:?}", fresh.body);
+    let new_user = l
+        .ctx
+        .users
+        .get_user_by_email(&email)
+        .await
+        .unwrap()
+        .expect("the email signs up again");
+    assert_ne!(new_user.id, OWNER, "a brand-new user id");
+}
+
+async fn active_agents(l: &Lab, tenant: &str) -> i64 {
+    count(
+        l,
+        "SELECT COUNT(*) FROM auth.agent_instances WHERE tenant_id = ? AND status = 'active'",
+        tenant,
+    )
+    .await
+}
+
+async fn tenant_status(l: &Lab, tenant: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT status FROM auth.tenant_state WHERE tenant_id = ?")
+        .bind(tenant)
+        .fetch_optional(&l.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_operator_purge_leaves_a_tenant_another_owner_shares() {
+    use assay_auth::console::routes::deletion::account::purge_account_now;
+
+    let l = console_lab().await;
+    l.agent(OWNER, "mine", 1).await;
+    l.agent(STRANGER, "theirs", 2).await;
+    let store = l.ctx.console.clone().unwrap();
+    store
+        .put_member(STRANGER, OWNER, "owner", 1.0)
+        .await
+        .unwrap();
+
+    purge_account_now(&l.ctx, OWNER, false).await.unwrap();
+
+    assert_eq!(
+        active_agents(&l, STRANGER).await,
+        1,
+        "the co-owner keeps their agent"
+    );
+    assert_ne!(
+        tenant_status(&l, STRANGER).await.as_deref(),
+        Some("deleted")
+    );
+    assert!(store.get_member(STRANGER, OWNER).await.unwrap().is_none());
+    assert_eq!(tenant_status(&l, OWNER).await.as_deref(), Some("deleted"));
+    assert_eq!(active_agents(&l, OWNER).await, 0);
+}
+
+#[tokio::test]
+async fn an_operator_purge_leaves_a_personal_tenant_the_user_transferred() {
+    use assay_auth::console::routes::deletion::account::{purge_account_now, purge_scope};
+
+    let l = console_lab().await;
+    l.agent(OWNER, "moved", 1).await;
+    let store = l.ctx.console.clone().unwrap();
+    store
+        .put_member(OWNER, STRANGER, "owner", 1.0)
+        .await
+        .unwrap();
+    store.put_member(OWNER, OWNER, "admin", 1.0).await.unwrap();
+    assert!(purge_scope(&l.ctx, OWNER).await.unwrap().tenants.is_empty());
+
+    purge_account_now(&l.ctx, OWNER, false).await.unwrap();
+
+    assert_eq!(
+        active_agents(&l, OWNER).await,
+        1,
+        "the new owner keeps the agents"
+    );
+    assert_ne!(tenant_status(&l, OWNER).await.as_deref(), Some("deleted"));
+}

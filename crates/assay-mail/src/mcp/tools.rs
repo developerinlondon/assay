@@ -55,6 +55,8 @@ pub async fn call(
         "whoami" => Ok(whoami(ctx, auth, caller).await),
         "set_delivery_endpoint" => super::endpoint_tools::set(ctx, me, args).await,
         "get_delivery_endpoint" => super::endpoint_tools::get(ctx, me).await,
+        "set_avatar" => super::avatar_tools::set(auth, me, args).await,
+        "clear_avatar" => super::avatar_tools::clear(auth, me).await,
         n if super::admin_tools::NAMES.contains(&n) => {
             super::admin_tools::call(auth, caller, n, args).await
         }

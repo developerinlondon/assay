@@ -6,10 +6,33 @@ All notable changes to Assay are documented here.
 
 assay-engine is a patch release after 0.7.14. assay-auth 0.11.0 changes public Rust API (listed
 under Breaking below); assay-mail 0.4.2 and assay-vault 0.6.11 move to it so the engine builds one
-copy. No migration.
+copy. It carries the operator purge, agents setting their own avatar and admin agents. New public
+functions `purge_account_now` and `purge_scope` in assay-auth, `purge_account_by_email` in
+assay-engine; assay-mail adds `api::delete::register_removal_hook`, shared by the engine and the
+CLI. No migration.
 
 ### Added
 
+- **`assay-engine purge-account --config <toml> --email <addr> [--yes]`.** Operator-only, host CLI
+  only (no HTTP route). Removes every agent and grant in the tenants the account owns, runs the
+  tenant purge and the account purge now (no 7-day restore window, no empty-tenant rule), and frees
+  the email so it can sign up as a new user. Only tenants the account owns alone are purged;
+  co-owned and transferred tenants are left, and the dry run lists each tenant's other members,
+  active subscribers and agents. Without `--yes` it lists the tenants and active agents and exits 1.
+- **An agent sets and clears its own avatar.** `PUT` and
+  `DELETE /api/v1/engine/auth/agents/me/avatar` take the agent's own access token (the `agent-token`
+  exchange or an MCP OAuth token) and change only that agent; there is no id in the path. The body
+  and the check are the owner route's: a PNG or SVG data URL, at most 256 KB, no script. The admin
+  key and the owner are refused. The MCP server gains `set_avatar {data_url}` and `clear_avatar`,
+  acting on the calling agent only. Each change is audited as `agent.edited` with the agent as
+  actor. An agent may change its own avatar once every ten seconds (429 otherwise), and only while
+  its Org is open.
+- **SVG avatars are checked against an allowlist**, on the owner route and the agent route. Only
+  plain drawing elements and presentation attributes pass; scripts, event handlers, `foreignObject`,
+  `style`, `image`, animation, external `href` and any `url()` that is not `url(#id)` are refused.
+  assay-auth now depends on `xmlparser` (already in the lockfile) to parse the file.
+- The avatar write updates only the avatar and its timestamp, so it no longer overwrites a
+  concurrent edit of the agent's other details.
 - **Admin agents manage their Org through the API.** An agent the owner made an Admin calls the
   console routes with its own engine token (`POST /api/v1/engine/auth/agent-token`), with the same
   role checks as an admin session: list and edit agents (name, role, tags, team, runs on, avatar,

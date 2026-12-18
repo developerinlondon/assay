@@ -50,7 +50,7 @@ local headers = sigv4.sign({
 ### Readonly and approval modes
 
 Signing is pure computation and issues no request, so this module is never itself gated. What the
-signature does affect is how the *request* you then send is classified: both modes read a signed AWS
+signature does affect is how the _request_ you then send is classified: both modes read a signed AWS
 call for the action it asks for rather than taking its verb at face value, and they admit an
 enumerated list of read actions — the STS credential exchanges, ECR's `GetAuthorizationToken`, and
 the reads `assay.aws.ec2` and `assay.aws.s3` issue. See [assay.aws.sts](aws-sts.md) for the list and

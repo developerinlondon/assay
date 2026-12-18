@@ -80,6 +80,23 @@ pub trait PermStore: Send + Sync {
 
     async fn list_agent_details(&self, tenant_id: &str) -> anyhow::Result<Vec<AgentDetails>>;
     async fn put_agent_details(&self, details: &AgentDetails) -> anyhow::Result<()>;
+    /// Write only the avatar and `updated_at`, leaving every other column as
+    /// it is, so a concurrent edit of the rest is not overwritten.
+    /// The write applies only if the row's `updated_at` is at most
+    /// `not_after`; `false` means it did not.
+    async fn set_agent_avatar(
+        &self,
+        tenant_id: &str,
+        instance_id: &str,
+        avatar: Option<&str>,
+        updated_at: f64,
+        not_after: f64,
+    ) -> anyhow::Result<bool> {
+        let _ = (tenant_id, instance_id, avatar, updated_at, not_after);
+        Err(anyhow::anyhow!(
+            "this permissions store does not support avatar writes"
+        ))
+    }
 
     /// `(subject, reports_to)` for every member of the tenant that has a manager.
     async fn list_reports_to(&self, tenant_id: &str) -> anyhow::Result<Vec<(String, String)>>;

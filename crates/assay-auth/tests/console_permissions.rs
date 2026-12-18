@@ -699,6 +699,279 @@ async fn an_avatar_is_checked_for_type_size_and_script_and_stays_in_its_tenant()
 }
 
 #[tokio::test]
+async fn an_agent_sets_and_clears_only_its_own_avatar() {
+    let l = console_lab().await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let bob = l.agent(OWNER, "bob", 2).await;
+    let ada_token = l.token(&ada.did, &ada.key).await;
+    let png = data_url(
+        "image/png",
+        &[b"\x89PNG\r\n\x1a\n".as_slice(), &[0u8; 32]].concat(),
+    );
+    let own = "/api/agents/me/avatar";
+    let shown = |id: String| {
+        let l = &l;
+        async move { get(l, OWNER, &format!("/agents/{id}")).await.body["avatar"].clone() }
+    };
+
+    let set = l
+        .call(
+            "PUT",
+            own,
+            Auth::Bearer(&ada_token),
+            Some(json!({ "data_url": png })),
+        )
+        .await;
+    assert_eq!(set.status, StatusCode::NO_CONTENT);
+    assert_eq!(shown(ada.id.clone()).await, png);
+    assert_eq!(shown(bob.id.clone()).await, Value::Null, "bob is untouched");
+
+    for bad in [
+        data_url("image/png", b"not a png"),
+        data_url("image/svg+xml", b"<svg><script>alert(1)</script></svg>"),
+        "https://example.test/a.png".to_string(),
+    ] {
+        let r = l
+            .call(
+                "PUT",
+                own,
+                Auth::Bearer(&ada_token),
+                Some(json!({ "data_url": bad })),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        shown(ada.id.clone()).await,
+        png,
+        "refused uploads change nothing"
+    );
+
+    let anon = l
+        .call("PUT", own, Auth::None, Some(json!({ "data_url": png })))
+        .await;
+    assert_eq!(anon.status, StatusCode::UNAUTHORIZED);
+    let admin = l
+        .call(
+            "PUT",
+            own,
+            Auth::Bearer(lab::ADMIN_KEY),
+            Some(json!({ "data_url": png })),
+        )
+        .await;
+    assert_eq!(admin.status, StatusCode::FORBIDDEN);
+    let owner = l
+        .call(
+            "PUT",
+            own,
+            Auth::Session(OWNER),
+            Some(json!({ "data_url": png })),
+        )
+        .await;
+    assert_eq!(owner.status, StatusCode::FORBIDDEN);
+
+    l.exec("UPDATE auth.perm_agent_details SET updated_at = 0", &[])
+        .await;
+    let cleared = l.call("DELETE", own, Auth::Bearer(&ada_token), None).await;
+    assert_eq!(cleared.status, StatusCode::NO_CONTENT);
+    assert_eq!(shown(ada.id).await, Value::Null);
+
+    let other = format!("{BASE}/agents/{}/avatar", bob.id);
+    let r = l
+        .call(
+            "PUT",
+            &other,
+            Auth::Bearer(&ada_token),
+            Some(json!({ "data_url": png })),
+        )
+        .await;
+    assert!(
+        r.status.is_client_error(),
+        "an agent cannot reach the owner route"
+    );
+    assert_eq!(shown(bob.id).await, Value::Null);
+}
+
+const SVG_OPEN: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'>";
+
+#[tokio::test]
+async fn an_svg_avatar_must_be_a_plain_picture_on_both_routes() {
+    let l = console_lab().await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let token = l.token(&ada.did, &ada.key).await;
+    let owner_path = format!("{BASE}/agents/{}/avatar", ada.id);
+    let call = |own: bool, svg: String| {
+        let (l, token, owner_path) = (&l, token.clone(), owner_path.clone());
+        async move {
+            let body = Some(json!({ "data_url": data_url("image/svg+xml", svg.as_bytes()) }));
+            if own {
+                l.call("PUT", "/api/agents/me/avatar", Auth::Bearer(&token), body)
+                    .await
+            } else {
+                l.call("PUT", &owner_path, Auth::Session(OWNER), body).await
+            }
+            .status
+        }
+    };
+    let hostile = [
+        format!("{SVG_OPEN}<rect onload='x()' width='1' height='1'/></svg>"),
+        format!("{SVG_OPEN}<g ONCLICK='x()'/></svg>"),
+        format!("{SVG_OPEN}<foreignObject><div/></foreignObject></svg>"),
+        format!("{SVG_OPEN}<image href='https://evil.test/a.png'/></svg>"),
+        format!("{SVG_OPEN}<use href='https://evil.test/a.svg#x'/></svg>"),
+        format!("{SVG_OPEN}<use xlink:href='//evil.test/a.svg#x'/></svg>"),
+        format!("{SVG_OPEN}<rect fill='url(https://evil.test/p.svg#x)'/></svg>"),
+        format!("{SVG_OPEN}<rect fill='u\\72l(https://evil.test)'/></svg>"),
+        format!("{SVG_OPEN}<style>rect{{fill:url(https://evil.test)}}</style></svg>"),
+        format!("{SVG_OPEN}<rect style='fill:red'/></svg>"),
+        format!("{SVG_OPEN}<a href='javascript:x()'><rect/></a></svg>"),
+        format!("{SVG_OPEN}<animate attributeName='href'/></svg>"),
+        format!("{SVG_OPEN}<ScRiPt>x()</ScRiPt></svg>"),
+        "<!DOCTYPE svg [<!ENTITY e 'x'>]><svg xmlns='http://www.w3.org/2000/svg'/>".to_string(),
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect></svg>".to_string(),
+        format!("{SVG_OPEN}</svg><svg/>"),
+        format!("{SVG_OPEN}<g><rect/></g></g></svg>"),
+        format!("{SVG_OPEN}<g></rect></svg>"),
+        format!("{SVG_OPEN}<rect width='1' width='2'/></svg>"),
+        "<?xml version='1.0' encoding='UTF-16'?><svg xmlns='http://www.w3.org/2000/svg'/>"
+            .to_string(),
+        format!("{SVG_OPEN}{}</svg>", "<use href='#a'/>".repeat(33)),
+    ];
+    for svg in hostile {
+        for own in [true, false] {
+            assert_eq!(
+                call(own, svg.clone()).await,
+                StatusCode::BAD_REQUEST,
+                "{svg}"
+            );
+        }
+    }
+    let fine = format!(
+        "{SVG_OPEN}<defs><linearGradient id='g'><stop offset='0' stop-color='#fff'/></linearGradient></defs><circle cx='4' cy='4' r='3' fill='url(#g)'/><use href='#g'/><title>Ada &amp; co</title></svg>"
+    );
+    let limit = format!("{SVG_OPEN}{}</svg>", "<use href='#a'/>".repeat(32));
+    assert_eq!(call(false, limit).await, StatusCode::NO_CONTENT);
+    l.exec("UPDATE auth.perm_agent_details SET updated_at = 0", &[])
+        .await;
+    let decl = format!("<?xml version='1.0' encoding='utf-8'?>{SVG_OPEN}</svg>");
+    assert_eq!(call(false, decl).await, StatusCode::NO_CONTENT);
+    assert_eq!(call(false, fine.clone()).await, StatusCode::NO_CONTENT);
+    l.exec("UPDATE auth.perm_agent_details SET updated_at = 0", &[])
+        .await;
+    assert_eq!(call(true, fine).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn an_agents_own_avatar_changes_are_rate_limited_and_never_clobber_other_details() {
+    let l = console_lab().await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let token = l.token(&ada.did, &ada.key).await;
+    let png = data_url(
+        "image/png",
+        &[b"\x89PNG\r\n\x1a\n".as_slice(), &[0u8; 8]].concat(),
+    );
+    let own = |method: &'static str, body: Option<Value>| {
+        let (l, token) = (&l, token.clone());
+        async move {
+            l.call(method, "/api/agents/me/avatar", Auth::Bearer(&token), body)
+                .await
+                .status
+        }
+    };
+    let edit = l
+        .call(
+            "PUT",
+            &format!("{BASE}/agents/{}", ada.id),
+            Auth::Session(OWNER),
+            Some(json!({ "role": "reviewer" })),
+        )
+        .await;
+    assert_eq!(edit.status, StatusCode::OK, "{:?}", edit.body);
+    l.exec("UPDATE auth.perm_agent_details SET updated_at = 0", &[])
+        .await;
+
+    assert_eq!(
+        own("PUT", Some(json!({ "data_url": png }))).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        own("DELETE", None).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a second change inside ten seconds"
+    );
+    let shown = get(&l, OWNER, &format!("/agents/{}", ada.id)).await.body;
+    assert_eq!(shown["avatar"], png, "the refused clear changed nothing");
+    assert_eq!(
+        shown["role"], "reviewer",
+        "the avatar write left the role alone"
+    );
+    let perm = l.ctx.console.as_ref().unwrap().perm().unwrap();
+    let held = perm
+        .set_agent_avatar(OWNER, &ada.id, None, 1.0, 0.0)
+        .await
+        .unwrap();
+    assert!(!held, "the write is conditional on the row's last change");
+    assert_eq!(
+        get(&l, OWNER, &format!("/agents/{}", ada.id)).await.body["avatar"],
+        png
+    );
+    l.exec("UPDATE auth.perm_agent_details SET updated_at = 0", &[])
+        .await;
+    assert_eq!(own("DELETE", None).await, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_revoked_agent_or_a_suspended_tenant_cannot_use_the_self_route() {
+    let l = console_lab().await;
+    let png = data_url(
+        "image/png",
+        &[b"\x89PNG\r\n\x1a\n".as_slice(), &[0u8; 8]].concat(),
+    );
+    let put = |token: String| {
+        let (l, png) = (&l, png.clone());
+        async move {
+            l.call(
+                "PUT",
+                "/api/agents/me/avatar",
+                Auth::Bearer(&token),
+                Some(json!({ "data_url": png })),
+            )
+            .await
+            .status
+        }
+    };
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let token = l.token(&ada.did, &ada.key).await;
+    let revoked = l
+        .call(
+            "POST",
+            &format!("/api/agent-instances/{}/status", ada.id),
+            Auth::Session(OWNER),
+            Some(json!({ "status": "revoked" })),
+        )
+        .await;
+    assert_eq!(revoked.status, StatusCode::OK);
+    let status = put(token).await;
+    assert!(
+        matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+        "revoked agent got {status}"
+    );
+
+    let bob = l.agent(STRANGER, "bob", 2).await;
+    let token = l.token(&bob.did, &bob.key).await;
+    l.exec(
+        "INSERT INTO auth.tenant_state (tenant_id, status, delete_after, requested_by, updated_at) VALUES (?, 'pending_deletion', 9999999999, 'x', 1)",
+        &[STRANGER],
+    )
+    .await;
+    let status = put(token).await;
+    assert!(
+        matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+        "agent of a suspended tenant got {status}"
+    );
+}
+
+#[tokio::test]
 async fn key_rotation_and_revocation_reach_the_audit_feed_with_the_user() {
     let l = console_lab().await;
     let a = l.agent(OWNER, "ada", 1).await;

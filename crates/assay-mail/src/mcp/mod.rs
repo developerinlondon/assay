@@ -21,6 +21,7 @@ use crate::principal::{Principal, PrincipalKind};
 use crate::types::MailCtx;
 
 mod admin_tools;
+mod avatar_tools;
 mod endpoint_tools;
 mod files;
 mod grant_tools;

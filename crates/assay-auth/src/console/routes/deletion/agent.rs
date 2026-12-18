@@ -129,31 +129,74 @@ async fn confirm_inner(
                 "only a revoked agent can be removed; revoke it first",
             )
         })?;
-    crate::agent_lifecycle::record_event(
+    let cleanup = after_removal(
+        ctx,
         store.as_ref(),
-        &removed,
-        "agent.removed",
+        &owner.tenant_id,
         &owner.actor(),
-        json!({}),
+        &removed,
     )
-    .await;
+    .await?;
+    Ok(
+        Json(json!({ "did": removed.did, "status": removed.status, "data_cleanup": cleanup }))
+            .into_response(),
+    )
+}
+
+/// Everything that follows a tombstoned agent: the event, its role, its
+/// reports, and its data. `"done"` or `"pending"` for the data cleanup,
+/// which is retried hourly.
+async fn after_removal(
+    ctx: &AuthCtx,
+    store: &dyn crate::store::AgentIdentityStore,
+    tenant: &str,
+    actor: &str,
+    removed: &crate::store::AgentInstance,
+) -> Result<&'static str, Box<Response>> {
+    crate::agent_lifecycle::record_event(store, removed, "agent.removed", actor, json!({})).await;
     console_store(ctx)?
-        .delete_member(&owner.tenant_id, &removed.did)
+        .delete_member(tenant, &removed.did)
         .await
         .map_err(|e| internal("drop agent role", e))?;
-    crate::console::routes::perm::reports::reparent_on_removal(ctx, &owner.tenant_id, &removed.did)
-        .await?;
-    let cleanup = match clean_up(ctx, store.as_ref(), &removed).await {
+    crate::console::routes::perm::reports::reparent_on_removal(ctx, tenant, &removed.did).await?;
+    Ok(match clean_up(ctx, store, removed).await {
         Ok(()) => "done",
         Err(e) => {
             tracing::warn!(?e, did = %removed.did, "agent data cleanup failed; retried hourly");
             "pending"
         }
-    };
-    Ok(
-        Json(json!({ "did": removed.did, "status": removed.status, "data_cleanup": cleanup }))
-            .into_response(),
-    )
+    })
+}
+
+/// Operator purge: revoke and tombstone every agent the tenant still
+/// holds, so their grants and data go too. Returns how many were removed.
+pub(crate) async fn remove_all_agents(ctx: &AuthCtx, tenant: &str) -> anyhow::Result<usize> {
+    let flat = |r: Box<Response>| anyhow::anyhow!("remove agents of {tenant}: {}", r.status());
+    super::super::tenant::danger::revoke_agents(ctx, tenant)
+        .await
+        .map_err(flat)?;
+    let store = crate::agent_identity::identity_store(ctx).map_err(flat)?;
+    let mut removed_count = 0;
+    let console = crate::console::routes::console_store(ctx).map_err(flat)?;
+    for i in store.list_instances(tenant, None).await? {
+        let removed = if i.status == "removed" {
+            // A rerun after a crash between the tombstone and its follow-up.
+            if console.get_member(tenant, &i.did).await?.is_none() {
+                continue;
+            }
+            i
+        } else {
+            match store.remove_instance(tenant, &i.id, now_secs()).await? {
+                Some(removed) => removed,
+                None => continue,
+            }
+        };
+        after_removal(ctx, store.as_ref(), tenant, "operator", &removed)
+            .await
+            .map_err(flat)?;
+        removed_count += 1;
+    }
+    Ok(removed_count)
 }
 
 const DATA_PURGED: &str = "agent.data_purged";

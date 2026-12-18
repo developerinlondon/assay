@@ -266,23 +266,25 @@ Prefer `--squash` over `--merge` so `main` history stays one-commit-per-PR and g
 CI is the OneDev `ci` job on agentgit.org (`.onedev-buildspec.yml`); the GitHub repository is a
 read-only mirror with no CI workflow. The job runs on every pull-request update against a merge
 preview of the PR and `main`, and again on `main` after the merge. Occasionally the merge commit
-behaves differently than the preview (a concurrent merge, upstream drift): confirm the `ci` build
-of the merge commit on `main` is green on agentgit.org before anything downstream (tag push,
-release workflow, deploy).
+behaves differently than the preview (a concurrent merge, upstream drift): confirm the `ci` build of
+the merge commit on `main` is green on agentgit.org before anything downstream (tag push, release
+workflow, deploy).
 
-Other jobs run only when a change touches their paths (`.onedev-buildspec.yml` itself triggers all of them):
+Other jobs run only when a change touches their paths (`.onedev-buildspec.yml` itself triggers all
+of them):
 
-| Job | Paths | Also on `main` |
-| --- | --- | --- |
-| `workflow-lint` (actionlint) | `.github/**` | no |
-| `extension-tests` (vitest) | `openclaw-extension/**` | no |
-| `semver-checks` | `crates/**`, `Cargo.*`, `rust-toolchain.toml` | yes |
-| `site-build`: runs `site/build.lua` with the released `assay` pinned in the buildspec (bump the pin when `build.lua` needs a newer runtime) | `site/**`, `examples/**`, CHANGELOG, `llms.txt` | no |
-| `integration`: one build of `assay` (release) and `assay-engine` (server profile), then engine-lua, sysops-smoke, dashboard-e2e, engine-e2e, sysops-e2e, and the README/AGENTS.md sync check | engine, auth, workflow, dashboard, `crates/assay/**`, `libs/**`, `Cargo.*`, toolchain, plus what the sync check reads or compares: README, AGENTS, `docs/modules/**`, `site/build.lua` | yes |
+| Job                                                                                                                                                                                          | Paths                                                                                                                                                                                  | Also on `main` |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `workflow-lint` (actionlint)                                                                                                                                                                 | `.github/**`                                                                                                                                                                           | no             |
+| `extension-tests` (vitest)                                                                                                                                                                   | `openclaw-extension/**`                                                                                                                                                                | no             |
+| `semver-checks`                                                                                                                                                                              | `crates/**`, `Cargo.*`, `rust-toolchain.toml`                                                                                                                                          | yes            |
+| `site-build`: runs `site/build.lua` with the released `assay` pinned in the buildspec (bump the pin when `build.lua` needs a newer runtime)                                                  | `site/**`, `examples/**`, CHANGELOG, `llms.txt`                                                                                                                                        | no             |
+| `integration`: one build of `assay` (release) and `assay-engine` (server profile), then engine-lua, sysops-smoke, dashboard-e2e, engine-e2e, sysops-e2e, and the README/AGENTS.md sync check | engine, auth, workflow, dashboard, `crates/assay/**`, `libs/**`, `Cargo.*`, toolchain, plus what the sync check reads or compares: README, AGENTS, `docs/modules/**`, `site/build.lua` | yes            |
 
 OneDev reads `@name@` in any buildspec string as a variable, so a literal `@` (an image digest) is
 written `@@`. A spec that fails validation fires no build at all and shows no error, so
-`scripts/check-buildspec.py` validates it locally; `.githooks/pre-push` runs it on the pushed commit whenever a push changes the spec (tests: `scripts/check-buildspec.test.sh`).
+`scripts/check-buildspec.py` validates it locally; `.githooks/pre-push` runs it on the pushed commit
+whenever a push changes the spec (tests: `scripts/check-buildspec.test.sh`).
 
 Nothing builds macOS before a release: `release.yml` builds `aarch64-apple-darwin`, so a macOS-only
 break first shows up at release time.

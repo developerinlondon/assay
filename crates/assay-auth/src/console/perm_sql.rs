@@ -256,6 +256,33 @@ macro_rules! perm_store_impl {
                 Ok(())
             }
 
+            async fn set_agent_avatar(
+                &self,
+                tenant_id: &str,
+                instance_id: &str,
+                avatar: Option<&str>,
+                updated_at: f64,
+                not_after: f64,
+            ) -> Result<bool> {
+                let done = sqlx::query(&$conv(
+                    "INSERT INTO auth.perm_agent_details
+                         (instance_id, tenant_id, avatar, updated_at)
+                     VALUES (?, ?, ?, ?)
+                     ON CONFLICT (instance_id) DO UPDATE
+                         SET avatar = excluded.avatar, updated_at = excluded.updated_at
+                         WHERE perm_agent_details.updated_at <= ?",
+                ))
+                .bind(instance_id)
+                .bind(tenant_id)
+                .bind(avatar)
+                .bind(updated_at)
+                .bind(not_after)
+                .execute(&self.pool)
+                .await
+                .context("auth.perm_agent_details avatar")?;
+                Ok(done.rows_affected() > 0)
+            }
+
             async fn list_reports_to(&self, tenant_id: &str) -> Result<Vec<(String, String)>> {
                 use sqlx::Row;
                 let rows = sqlx::query(&$conv(

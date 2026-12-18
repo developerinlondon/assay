@@ -6,9 +6,9 @@ tagline: SEC EDGAR — US public-company registry, filings and full-text search
 ## assay.edgar
 
 The SEC's EDGAR system: the full registered-ticker table, per-company submissions (SIC code,
-tickers, exchanges, addresses, recent filings), and full-text search over filings. Free, but
-the SEC's fair-access policy requires an identifying `User-Agent` — the client refuses to
-construct without one. Records carry provenance (`provider = "registry:edgar"`).
+tickers, exchanges, addresses, recent filings), and full-text search over filings. Free, but the
+SEC's fair-access policy requires an identifying `User-Agent` — the client refuses to construct
+without one. Records carry provenance (`provider = "registry:edgar"`).
 
 ### Client
 
@@ -33,5 +33,5 @@ local docs = c:fulltext("supply chain", { forms = "10-K" })  -- filing search hi
 ```
 
 `submissions` pads the CIK to EDGAR's ten-digit form for you. `fulltext` accepts `forms`
-(comma-separated form types) and `date_range`. Only companies that file with the SEC appear —
-EDGAR is the *public-company* half of the US market; state registries cover the rest.
+(comma-separated form types) and `date_range`. Only companies that file with the SEC appear — EDGAR
+is the _public-company_ half of the US market; state registries cover the rest.

@@ -290,8 +290,8 @@ A config file returns `{ agents = { entry, ... } }`. The webhook transport POSTs
 writes that same JSON to a request file and runs the entry's `command` string, with `{request_file}`
 and `{reply_path}` placeholders substituted (shell-quoted) — for agents that are local CLIs rather
 than webhooks. Sync replies then read the command's stdout; file replies read the reply file as
-usual. A command that exits nonzero fails the ask with `command_error`. Secret
-references look like `{ env = "MY_TOKEN" }`, `{ file = "/path/to/token" }`, or
+usual. A command that exits nonzero fails the ask with `command_error`. Secret references look like
+`{ env = "MY_TOKEN" }`, `{ file = "/path/to/token" }`, or
 `{ vault = { addr = ..., token_file = ..., mount = "secrets", path = "bots/mybot" }, field = "url" }`.
 Scripts can register or override entries for one session with `agents.register(entry)` or
 `agents.catalog.load({ entries = { ... } })`. Failures return coded errors (`unknown_agent`,

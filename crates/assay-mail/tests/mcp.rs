@@ -344,6 +344,8 @@ async fn legacy_clients_initialize_and_list_seven_tools() {
             "upload_complete",
             "set_delivery_endpoint",
             "get_delivery_endpoint",
+            "set_avatar",
+            "clear_avatar",
             "grants_describe",
             "grants_list",
             "access_check",
@@ -714,4 +716,61 @@ async fn bad_arguments_are_tool_errors_and_unknown_tools_protocol_errors() {
         )
         .await;
     assert_eq!(tool_error(&not_mine)["status"], 404);
+}
+
+#[tokio::test]
+async fn an_mcp_agent_sets_and_clears_only_its_own_avatar() {
+    let l = lab().await;
+    let avatars = || async {
+        let perm = l.world.auth.console.as_ref().unwrap().perm().unwrap();
+        let rows = perm.list_agent_details("usr_a").await.unwrap();
+        rows.into_iter()
+            .map(|d| (d.instance_id, d.avatar))
+            .collect::<Vec<_>>()
+    };
+    let png = format!(
+        "data:image/png;base64,{}",
+        data_encoding::BASE64.encode(b"\x89PNG\r\n\x1a\n0000")
+    );
+    let t = &l.agent.token;
+
+    let set = l
+        .world
+        .tool(t, "set_avatar", json!({ "data_url": png }))
+        .await;
+    assert_eq!(set["isError"], false, "{set}");
+    assert_eq!(set["structuredContent"]["avatar_set"], true);
+    let with: Vec<_> = avatars()
+        .await
+        .into_iter()
+        .filter(|(_, a)| a.is_some())
+        .collect();
+    assert_eq!(with.len(), 1, "only the caller gained an avatar");
+    assert_eq!(with[0].1.as_deref(), Some(png.as_str()));
+
+    let bad = l
+        .world
+        .tool(
+            t,
+            "set_avatar",
+            json!({ "data_url": "data:image/png;base64,AAAA" }),
+        )
+        .await;
+    assert_eq!(bad["isError"], true);
+    let named = l
+        .world
+        .tool(t, "set_avatar", json!({ "data_url": png, "did": l.paul }))
+        .await;
+    assert_eq!(named["isError"], true, "no way to name another agent");
+
+    let quick = l.world.tool(t, "clear_avatar", json!({})).await;
+    assert_eq!(quick["isError"], true, "a second change inside ten seconds");
+    let perm = l.world.auth.console.as_ref().unwrap().perm().unwrap();
+    for mut d in perm.list_agent_details("usr_a").await.unwrap() {
+        d.updated_at = 0.0;
+        perm.put_agent_details(&d).await.unwrap();
+    }
+    let cleared = l.world.tool(t, "clear_avatar", json!({})).await;
+    assert_eq!(cleared["isError"], false, "{cleared}");
+    assert!(avatars().await.iter().all(|(_, a)| a.is_none()));
 }
