@@ -27,6 +27,11 @@ async fn propose(l: &Lab, user: &str, org: &str, peer: &str, who: &str) -> Reply
     .await
 }
 
+async fn unlink(l: &Lab, user: &str, org: &str, peer: &str) -> Reply {
+    let path = format!("/api/org-links/{peer}");
+    as_in(l, user, org, "DELETE", &path, None).await
+}
+
 async fn links(l: &Lab, user: &str, org: &str) -> Value {
     let r = as_in(l, user, org, "GET", "/api/org-links", None).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
@@ -87,37 +92,16 @@ async fn a_link_needs_both_sides(pg: bool) {
     assert!(link_with(&links(&l, THIRD, &acme).await, &beta).is_some());
     let r = propose(&l, THIRD, &acme, &beta, "agents").await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "a member edits terms");
-    let r = as_in(
-        &l,
-        THIRD,
-        &acme,
-        "DELETE",
-        &format!("/api/org-links/{beta}"),
-        None,
-    )
-    .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "a member revokes");
+    assert_eq!(
+        unlink(&l, THIRD, &acme, &beta).await.status,
+        StatusCode::FORBIDDEN,
+        "a member revokes"
+    );
 
-    let r = as_in(
-        &l,
-        OWNER,
-        &acme,
-        "DELETE",
-        &format!("/api/org-links/{beta}"),
-        None,
-    )
-    .await;
+    let r = unlink(&l, OWNER, &acme, &beta).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT);
     assert!(link_with(&links(&l, STRANGER, &beta).await, &acme).is_none());
-    let r = as_in(
-        &l,
-        OWNER,
-        &acme,
-        "DELETE",
-        &format!("/api/org-links/{beta}"),
-        None,
-    )
-    .await;
+    let r = unlink(&l, OWNER, &acme, &beta).await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
 
     for (peer, who, status) in [
@@ -333,7 +317,7 @@ async fn resolve(l: &Lab, did: &str) -> (StatusCode, Vec<u8>) {
     )
 }
 
-async fn did_document(l: &Lab, did: &str) -> Value {
+pub(super) async fn did_document(l: &Lab, did: &str) -> Value {
     let (status, body) = resolve(l, did).await;
     assert_eq!(status, StatusCode::OK);
     serde_json::from_slice(&body).unwrap()

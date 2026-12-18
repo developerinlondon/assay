@@ -1,15 +1,12 @@
 //! Orgs: a user creates any number of them and owns each, nobody outside
-//! one can see or act in it, the last owner stays, and the V27 migration
+//! one can see or act in it, the last owner stays, and the V28 migration
 //! gives every existing user an explicit founder Org.
 
-use super::lab::{self, Auth, Lab, OWNER, Reply, STRANGER, TestState};
+use super::lab::{self, Auth, Lab, OWNER, Reply, STRANGER};
 use super::{THIRD, as_in, with_third, with_third_on};
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::Row;
-use tower::ServiceExt;
 
 pub(super) async fn create(l: &Lab, user: &str, name: &str) -> String {
     let r = l
@@ -526,26 +523,8 @@ async fn an_agent_lives_under_an_org_and_the_org_did_resolves() {
     );
     assert_eq!(find(&orgs(&l, OWNER, None).await, &org)["agent_count"], 1);
 
-    let publisher = Router::new()
-        .nest(
-            "/pub",
-            assay_auth::agent_identity::publisher_router::<TestState>(),
-        )
-        .with_state(TestState {
-            auth: l.ctx.clone(),
-        });
-    let resp = publisher
-        .oneshot(
-            Request::get(format!("/pub/{org}/did.json"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let doc: Value =
-        serde_json::from_slice(&to_bytes(resp.into_body(), 1 << 20).await.unwrap()).unwrap();
-    assert_eq!(doc["id"], format!("did:web:agentid.rs:{org}"));
+    let did = format!("did:web:agentid.rs:{org}");
+    assert_eq!(super::org_screens::did_document(&l, &did).await["id"], did);
 }
 
 #[tokio::test]

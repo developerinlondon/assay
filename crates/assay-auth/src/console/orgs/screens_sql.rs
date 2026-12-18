@@ -466,14 +466,10 @@ macro_rules! org_screens_impl {
 mod pg {
     use super::*;
 
-    fn numbered(sql: &str) -> String {
-        crate::store::numbered(sql)
-    }
-
     org_screens_impl!(
         crate::console::PostgresConsoleStore,
         sqlx::postgres::PgRow,
-        numbered
+        crate::store::numbered
     );
 }
 
@@ -481,13 +477,9 @@ mod pg {
 mod sqlite {
     use super::*;
 
-    fn verbatim(sql: &str) -> String {
-        sql.to_string()
-    }
-
     org_screens_impl!(
         crate::console::SqliteConsoleStore,
         sqlx::sqlite::SqliteRow,
-        verbatim
+        str::to_string
     );
 }
