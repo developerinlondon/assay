@@ -5,6 +5,7 @@
 //! DID and registered public key. Owner scope comes only from the
 //! verified caller — never a request parameter.
 
+use crate::console::orgs::OrgStore;
 use std::sync::Arc;
 
 use axum::Router;
@@ -42,7 +43,7 @@ fn mint_slug() -> String {
         .collect()
 }
 
-fn agent_did(tenant_id: &str, slug: &str) -> String {
+pub(crate) fn agent_did(tenant_id: &str, slug: &str) -> String {
     format!("did:web:{AGENT_DID_DOMAIN}:{tenant_id}:{slug}")
 }
 
@@ -312,7 +313,7 @@ async fn stamp_instance(
         &body.public_key,
         crate::store::CUSTODY_CLIENT,
         &user,
-        epoch,
+        Some(epoch),
     )
     .await
     {
@@ -325,9 +326,21 @@ async fn stamp_instance(
     }
 }
 
+/// Insert `instance`, checking the enroller's `auth_epoch` when it has one.
+pub(crate) async fn create_instance_as(
+    store: &dyn AgentIdentityStore,
+    instance: &AgentInstance,
+    epoch: Option<i64>,
+) -> anyhow::Result<bool> {
+    match epoch {
+        Some(epoch) => store.create_instance_at_epoch(instance, epoch).await,
+        None => store.create_instance(instance).await.map(|()| true),
+    }
+}
+
 /// Insert a new active instance under a freshly minted slug, retrying on
 /// the (rare) slug collision. `None` when the enroller's `auth_epoch` is no
-/// longer `epoch`.
+/// longer `epoch`; an agent enroller has no epoch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_instance_with_fresh_slug(
     store: &dyn AgentIdentityStore,
@@ -337,7 +350,7 @@ pub(crate) async fn create_instance_with_fresh_slug(
     public_key: &str,
     custody: &str,
     enrolled_by: &str,
-    epoch: i64,
+    epoch: Option<i64>,
 ) -> anyhow::Result<Option<AgentInstance>> {
     let mut last_err = String::new();
     for _ in 0..5 {
@@ -360,7 +373,7 @@ pub(crate) async fn create_instance_with_fresh_slug(
             enrolled_by: Some(enrolled_by.to_string()),
             created_at: now_secs(),
         };
-        match store.create_instance_at_epoch(&instance, epoch).await {
+        match create_instance_as(store, &instance, epoch).await {
             Ok(created) => return Ok(created.then_some(instance)),
             Err(e) => {
                 last_err = format!("{e}");
@@ -691,7 +704,16 @@ async fn did_document_handler(
         Ok(doc) => Json(doc).into_response(),
         Err(r) if r.status() == StatusCode::NOT_FOUND => {
             match resolve_human_did_document(ctx.users.as_ref(), &tenant, &slug).await {
-                Some(doc) => Json(doc).into_response(),
+                Some(mut doc) => {
+                    if let Some(console) = ctx.console.as_ref()
+                        && let Some(orgs) =
+                            crate::console::orgs::screens::member_of(console.as_ref(), &tenant)
+                                .await
+                    {
+                        doc["memberOf"] = json!(orgs);
+                    }
+                    Json(doc).into_response()
+                }
                 None => *r,
             }
         }
@@ -749,9 +771,31 @@ async fn tenant_did_document_handler(
     Path(tenant): Path<String>,
 ) -> Response {
     match ctx.users.get_user_by_id(&tenant).await {
-        Ok(Some(user)) => Json(tenant_did_document(&user)).into_response(),
-        _ => *err(StatusCode::NOT_FOUND, "not found"),
+        Ok(Some(user)) => return Json(tenant_did_document(&user)).into_response(),
+        Ok(None) => {}
+        Err(_) => return *err(StatusCode::NOT_FOUND, "not found"),
     }
+    let org = match ctx.console.as_ref() {
+        Some(store) => store.get_org(&tenant).await.ok().flatten(),
+        None => None,
+    };
+    match org {
+        Some(org) => Json(org_did_document(&org)).into_response(),
+        None => *err(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+fn org_did_document(org: &crate::console::orgs::Org) -> Value {
+    json!({
+        "@context": ["https://www.w3.org/ns/did/v1"],
+        "id": org.did,
+        "service": [{
+            "id": format!("{}#agentid", org.did),
+            "type": "AgentIDTenantService",
+            "serviceEndpoint": format!("https://{AGENT_DID_DOMAIN}/{}", org.tenant_id),
+            "agentDidNamespace": format!("{}:", org.did),
+        }],
+    })
 }
 
 #[cfg(test)]

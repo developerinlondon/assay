@@ -18,6 +18,9 @@
 
 pub mod client_ip;
 pub mod login_guard;
+#[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
+pub(crate) mod reauth;
+pub mod recent;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -281,12 +284,8 @@ async fn login_post(
 ) -> Response {
     let address = ctx.login_guard.client_ip().resolve(&headers, &peer);
     let keys = login_guard::LoginKeys::new(&body.email, address);
-    match ctx.login_guard.verdict(&keys) {
-        login_guard::Verdict::Proceed => {}
-        login_guard::Verdict::Slow(pause) => {
-            ctx.login_guard.pause(pause).await;
-        }
-        login_guard::Verdict::Refuse(wait) => return too_many_attempts(wait),
+    if let Some(refused) = admit(&ctx, &keys).await {
+        return refused;
     }
     let (user, epoch) = match verify_password(&ctx, &body).await {
         Ok(Some(verified)) => verified,
@@ -305,6 +304,18 @@ async fn login_post(
         (crate::console::devices::METHOD_PASSWORD, &headers),
     )
     .await
+}
+
+/// `Some` refusal when `keys` has failed too often; a slowed caller waits here.
+async fn admit(ctx: &AuthCtx, keys: &login_guard::LoginKeys) -> Option<Response> {
+    match ctx.login_guard.verdict(keys) {
+        login_guard::Verdict::Proceed => None,
+        login_guard::Verdict::Slow(pause) => {
+            ctx.login_guard.pause(pause).await;
+            None
+        }
+        login_guard::Verdict::Refuse(wait) => Some(too_many_attempts(wait)),
+    }
 }
 
 /// The account and its `auth_epoch` as read before the password was
@@ -734,6 +745,11 @@ async fn password_set(
             Ok(found) => found,
             Err(resp) => return resp,
         };
+        if let Err(resp) =
+            recent::require(&ctx, parse_cookie(&headers, SESSION_COOKIE).as_deref()).await
+        {
+            return resp;
+        }
         if body.password.len() < 10 {
             return bad_request("password must be at least 10 characters");
         }
@@ -785,6 +801,11 @@ async fn passkey_register_start(
         Err(resp) => return resp,
     };
     if let Some(resp) = reject_foreign_user_id(body.user_id.as_deref(), &user) {
+        return resp;
+    }
+    if let Err(resp) =
+        recent::require(&ctx, parse_cookie(&headers, SESSION_COOKIE).as_deref()).await
+    {
         return resp;
     }
     let Some(mgr) = ctx.passkeys.as_ref() else {
@@ -952,37 +973,52 @@ async fn passkey_auth_finish(
     headers: HeaderMap,
     Json(body): Json<PasskeyAuthFinishBody>,
 ) -> Response {
-    let Some(mgr) = ctx.passkeys.as_ref() else {
-        return svc_unavailable("passkey manager not configured");
+    let (user_id, epoch) = match verify_assertion(&ctx, &body.nonce, body.response).await {
+        Ok(verified) => verified,
+        Err(resp) => return resp,
     };
-    let (bound_user, state) = match mgr.take_ceremony(&body.nonce).await {
+    mint_passkey_session(&ctx, &headers, &user_id, epoch).await
+}
+
+/// The user a passkey assertion proves, and their `auth_epoch` as read
+/// before it was checked. The ceremony is spent either way.
+async fn verify_assertion(
+    ctx: &AuthCtx,
+    nonce: &str,
+    response: serde_json::Value,
+) -> std::result::Result<(String, i64), Response> {
+    let Some(mgr) = ctx.passkeys.as_ref() else {
+        return Err(svc_unavailable("passkey manager not configured"));
+    };
+    let (bound_user, state) = match mgr.take_ceremony(nonce).await {
         Ok(Some(Ceremony {
             user_id,
             state: CeremonyState::Auth(state),
         })) => (user_id, state),
-        Ok(_) => return invalid_ceremony(),
-        Err(e) => return ceremony_store_error(&e),
+        Ok(_) => return Err(invalid_ceremony()),
+        Err(e) => return Err(ceremony_store_error(&e)),
     };
     let epoch = match ctx.users.auth_epoch(&bound_user).await {
         Ok(Some(epoch)) => epoch,
-        Ok(None) => return unauthorized("unknown credential"),
-        Err(e) => return server_error(&format!("read auth epoch: {e}")),
+        Ok(None) => return Err(unauthorized("unknown credential")),
+        Err(e) => return Err(server_error(&format!("read auth epoch: {e}"))),
     };
-    let response: webauthn_rs::prelude::PublicKeyCredential =
-        match serde_json::from_value(body.response) {
-            Ok(r) => r,
-            Err(e) => return bad_request(&format!("decode response: {e}")),
-        };
+    let response: webauthn_rs::prelude::PublicKeyCredential = match serde_json::from_value(response)
+    {
+        Ok(r) => r,
+        Err(e) => return Err(bad_request(&format!("decode response: {e}"))),
+    };
     // Verify the assertion. The library enforces the sign-counter here:
     // the in-progress state was built from the server-resolved stored
     // `Passkey` carrying its persisted counter, so a regression (clone /
     // replay) surfaces as an error and this fails closed.
     let result = match mgr.finish_authentication(&state, &response) {
         Ok(r) => r,
-        Err(e) => return unauthorized(&format!("finish_authentication: {e}")),
+        Err(e) => return Err(unauthorized(&format!("finish_authentication: {e}"))),
     };
 
-    finish_passkey_session(&ctx, &headers, &bound_user, epoch, &result).await
+    let user_id = confirm_passkey(ctx, &bound_user, &result).await?;
+    Ok((user_id, epoch))
 }
 
 /// Start a sign-in that names no account; the browser offers the passkeys
@@ -1055,29 +1091,30 @@ async fn passkey_login_finish(
         Ok(r) => r,
         Err(e) => return unauthorized(&format!("finish_discoverable_authentication: {e}")),
     };
-    finish_passkey_session(&ctx, &headers, &user_id, epoch, &result).await
+    if let Err(resp) = confirm_passkey(&ctx, &user_id, &result).await {
+        return resp;
+    }
+    mint_passkey_session(&ctx, &headers, &user_id, epoch).await
 }
 
-/// Everything after a verified assertion: resolve the credential's owner,
-/// persist the sign-counter bump, and mint the session. `expected_user` is
-/// the account the ceremony was bound to, when there was one.
-async fn finish_passkey_session(
+/// Everything after a verified assertion bar the session: resolve the
+/// credential's owner, check it is `expected_user`, and persist the
+/// sign-counter bump. Returns the owner.
+async fn confirm_passkey(
     ctx: &AuthCtx,
-    headers: &HeaderMap,
     expected_user: &str,
-    epoch: i64,
     result: &webauthn_rs::prelude::AuthenticationResult,
-) -> Response {
+) -> std::result::Result<String, Response> {
     // Resolve the owning user from the credential the authenticator
     // asserted — server-side, never from the client.
     let cred_id = result.cred_id().as_ref().to_vec();
     let (user_id, stored_cred) = match ctx.users.get_passkey(&cred_id).await {
         Ok(Some(pair)) => pair,
-        Ok(None) => return unauthorized("unknown credential"),
-        Err(e) => return server_error(&format!("get passkey: {e}")),
+        Ok(None) => return Err(unauthorized("unknown credential")),
+        Err(e) => return Err(server_error(&format!("get passkey: {e}"))),
     };
     if user_id != expected_user {
-        return unauthorized("unknown credential");
+        return Err(unauthorized("unknown credential"));
     }
 
     // Persist the sign-counter bump (+ backup-state) so the NEXT
@@ -1093,7 +1130,7 @@ async fn finish_passkey_session(
     // write, which is exactly when clone detection depends on it.
     let mut passkey = match crate::passkey::cred_to_passkey(&stored_cred) {
         Ok(p) => p,
-        Err(e) => return server_error(&format!("rebuild stored passkey: {e}")),
+        Err(e) => return Err(server_error(&format!("rebuild stored passkey: {e}"))),
     };
     if result.needs_update() {
         match crate::passkey::apply_auth_update(&mut passkey, result) {
@@ -1103,22 +1140,31 @@ async fn finish_passkey_session(
                     .update_passkey_counter(&cred_id, result.counter(), &blob)
                     .await
                 {
-                    return server_error(&format!("persist sign counter: {e}"));
+                    return Err(server_error(&format!("persist sign counter: {e}")));
                 }
             }
-            Err(e) => return server_error(&format!("apply auth update: {e}")),
+            Err(e) => return Err(server_error(&format!("apply auth update: {e}"))),
         }
     }
 
-    // Mint a real authenticated session — identical to the password
-    // login path. This is what actually logs the user in.
-    let email = match ctx.users.get_user_by_id(&user_id).await {
+    Ok(user_id)
+}
+
+/// Mint a real authenticated session — identical to the password login
+/// path. This is what actually logs the user in.
+async fn mint_passkey_session(
+    ctx: &AuthCtx,
+    headers: &HeaderMap,
+    user_id: &str,
+    epoch: i64,
+) -> Response {
+    let email = match ctx.users.get_user_by_id(user_id).await {
         Ok(Some(u)) => u.email,
         _ => None,
     };
     mint_session_response(
         ctx,
-        &user_id,
+        user_id,
         email,
         Some(epoch),
         (crate::console::devices::METHOD_PASSKEY, headers),

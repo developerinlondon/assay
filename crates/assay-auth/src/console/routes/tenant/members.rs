@@ -2,6 +2,7 @@
 //! member; only an owner changes roles; the last owner can be neither
 //! demoted nor removed.
 
+use crate::console::orgs::OrgStore;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
@@ -14,6 +15,7 @@ use super::super::{
     Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::agent_lifecycle::proof::sha256_hex;
+use crate::console::orgs::{MAX_TITLE_CHARS, ORG_PREFIX};
 use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{ROLE_NONE, Role, effective_role, lifecycle_block, may_grant};
 use crate::console::tenancy_store::{Invite, Member, RoleChange};
@@ -58,7 +60,7 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .await
         .map_err(|e| internal("get founder", e))?
         .is_some();
-    if !founder_has_row {
+    if !founder_has_row && !owner.tenant_id.starts_with(ORG_PREFIX) {
         rows.insert(
             0,
             Member {
@@ -83,12 +85,17 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
             .get_user_by_id(&m.user_id)
             .await
             .map_err(|e| internal("look up member", e))?;
+        let title =
+            crate::console::orgs::member_title(store.as_ref(), &owner.tenant_id, &m.user_id)
+                .await
+                .map_err(|e| internal("member title", e))?;
         let mut row = json!({
             "user_id": m.user_id,
             "role": m.role,
             "email": user.as_ref().and_then(|u| u.email.clone()),
             "display_name": user.as_ref().and_then(|u| u.display_name.clone()),
             "founder": m.user_id == owner.tenant_id,
+            "title": title,
             "since": m.created_at,
             "photo": super::super::profile::photo_url(ctx, &m.user_id).await,
         });
@@ -388,7 +395,7 @@ async fn accept_inner(
 /// Change one member's role (`None` removes them) unless that would leave
 /// the tenant without an owner, then revoke the open invites they can no
 /// longer hand out.
-async fn keep_an_owner(
+pub(crate) async fn keep_an_owner(
     store: &dyn ConsoleStore,
     tenant: &str,
     user: &str,
@@ -441,22 +448,41 @@ pub struct RoleBody {
     pub role: String,
 }
 
+/// `PATCH /members/{id}`: the role, the title, or both.
+#[derive(Debug, Deserialize)]
+pub struct MemberPatch {
+    pub role: Option<String>,
+    /// `""` clears it.
+    pub title: Option<String>,
+}
+
 pub async fn change_role(
+    ctx: State<AuthCtx>,
+    keys: State<AdminApiKeys>,
+    headers: HeaderMap,
+    user_id: Path<String>,
+    Json(body): Json<RoleBody>,
+) -> Response {
+    let patch = MemberPatch {
+        role: Some(body.role),
+        title: None,
+    };
+    patch_member(ctx, keys, headers, user_id, Json(patch)).await
+}
+
+pub async fn patch_member(
     State(ctx): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
     headers: HeaderMap,
     Path(user_id): Path<String>,
-    Json(body): Json<RoleBody>,
+    Json(body): Json<MemberPatch>,
 ) -> Response {
     flatten(
         async {
-            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
-            let role = Role::parse(&body.role).ok_or_else(|| {
-                fail(
-                    StatusCode::BAD_REQUEST,
-                    "role must be member, admin or owner",
-                )
-            })?;
+            let owner = caller(&headers, &ctx, &keys, Access::Member).await?;
+            if body.role.is_some() && owner.role != Some(Role::Owner) {
+                return Err(fail(StatusCode::FORBIDDEN, "this needs the owner role"));
+            }
             let store = console_store(&ctx)?;
             let current = effective_role(store.as_ref(), &owner.tenant_id, &user_id)
                 .await
@@ -464,6 +490,22 @@ pub async fn change_role(
             if current.is_none() {
                 return Err(fail(StatusCode::NOT_FOUND, "not a member"));
             }
+            let title = match &body.title {
+                Some(t) => Some(set_title(&ctx, &owner, &user_id, t).await?),
+                None => None,
+            };
+            let Some(raw) = &body.role else {
+                return match title {
+                    Some(t) => Ok(Json(json!({ "user_id": user_id, "title": t })).into_response()),
+                    None => Err(fail(StatusCode::BAD_REQUEST, "nothing to change")),
+                };
+            };
+            let role = Role::parse(raw).ok_or_else(|| {
+                fail(
+                    StatusCode::BAD_REQUEST,
+                    "role must be member, admin or owner",
+                )
+            })?;
             keep_an_owner(
                 store.as_ref(),
                 &owner.tenant_id,
@@ -479,10 +521,65 @@ pub async fn change_role(
                 json!({ "role": role.as_str() }),
             )
             .await;
-            Ok(Json(json!({ "user_id": user_id, "role": role.as_str() })).into_response())
+            Ok(
+                Json(json!({ "user_id": user_id, "role": role.as_str(), "title": title }))
+                    .into_response(),
+            )
         }
         .await,
     )
+}
+
+/// Admins and owners title anyone in the Org; a member titles itself.
+async fn set_title(
+    ctx: &AuthCtx,
+    owner: &Caller,
+    user_id: &str,
+    raw: &str,
+) -> Result<Option<String>, Box<Response>> {
+    if user_id != owner.user_id && owner.role < Some(Role::Admin) {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "only an admin or owner titles another member",
+        ));
+    }
+    let title = raw.trim();
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(fail(
+            StatusCode::BAD_REQUEST,
+            "the title must be at most 60 characters",
+        ));
+    }
+    let title = (!title.is_empty()).then(|| title.to_string());
+    let store = console_store(ctx)?;
+    if owner.tenant_id == user_id
+        && store
+            .get_member(&owner.tenant_id, user_id)
+            .await
+            .map_err(|e| internal("get founder", e))?
+            .is_none()
+    {
+        store
+            .put_member(&owner.tenant_id, user_id, Role::Owner.as_str(), now_secs())
+            .await
+            .map_err(|e| internal("founder row", e))?;
+    }
+    let set = store
+        .set_member_title(&owner.tenant_id, user_id, title.as_deref(), now_secs())
+        .await
+        .map_err(|e| internal("set title", e))?;
+    if !set {
+        return Err(fail(StatusCode::NOT_FOUND, "not a member"));
+    }
+    member_event(
+        ctx,
+        owner,
+        "member.title",
+        user_id,
+        json!({ "title": title }),
+    )
+    .await;
+    Ok(title)
 }
 
 /// Owners remove anyone, admins remove members, and anyone may leave.

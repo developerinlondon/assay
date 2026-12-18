@@ -69,7 +69,11 @@ async fn validate(
             Ok(json!({ "to_user_id": to }))
         }
         DELETE => {
-            if owner.user_id != owner.tenant_id {
+            if owner.user_id != owner.tenant_id
+                && !owner
+                    .tenant_id
+                    .starts_with(crate::console::orgs::ORG_PREFIX)
+            {
                 return Err(fail(
                     StatusCode::FORBIDDEN,
                     "only the founder can delete a personal tenant",
@@ -96,7 +100,7 @@ pub async fn request(
     flatten(request_inner(&ctx, &keys, &headers, &action, body).await)
 }
 
-async fn request_inner(
+pub(crate) async fn request_inner(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     headers: &HeaderMap,

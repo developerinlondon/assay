@@ -34,6 +34,7 @@ impl PostgresUserStore {
 #[async_trait::async_trait]
 impl UserStore for PostgresUserStore {
     async fn create_user(&self, user: &User) -> Result<()> {
+        let mut tx = self.pool.begin().await.context("begin user insert")?;
         sqlx::query(
             "INSERT INTO auth.users
                  (id, email, email_verified, display_name, password_hash, created_at, did_slug)
@@ -45,9 +46,21 @@ impl UserStore for PostgresUserStore {
         .bind(&user.display_name)
         .bind(user.created_at)
         .bind(user.did_slug())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .context("auth.users insert")?;
+        sqlx::query(
+            "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
+             VALUES ($1, $2, 'owner', $3, $4)",
+        )
+        .bind(&user.id)
+        .bind(&user.id)
+        .bind(user.created_at)
+        .bind(user.created_at)
+        .execute(&mut *tx)
+        .await
+        .context("auth.tenant_members insert founder")?;
+        tx.commit().await.context("commit user insert")?;
         Ok(())
     }
 
@@ -308,11 +321,27 @@ impl UserStore for PostgresUserStore {
     }
 
     async fn delete_user(&self, id: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("begin user delete")?;
+        for sql in [
+            "DELETE FROM auth.agent_blueprints WHERE tenant_id = $1",
+            "DELETE FROM auth.tenant_members WHERE tenant_id = $1 AND user_id = $2",
+        ] {
+            let q = sqlx::query(sql).bind(id);
+            let q = if sql.contains("user_id") {
+                q.bind(id)
+            } else {
+                q
+            };
+            q.execute(&mut *tx)
+                .await
+                .context("auth.users delete tenant")?;
+        }
         let res = sqlx::query("DELETE FROM auth.users WHERE id = $1")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await
             .context("auth.users delete")?;
+        tx.commit().await.context("commit user delete")?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -327,12 +356,13 @@ impl UserStore for PostgresUserStore {
 
     async fn set_tenant_name(&self, tenant_id: &str, name: &str) -> Result<()> {
         sqlx::query(
-            "INSERT INTO auth.tenants (tenant_id, name, created_at) VALUES ($1, $2, $3)
+            "INSERT INTO auth.tenants (tenant_id, name, created_at, did) VALUES ($1, $2, $3, $4)
              ON CONFLICT (tenant_id) DO UPDATE SET name = excluded.name",
         )
         .bind(tenant_id)
         .bind(name)
         .bind(crate::agent_identity::now_secs())
+        .bind(crate::console::orgs::org_did(tenant_id))
         .execute(&self.pool)
         .await
         .context("auth.tenants set")?;

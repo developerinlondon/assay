@@ -320,6 +320,15 @@ async fn as_agent(
     let needed = access
         .role()
         .ok_or_else(|| fail(StatusCode::NOT_FOUND, "not applicable to agents"))?;
+    agent_with(ctx, agent, needed, access).await
+}
+
+async fn agent_with(
+    ctx: &AuthCtx,
+    agent: AgentInstance,
+    needed: Role,
+    access: Access,
+) -> Result<Caller, Box<Response>> {
     let role = role_in(ctx, &agent.tenant_id, &agent.did, needed, access).await?;
     Ok(Caller {
         tenant_id: agent.tenant_id,
@@ -327,6 +336,20 @@ async fn as_agent(
         role: Some(role),
         by: ConsoleCaller::Agent { did: agent.did },
     })
+}
+
+/// The caller of a route about one named Org: a person by their account,
+/// an agent as itself in its own Org. The route checks the role it needs
+/// in the named Org.
+pub(crate) async fn org_caller(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+) -> Result<Caller, Box<Response>> {
+    if let Some(agent) = agent_of(headers, ctx).await? {
+        return agent_with(ctx, agent, Role::Viewer, Access::Member).await;
+    }
+    caller(headers, ctx, keys, Access::Account).await
 }
 
 /// The calling agent itself, for a route an agent uses only on its own

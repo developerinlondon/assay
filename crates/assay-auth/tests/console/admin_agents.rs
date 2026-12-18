@@ -418,3 +418,89 @@ async fn an_admin_agent_of_a_tenant_pending_deletion_is_refused() {
     let r = edit(&l, &token, &ada.id, json!({ "display_name": "Nope" })).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
 }
+
+#[tokio::test]
+async fn agents_reach_the_org_routes_by_their_role_in_their_own_org() {
+    let l = console_lab().await;
+    let (adm, token) = admin_agent(&l).await;
+    let code = |t: String| {
+        let l = &l;
+        async move {
+            l.call(
+                "POST",
+                "/api/agent-joins/codes",
+                Auth::Bearer(&t),
+                Some(json!({ "max_uses": 1 })),
+            )
+            .await
+        }
+    };
+    let r = code(token.clone()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let r = l
+        .call("GET", "/api/org-links", Auth::Bearer(&token), None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+
+    let r = l
+        .call(
+            "GET",
+            &format!("/api/orgs/{OWNER}"),
+            Auth::Bearer(&token),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let rename = |t: String| {
+        let l = &l;
+        async move {
+            l.call(
+                "PATCH",
+                &format!("/api/orgs/{OWNER}"),
+                Auth::Bearer(&t),
+                Some(json!({ "name": "Renamed by an agent" })),
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        rename(token.clone()).await.status,
+        StatusCode::FORBIDDEN,
+        "renaming the Org needs the owner role"
+    );
+    put_role(&l, &adm.did, "owner").await;
+    let r = rename(token.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+
+    let other = l
+        .call(
+            "POST",
+            "/api/orgs",
+            Auth::Session(STRANGER),
+            Some(json!({ "name": "Elsewhere" })),
+        )
+        .await;
+    assert_eq!(other.status, StatusCode::CREATED, "{:?}", other.body);
+    let other = other.body["id"].as_str().unwrap();
+    let r = l
+        .call(
+            "GET",
+            &format!("/api/orgs/{other}"),
+            Auth::Bearer(&token),
+            None,
+        )
+        .await;
+    assert_eq!(
+        r.status,
+        StatusCode::NOT_FOUND,
+        "another Org is not the agent's"
+    );
+
+    let member = l.agent(OWNER, "plain-bot", 9).await;
+    let member_token = l.token(&member.did, &member.key).await;
+    assert_eq!(
+        code(member_token).await.status,
+        StatusCode::FORBIDDEN,
+        "join codes need the admin role"
+    );
+}
