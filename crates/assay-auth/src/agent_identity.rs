@@ -1552,6 +1552,29 @@ async fn install_subscription(
     Ok(subscription)
 }
 
+/// Subscribe `subscriber_tenant` to a service on default terms.
+pub(crate) async fn subscribe(
+    store: &dyn AgentIdentityStore,
+    subscriber_tenant: &str,
+    service_tenant: &str,
+    service_slug: &str,
+) -> Result<crate::store::Subscription, Box<Response>> {
+    let terms = InstallBody {
+        plan: None,
+        limits: None,
+        billing_ref: None,
+    };
+    install_subscription(
+        store,
+        subscriber_tenant,
+        service_tenant,
+        service_slug,
+        terms,
+        now_secs(),
+    )
+    .await
+}
+
 async fn revoke_subscription_row(
     store: &dyn AgentIdentityStore,
     subscriber_tenant: &str,

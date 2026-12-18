@@ -1447,30 +1447,24 @@ pub async fn upstream_callback(
                     return response;
                 }
                 if provider.upstream_signup_invite_required {
-                    let redeemed = match signup_invite
+                    let code = signup_invite
                         .as_deref()
                         .map(str::trim)
-                        .filter(|c| !c.is_empty())
-                    {
-                        Some(code) => ctx
-                            .users
-                            .redeem_signup_invite(
-                                &crate::session::invite_code_hash(code),
-                                &user.id,
-                                now_secs(),
-                            )
-                            .await
-                            .unwrap_or(false),
-                        None => false,
+                        .filter(|c| !c.is_empty());
+                    let rejection = match code {
+                        Some(code) => redeem_or_reason(&ctx, code, &user.id).await,
+                        None => Some("invite_required"),
                     };
-                    if !redeemed {
+                    if let Some(reason) = rejection {
                         let _ = ctx.users.delete_user(&user.id).await;
-                        let mut response = invite_required_response(info.return_to.as_deref());
+                        let mut response =
+                            invite_required_response(info.return_to.as_deref(), reason);
                         append_clear_binding_cookie(&mut response, &provider.public_url);
                         append_clear_signup_invite_cookie(&mut response, &provider.public_url);
                         return response;
                     }
                 }
+                crate::signup::provision_new_org(&ctx, &user.id).await;
                 user
             };
             if let Err(e) = ctx
@@ -1598,11 +1592,36 @@ fn with_query_param(target: &str, key: &str, value: &str) -> String {
     format!("{target}{sep}{key}={value}")
 }
 
-fn invite_required_response(return_to: Option<&str>) -> Response {
-    let reference = crate::error::log_refusal("upstream sign-in", "invite_required");
+/// Redeem `code` for `user_id`; the reason it was refused, as the
+/// `error` query value the sign-up page reads, when it was.
+async fn redeem_or_reason(ctx: &AuthCtx, code: &str, user_id: &str) -> Option<&'static str> {
+    let hash = crate::session::invite_code_hash(code);
+    let now = now_secs();
+    if ctx
+        .users
+        .redeem_signup_invite(&hash, user_id, now)
+        .await
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let invite = ctx.users.get_signup_invite(&hash).await.ok().flatten();
+    Some(
+        match invite.map(|i| crate::signup::InviteStatus::of(&i, now)) {
+            None => "invite_invalid",
+            Some(crate::signup::InviteStatus::Used) => "invite_used",
+            Some(crate::signup::InviteStatus::Expired) => "invite_expired",
+            Some(crate::signup::InviteStatus::Revoked) => "invite_revoked",
+            Some(_) => "invite_invalid",
+        },
+    )
+}
+
+fn invite_required_response(return_to: Option<&str>, reason: &str) -> Response {
+    let reference = crate::error::log_refusal("upstream sign-in", reason);
     match return_to {
         Some(target) => {
-            let target = with_error_param(target, "invite_required");
+            let target = with_error_param(target, reason);
             let target = with_query_param(&target, "error_reference", &reference);
             Redirect::to(&target).into_response()
         }

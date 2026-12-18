@@ -178,6 +178,8 @@ pub struct AuthConfig {
     #[serde(default)]
     pub recovery: AuthRecoveryConfig,
     #[serde(default)]
+    pub signup: AuthSignupConfig,
+    #[serde(default)]
     pub oidc_provider: AuthOidcProviderConfig,
     #[serde(default)]
     pub login: crate::login_config::AuthLoginConfig,
@@ -274,7 +276,8 @@ pub struct AuthRecoveryConfig {
     /// Minimum time between recovery emails for one account.
     #[serde(default = "default_recovery_cooldown_seconds")]
     pub request_cooldown_seconds: u64,
-    /// SMTP delivery settings. Required when recovery is enabled.
+    /// SMTP delivery settings. Required when recovery is enabled; when
+    /// present they also carry sign-up invite emails.
     pub smtp: Option<AuthSmtpConfig>,
 }
 
@@ -297,7 +300,27 @@ fn default_recovery_cooldown_seconds() -> u64 {
     60
 }
 
-/// SMTP settings used only by password recovery.
+/// `[auth.signup]`: what a new Org gets and where its invite emails point.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[non_exhaustive]
+pub struct AuthSignupConfig {
+    /// Page an invite email links to; `?code=` is appended. Defaults to
+    /// `https://agentid.rs/signup`.
+    pub url: Option<String>,
+    /// Services every new Org is subscribed to, its founder made consumer.
+    #[serde(default)]
+    pub services: Vec<AuthSignupService>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[non_exhaustive]
+pub struct AuthSignupService {
+    /// Tenant that runs the service.
+    pub tenant: String,
+    pub slug: String,
+}
+
+/// SMTP settings for password recovery and sign-up invite emails.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthSmtpConfig {

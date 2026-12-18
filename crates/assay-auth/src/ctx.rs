@@ -91,6 +91,13 @@ pub struct AuthCtx {
     /// Optional vault-backed profile reader for recovery bundles.
     /// Wired by the engine when the vault module is present.
     pub recovery_profile: Option<Arc<dyn crate::store::RecoveryProfileReader>>,
+    /// Mails sign-up invite codes. Optional; the send route answers 503
+    /// without it.
+    pub invite_mailer: Option<Arc<dyn crate::signup::InviteMailer>>,
+    /// Page an invite email links to, `?code=` appended.
+    pub signup_url: Option<String>,
+    /// Services every new Org is subscribed to at sign-up.
+    pub signup_services: Vec<crate::signup::SignupService>,
     #[cfg(feature = "auth-recovery")]
     pub recovery: Option<PasswordRecovery>,
     /// Biscuit capability-token issuer + verifier. Foundational
@@ -171,6 +178,9 @@ impl AuthCtx {
             outbound: None,
             data_hooks: DataHooks::default(),
             recovery_profile: None,
+            invite_mailer: None,
+            signup_url: None,
+            signup_services: Vec::new(),
             #[cfg(feature = "auth-recovery")]
             recovery: None,
             biscuit: BiscuitConfig::generate_ephemeral(),
@@ -283,6 +293,18 @@ impl AuthCtx {
 
     pub fn with_console(mut self, store: Arc<dyn crate::console::ConsoleStore>) -> Self {
         self.console = Some(store);
+        self
+    }
+
+    pub fn with_signup(
+        mut self,
+        mailer: Option<Arc<dyn crate::signup::InviteMailer>>,
+        signup_url: String,
+        services: Vec<crate::signup::SignupService>,
+    ) -> Self {
+        self.invite_mailer = mailer;
+        self.signup_url = Some(signup_url);
+        self.signup_services = services;
         self
     }
 

@@ -102,7 +102,10 @@ pub const MODULE_NAME: &str = "auth";
 ///      the DDL.
 /// V24: permissions console tables (`perm_action_grants`, `perm_agent_details`,
 ///      `perm_reports_to`, `perm_staged_changes`).
-pub const MIGRATION_VERSION: i32 = 24;
+/// V25: `created_by_tenant`, `sent_to_email` and `revoked_at` on
+///      `auth.signup_invites`, for codes an account mints, mails and revokes;
+///      `auth.tenants`, one row per Org (tenant) with its display name.
+pub const MIGRATION_VERSION: i32 = 25;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1261,8 +1264,52 @@ pub const SQLITE_DDL_V21_COLUMNS: &[(&str, &str)] = &[(
     "ALTER TABLE auth.users ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 0",
 )];
 
+pub const PG_DDL_V25: &str = r#"
+ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS created_by_tenant TEXT;
+ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS sent_to_email TEXT;
+ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS revoked_at DOUBLE PRECISION;
+CREATE TABLE IF NOT EXISTS auth.tenants (
+    tenant_id  TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_signup_invites_tenant
+    ON auth.signup_invites (created_by_tenant);
+"#;
+
+pub const SQLITE_DDL_V25_COLUMNS: &[(&str, &str)] = &[
+    (
+        "signup_invites_created_by_tenant",
+        "ALTER TABLE auth.signup_invites ADD COLUMN created_by_tenant TEXT",
+    ),
+    (
+        "signup_invites_sent_to_email",
+        "ALTER TABLE auth.signup_invites ADD COLUMN sent_to_email TEXT",
+    ),
+    (
+        "signup_invites_revoked_at",
+        "ALTER TABLE auth.signup_invites ADD COLUMN revoked_at REAL",
+    ),
+];
+
+pub const SQLITE_DDL_V25: &[(&str, &str)] = &[
+    (
+        "signup_invites_tenant_idx",
+        "CREATE INDEX IF NOT EXISTS auth.idx_auth_signup_invites_tenant
+        ON signup_invites (created_by_tenant)",
+    ),
+    (
+        "tenants",
+        "CREATE TABLE IF NOT EXISTS auth.tenants (
+            tenant_id  TEXT PRIMARY KEY,
+            name       TEXT NOT NULL,
+            created_at REAL NOT NULL
+        )",
+    ),
+];
+
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 24] = [
+pub(crate) const PG_DDL_PACKS: [&str; 25] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1287,6 +1334,7 @@ pub(crate) const PG_DDL_PACKS: [&str; 24] = [
     crate::console::schema_v22::PG_DDL_V22,
     PG_DDL_V23_ENROLLED_BY,
     crate::console::PG_DDL_PERM,
+    PG_DDL_V25,
 ];
 
 /// Postgres migration runner.
@@ -1421,6 +1469,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .iter()
         .chain(SQLITE_DDL_V20_COLUMNS)
         .chain(SQLITE_DDL_V21_COLUMNS)
+        .chain(SQLITE_DDL_V25_COLUMNS)
     {
         if let Err(e) = sqlx::query(stmt).execute(pool).await
             && !format!("{e}").contains("duplicate column name")
@@ -1435,6 +1484,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(SQLITE_DDL_V20)
         .chain(crate::console::schema_v22::SQLITE_DDL_V22)
         .chain(crate::console::SQLITE_DDL_PERM)
+        .chain(SQLITE_DDL_V25)
     {
         sqlx::query(stmt)
             .execute(pool)

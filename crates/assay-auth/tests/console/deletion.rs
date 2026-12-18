@@ -592,6 +592,9 @@ async fn an_invite_sign_up_is_no_step_up() {
             expires_at: None,
             used_by_user_id: None,
             used_at: None,
+            created_by_tenant: None,
+            sent_to_email: None,
+            revoked_at: None,
         })
         .await
         .unwrap();

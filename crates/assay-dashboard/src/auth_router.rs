@@ -169,6 +169,10 @@ fn sign_in_error_message(code: &str) -> &'static str {
             "This account needs an invite before it can sign in with this provider. \
              Ask the person who invited you for an invite link."
         }
+        "invite_invalid" => "That invite code is not valid.",
+        "invite_used" => "That invite code has already been used.",
+        "invite_expired" => "That invite code has expired. Ask for a new one.",
+        "invite_revoked" => "That invite code was revoked. Ask for a new one.",
         _ => GENERIC_SIGN_IN_ERROR,
     }
 }

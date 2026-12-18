@@ -87,6 +87,9 @@ pub trait UserStore: Send + Sync + 'static {
     /// `ON DELETE CASCADE` foreign keys handle the dependents
     /// (`auth.passkeys`, `auth.sessions`, `auth.user_upstream`).
     async fn delete_user(&self, id: &str) -> anyhow::Result<bool>;
+    /// Display name of a tenant (Org); `None` until one is set.
+    async fn get_tenant_name(&self, tenant_id: &str) -> anyhow::Result<Option<String>>;
+    async fn set_tenant_name(&self, tenant_id: &str, name: &str) -> anyhow::Result<()>;
 
     // Password credentials — stored as Argon2id PHC strings on `auth.users`.
     async fn set_password_hash(&self, user_id: &str, hash: &str) -> anyhow::Result<()>;
@@ -191,6 +194,34 @@ pub trait UserStore: Send + Sync + 'static {
     ) -> anyhow::Result<bool>;
     /// Admin: every invite, newest first.
     async fn list_signup_invites(&self) -> anyhow::Result<Vec<SignupInvite>>;
+    /// Insert a tenant-minted invite only while the tenant holds fewer than
+    /// `limit` live codes (unused and unexpired, or used; revoked and lapsed
+    /// codes free their slot). `Ok(false)` when the quota is full.
+    async fn create_signup_invite_within_quota(
+        &self,
+        invite: &SignupInvite,
+        limit: i64,
+    ) -> anyhow::Result<bool>;
+    async fn get_signup_invite(&self, code_hash: &str) -> anyhow::Result<Option<SignupInvite>>;
+    /// A tenant's own invites, newest first.
+    async fn list_signup_invites_for_tenant(
+        &self,
+        tenant_id: &str,
+    ) -> anyhow::Result<Vec<SignupInvite>>;
+    /// Revoke a tenant's own unused, unrevoked invite.
+    async fn revoke_signup_invite(
+        &self,
+        tenant_id: &str,
+        code_hash: &str,
+        now: f64,
+    ) -> anyhow::Result<bool>;
+    /// Record the address a tenant's own unused, unrevoked invite was mailed to.
+    async fn mark_signup_invite_sent(
+        &self,
+        tenant_id: &str,
+        code_hash: &str,
+        email: &str,
+    ) -> anyhow::Result<bool>;
 }
 
 /// CRUD over `auth.sessions`. The session manager

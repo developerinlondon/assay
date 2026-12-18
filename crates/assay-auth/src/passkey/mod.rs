@@ -425,6 +425,12 @@ mod tests {
         async fn delete_user(&self, _id: &str) -> anyhow::Result<bool> {
             Ok(false)
         }
+        async fn get_tenant_name(&self, _tenant_id: &str) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+        async fn set_tenant_name(&self, _tenant_id: &str, _name: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
         async fn list_upstream_for_user(
             &self,
             _user_id: &str,
@@ -447,6 +453,41 @@ mod tests {
         }
         async fn list_signup_invites(&self) -> anyhow::Result<Vec<crate::store::SignupInvite>> {
             Ok(vec![])
+        }
+        async fn create_signup_invite_within_quota(
+            &self,
+            _invite: &crate::store::SignupInvite,
+            _limit: i64,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn get_signup_invite(
+            &self,
+            _code_hash: &str,
+        ) -> anyhow::Result<Option<crate::store::SignupInvite>> {
+            Ok(None)
+        }
+        async fn list_signup_invites_for_tenant(
+            &self,
+            _tenant_id: &str,
+        ) -> anyhow::Result<Vec<crate::store::SignupInvite>> {
+            Ok(vec![])
+        }
+        async fn revoke_signup_invite(
+            &self,
+            _tenant_id: &str,
+            _code_hash: &str,
+            _now: f64,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        async fn mark_signup_invite_sent(
+            &self,
+            _tenant_id: &str,
+            _code_hash: &str,
+            _email: &str,
+        ) -> anyhow::Result<bool> {
+            Ok(false)
         }
     }
 

@@ -66,6 +66,15 @@ struct Stores {
 pub async fn console_lab_wrapped(
     wrap: impl FnOnce(Arc<dyn ConsoleStore>) -> Arc<dyn ConsoleStore>,
 ) -> Lab {
+    console_lab_configured(wrap, |ctx| ctx).await
+}
+
+/// A console lab whose context is passed through `configure` before the
+/// router is built.
+pub async fn console_lab_configured(
+    wrap: impl FnOnce(Arc<dyn ConsoleStore>) -> Arc<dyn ConsoleStore>,
+    configure: impl FnOnce(AuthCtx) -> AuthCtx,
+) -> Lab {
     let pool = crate::common::setup_sqlite().await;
     let stores = Stores {
         users: Arc::new(SqliteUserStore::new(pool.clone())),
@@ -85,7 +94,7 @@ pub async fn console_lab_wrapped(
             SqliteMcpStore
         ),
     };
-    assemble(stores, pool).await
+    assemble(stores, pool, configure).await
 }
 
 /// The console lab on SQLite, or with `pg` on a fresh Postgres database;
@@ -123,7 +132,7 @@ pub async fn console_lab_on(pg: bool) -> Option<Lab> {
             ),
         };
         let unused = sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap();
-        let mut lab = assemble(stores, unused).await;
+        let mut lab = assemble(stores, unused, |ctx| ctx).await;
         lab.pg = Some(db);
         Some(lab)
     }
@@ -131,7 +140,11 @@ pub async fn console_lab_on(pg: bool) -> Option<Lab> {
     None
 }
 
-async fn assemble(s: Stores, pool: sqlx::SqlitePool) -> Lab {
+async fn assemble(
+    s: Stores,
+    pool: sqlx::SqlitePool,
+    configure: impl FnOnce(AuthCtx) -> AuthCtx,
+) -> Lab {
     let jwt = JwtConfig::new(ISSUER.to_string(), vec!["engine".to_string()]);
     jwt.set_active(generate_ephemeral_ed25519("k1").unwrap(), Vec::new());
     add_user(s.users.as_ref(), s.sessions.as_ref(), OWNER).await;
@@ -145,11 +158,13 @@ async fn assemble(s: Stores, pool: sqlx::SqlitePool) -> Lab {
         .with_console(s.console)
         .with_zanzibar(s.zanzibar)
         .with_oidc_provider(s.provider);
+    let ctx = configure(ctx);
     let app = Router::new()
         .nest(
             "/api",
             assay_auth::router::engine_auth_router::<TestState>(),
         )
+        .nest("/auth", assay_auth::router::oidc_spec_router::<TestState>())
         .with_state(TestState { auth: ctx.clone() });
     Lab {
         app,

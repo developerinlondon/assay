@@ -318,6 +318,29 @@ impl UserStore for SqliteUserStore {
         Ok(res.rows_affected() > 0)
     }
 
+    async fn get_tenant_name(&self, tenant_id: &str) -> Result<Option<String>> {
+        let row = sqlx::query("SELECT name FROM auth.tenants WHERE tenant_id = ?")
+            .bind(tenant_id)
+            .fetch_optional(&self.pool)
+            .await
+            .context("auth.tenants get")?;
+        Ok(row.map(|r| r.get("name")))
+    }
+
+    async fn set_tenant_name(&self, tenant_id: &str, name: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO auth.tenants (tenant_id, name, created_at) VALUES (?, ?, ?)
+             ON CONFLICT (tenant_id) DO UPDATE SET name = excluded.name",
+        )
+        .bind(tenant_id)
+        .bind(name)
+        .bind(crate::agent_identity::now_secs())
+        .execute(&self.pool)
+        .await
+        .context("auth.tenants set")?;
+        Ok(())
+    }
+
     async fn list_upstream_for_user(&self, user_id: &str) -> Result<Vec<(String, String)>> {
         let rows = sqlx::query(
             "SELECT provider, subject FROM auth.user_upstream
@@ -341,12 +364,15 @@ impl UserStore for SqliteUserStore {
     async fn create_signup_invite(&self, invite: &SignupInvite) -> Result<()> {
         sqlx::query(
             "INSERT INTO auth.signup_invites
-                 (code_hash, created_at, expires_at, used_by_user_id, used_at)
-             VALUES (?, ?, ?, NULL, NULL)",
+                 (code_hash, created_at, expires_at, used_by_user_id, used_at,
+                  created_by_tenant, sent_to_email, revoked_at)
+             VALUES (?, ?, ?, NULL, NULL, ?, ?, NULL)",
         )
         .bind(&invite.code_hash)
         .bind(invite.created_at)
         .bind(invite.expires_at)
+        .bind(&invite.created_by_tenant)
+        .bind(&invite.sent_to_email)
         .execute(&self.pool)
         .await
         .context("auth.signup_invites insert")?;
@@ -359,6 +385,7 @@ impl UserStore for SqliteUserStore {
              SET used_by_user_id = ?, used_at = ?
              WHERE code_hash = ?
                AND used_at IS NULL
+               AND revoked_at IS NULL
                AND (expires_at IS NULL OR expires_at > ?)",
         )
         .bind(user_id)
@@ -372,23 +399,118 @@ impl UserStore for SqliteUserStore {
     }
 
     async fn list_signup_invites(&self) -> Result<Vec<SignupInvite>> {
-        let rows = sqlx::query(
-            "SELECT code_hash, created_at, expires_at, used_by_user_id, used_at
-             FROM auth.signup_invites ORDER BY created_at DESC",
-        )
+        let rows = sqlx::query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM auth.signup_invites ORDER BY created_at DESC"
+        ))
         .fetch_all(&self.pool)
         .await
         .context("auth.signup_invites list")?;
-        Ok(rows
-            .into_iter()
-            .map(|r| SignupInvite {
-                code_hash: r.get("code_hash"),
-                created_at: r.get("created_at"),
-                expires_at: r.get("expires_at"),
-                used_by_user_id: r.get("used_by_user_id"),
-                used_at: r.get("used_at"),
-            })
-            .collect())
+        Ok(rows.iter().map(invite_from_row).collect())
+    }
+
+    async fn create_signup_invite_within_quota(
+        &self,
+        invite: &SignupInvite,
+        limit: i64,
+    ) -> Result<bool> {
+        let inserted = sqlx::query(
+            "INSERT INTO auth.signup_invites
+                 (code_hash, created_at, expires_at, used_by_user_id, used_at,
+                  created_by_tenant, sent_to_email, revoked_at)
+             SELECT ?1, ?2, ?3, NULL, NULL, ?4, ?5, NULL
+             WHERE (SELECT COUNT(*) FROM auth.signup_invites
+                    WHERE created_by_tenant = ?4 AND revoked_at IS NULL
+                      AND (used_at IS NOT NULL OR expires_at IS NULL OR expires_at > ?2)) < ?6",
+        )
+        .bind(&invite.code_hash)
+        .bind(invite.created_at)
+        .bind(invite.expires_at)
+        .bind(&invite.created_by_tenant)
+        .bind(&invite.sent_to_email)
+        .bind(limit)
+        .execute(&self.pool)
+        .await
+        .context("auth.signup_invites quota insert")?;
+        Ok(inserted.rows_affected() > 0)
+    }
+
+    async fn get_signup_invite(&self, code_hash: &str) -> Result<Option<SignupInvite>> {
+        let row = sqlx::query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM auth.signup_invites WHERE code_hash = ?"
+        ))
+        .bind(code_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .context("auth.signup_invites get")?;
+        Ok(row.as_ref().map(invite_from_row))
+    }
+
+    async fn list_signup_invites_for_tenant(&self, tenant_id: &str) -> Result<Vec<SignupInvite>> {
+        let rows = sqlx::query(&format!(
+            "SELECT {INVITE_COLUMNS} FROM auth.signup_invites
+             WHERE created_by_tenant = ? ORDER BY created_at DESC"
+        ))
+        .bind(tenant_id)
+        .fetch_all(&self.pool)
+        .await
+        .context("auth.signup_invites list for tenant")?;
+        Ok(rows.iter().map(invite_from_row).collect())
+    }
+
+    async fn revoke_signup_invite(
+        &self,
+        tenant_id: &str,
+        code_hash: &str,
+        now: f64,
+    ) -> Result<bool> {
+        let updated = sqlx::query(
+            "UPDATE auth.signup_invites SET revoked_at = ?
+             WHERE code_hash = ? AND created_by_tenant = ?
+               AND used_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(now)
+        .bind(code_hash)
+        .bind(tenant_id)
+        .execute(&self.pool)
+        .await
+        .context("auth.signup_invites revoke")?;
+        Ok(updated.rows_affected() > 0)
+    }
+
+    async fn mark_signup_invite_sent(
+        &self,
+        tenant_id: &str,
+        code_hash: &str,
+        email: &str,
+    ) -> Result<bool> {
+        let updated = sqlx::query(
+            "UPDATE auth.signup_invites SET sent_to_email = ?
+             WHERE code_hash = ? AND created_by_tenant = ?
+               AND used_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(email)
+        .bind(code_hash)
+        .bind(tenant_id)
+        .execute(&self.pool)
+        .await
+        .context("auth.signup_invites mark sent")?;
+        Ok(updated.rows_affected() > 0)
+    }
+}
+
+const INVITE_COLUMNS: &str = "code_hash, created_at, expires_at, used_by_user_id, used_at, \
+     created_by_tenant, sent_to_email, revoked_at";
+
+fn invite_from_row(r: &sqlx::sqlite::SqliteRow) -> SignupInvite {
+    SignupInvite {
+        code_hash: r.get("code_hash"),
+        created_at: r.get("created_at"),
+        expires_at: r.get("expires_at"),
+        used_by_user_id: r.get("used_by_user_id"),
+        used_at: r.get("used_at"),
+        created_by_tenant: r.get("created_by_tenant"),
+        sent_to_email: r.get("sent_to_email"),
+        revoked_at: r.get("revoked_at"),
     }
 }
 

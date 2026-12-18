@@ -246,21 +246,16 @@ async fn mint_signup_invite(
     let expires_at = body
         .and_then(|Json(b)| b.expires_in_secs)
         .map(|secs| now + secs);
-    // 24 random bytes → 32 base64url chars, grouped for readability.
-    let raw = data_encoding::BASE64URL_NOPAD.encode(&random_bytes::<24>());
-    let code = format!(
-        "{}-{}-{}-{}",
-        &raw[0..8],
-        &raw[8..16],
-        &raw[16..24],
-        &raw[24..32]
-    );
+    let code = crate::signup::new_invite_code();
     let invite = SignupInvite {
         code_hash: invite_code_hash(&code),
         created_at: now,
         expires_at,
         used_by_user_id: None,
         used_at: None,
+        created_by_tenant: None,
+        sent_to_email: None,
+        revoked_at: None,
     };
     if let Err(e) = ctx.users.create_signup_invite(&invite).await {
         return server_error(&format!("create signup invite: {e}"));

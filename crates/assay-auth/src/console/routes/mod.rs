@@ -23,9 +23,11 @@ pub mod deletion;
 pub mod grant_flows;
 pub mod grants;
 pub mod groups;
+pub mod invites;
 pub mod last_seen;
 pub mod me;
 pub mod namespaces;
+pub mod org;
 pub mod owner;
 pub mod perm;
 pub mod profile;
@@ -158,6 +160,10 @@ where
         .route("/me/tokens/{id}", delete(tokens::revoke))
         .route("/me/clients", get(clients::list))
         .route("/me/clients/{client_id}", delete(clients::disconnect))
+        .route("/signup-invites", get(invites::list).post(invites::mint))
+        .route("/signup-invites/send", post(invites::send))
+        .route("/signup-invites/{id}", delete(invites::revoke))
+        .route("/me/org", get(org::get_name).put(org::set_name))
         .route("/members", get(tenant::members::list))
         .route(
             "/members/{user_id}",

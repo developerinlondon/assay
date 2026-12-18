@@ -127,6 +127,13 @@ pub struct SignupInvite {
     pub expires_at: Option<f64>,
     pub used_by_user_id: Option<String>,
     pub used_at: Option<f64>,
+    /// Tenant whose admin minted the code; `None` for a platform-admin mint.
+    #[serde(default)]
+    pub created_by_tenant: Option<String>,
+    #[serde(default)]
+    pub sent_to_email: Option<String>,
+    #[serde(default)]
+    pub revoked_at: Option<f64>,
 }
 
 /// Opaque server-side session. `id` is the cookie value the client

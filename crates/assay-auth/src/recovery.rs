@@ -110,6 +110,41 @@ impl RecoveryMailer for SmtpRecoveryMailer {
     }
 }
 
+impl SmtpRecoveryMailer {
+    fn invite_message(
+        &self,
+        mail: &crate::signup::InviteMail<'_>,
+    ) -> anyhow::Result<lettre::Message> {
+        let recipient = mail
+            .recipient
+            .parse()
+            .map_err(|error| anyhow::anyhow!("invalid invite recipient: {error}"))?;
+        let rendered = crate::signup::render_invite(mail);
+        lettre::Message::builder()
+            .from(self.from.clone())
+            .to(recipient)
+            .subject(rendered.subject)
+            .multipart(lettre::message::MultiPart::alternative_plain_html(
+                rendered.text,
+                rendered.html,
+            ))
+            .map_err(|error| anyhow::anyhow!("build invite message: {error}"))
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::signup::InviteMailer for SmtpRecoveryMailer {
+    async fn send(&self, mail: &crate::signup::InviteMail<'_>) -> anyhow::Result<()> {
+        use lettre::AsyncTransport;
+        let message = self.invite_message(mail)?;
+        self.transport
+            .send(message)
+            .await
+            .map_err(|error| anyhow::anyhow!("send invite message: {error}"))?;
+        Ok(())
+    }
+}
+
 #[async_trait::async_trait]
 impl crate::console::notify::Notifier for SmtpRecoveryMailer {
     async fn send(&self, recipient: &str, subject: &str, body: &str) -> anyhow::Result<()> {
@@ -618,6 +653,27 @@ mod smtp_tests {
         assert!(formatted.contains("Subject: Reset your password"));
         assert!(formatted.contains("https://auth.example.com/auth/recovery#token=secret"));
         assert!(formatted.contains("15 minutes"));
+    }
+
+    #[test]
+    fn invite_message_is_multipart_from_the_configured_sender() {
+        let mailer = SmtpRecoveryMailer::new(settings()).unwrap();
+        let message = mailer
+            .invite_message(&crate::signup::InviteMail {
+                recipient: "sam@example.com",
+                inviter: "Nayeem",
+                org: "Org",
+                code: "INV-7QK2-M9XD-4TFA",
+                signup_url: "https://agentid.rs/signup?code=INV-7QK2-M9XD-4TFA",
+                note: None,
+                expires_at: None,
+            })
+            .unwrap();
+        let formatted = String::from_utf8(message.formatted()).unwrap();
+        assert!(formatted.contains("From: \"Example Auth\" <noreply@example.com>"));
+        assert!(formatted.contains("To: sam@example.com"));
+        assert!(formatted.contains("Subject: Nayeem invited you to create your AgentID Org"));
+        assert!(formatted.contains("multipart/alternative"));
     }
 
     #[test]

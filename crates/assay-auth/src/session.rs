@@ -343,10 +343,18 @@ pub(crate) fn invite_code_hash(code: &str) -> String {
     data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(code.as_bytes()))
 }
 
+pub(crate) const MAX_ORG_NAME_CHARS: usize = 100;
+
+pub(crate) fn default_org_name(display_name: &str) -> String {
+    format!("{display_name}\u{2019}s Org")
+}
+
 #[derive(Deserialize)]
 struct SignupStartBody {
     invite_code: String,
     display_name: String,
+    /// Name of the Org created with the account; defaults to "<name>'s Org".
+    org_name: Option<String>,
     email: Option<String>,
     password: Option<String>,
 }
@@ -365,6 +373,15 @@ async fn signup_start(
     let code = body.invite_code.trim();
     if display.is_empty() || code.is_empty() {
         return bad_request("display_name and invite_code are required");
+    }
+    let org_name = body
+        .org_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map_or_else(|| default_org_name(display), str::to_string);
+    if org_name.chars().count() > MAX_ORG_NAME_CHARS {
+        return bad_request("the Org name is too long");
     }
     #[cfg(not(feature = "auth-password"))]
     if body.password.is_some() {
@@ -426,7 +443,11 @@ async fn signup_start(
         Ok(true) => {}
         Ok(false) => {
             let _ = ctx.users.delete_user(&user.id).await;
-            return unauthorized("invalid, expired or already-used invite code");
+            let invite = ctx.users.get_signup_invite(&code_hash).await.ok().flatten();
+            return unauthorized(crate::signup::rejection_message(
+                invite.as_ref(),
+                now_secs(),
+            ));
         }
         Err(e) => {
             let _ = ctx.users.delete_user(&user.id).await;
@@ -449,6 +470,10 @@ async fn signup_start(
             }
         }
     }
+    if let Err(e) = ctx.users.set_tenant_name(&user.id, &org_name).await {
+        tracing::error!(error = %e, user_id = %user.id, "signup: store Org name failed");
+    }
+    crate::signup::provision_new_org(&ctx, &user.id).await;
     mint_session_response(
         &ctx,
         &user.id,
@@ -632,6 +657,7 @@ async fn whoami_response(ctx: &AuthCtx, user: &User) -> Response {
             "display_name": user.display_name,
             "did": user.did(),
             "tenant_id": user.id,
+            "org_name": ctx.users.get_tenant_name(&user.id).await.ok().flatten(),
             "has_password": has_password,
             "passkey_count": passkey_count,
         })),
@@ -1293,6 +1319,7 @@ mod tests {
         users: Mutex<HashMap<String, User>>,
         passkeys: Mutex<HashMap<String, Vec<PasskeyCred>>>,
         invites: Mutex<HashMap<String, SignupInvite>>,
+        tenant_names: Mutex<HashMap<String, String>>,
         passwords: Mutex<HashMap<String, String>>,
     }
 
@@ -1362,6 +1389,16 @@ mod tests {
         }
         async fn delete_user(&self, id: &str) -> anyhow::Result<bool> {
             Ok(self.users.lock().unwrap().remove(id).is_some())
+        }
+        async fn get_tenant_name(&self, user_id: &str) -> anyhow::Result<Option<String>> {
+            Ok(self.tenant_names.lock().unwrap().get(user_id).cloned())
+        }
+        async fn set_tenant_name(&self, user_id: &str, name: &str) -> anyhow::Result<()> {
+            self.tenant_names
+                .lock()
+                .unwrap()
+                .insert(user_id.to_string(), name.to_string());
+            Ok(())
         }
         async fn set_password_hash(&self, user_id: &str, hash: &str) -> anyhow::Result<()> {
             self.passwords
@@ -1459,7 +1496,9 @@ mod tests {
             let mut guard = self.invites.lock().unwrap();
             match guard.get_mut(code_hash) {
                 Some(inv)
-                    if inv.used_at.is_none() && inv.expires_at.is_none_or(|exp| exp > now) =>
+                    if inv.used_at.is_none()
+                        && inv.revoked_at.is_none()
+                        && inv.expires_at.is_none_or(|exp| exp > now) =>
                 {
                     inv.used_by_user_id = Some(user_id.to_string());
                     inv.used_at = Some(now);
@@ -1473,6 +1512,83 @@ mod tests {
                 self.invites.lock().unwrap().values().cloned().collect();
             rows.sort_by(|a, b| b.created_at.partial_cmp(&a.created_at).unwrap());
             Ok(rows)
+        }
+        async fn create_signup_invite_within_quota(
+            &self,
+            invite: &SignupInvite,
+            limit: i64,
+        ) -> anyhow::Result<bool> {
+            let mut guard = self.invites.lock().unwrap();
+            let live = guard
+                .values()
+                .filter(|i| {
+                    i.created_by_tenant == invite.created_by_tenant
+                        && i.revoked_at.is_none()
+                        && (i.used_at.is_some()
+                            || i.expires_at.is_none_or(|exp| exp > invite.created_at))
+                })
+                .count();
+            if i64::try_from(live).unwrap_or(i64::MAX) >= limit {
+                return Ok(false);
+            }
+            guard.insert(invite.code_hash.clone(), invite.clone());
+            Ok(true)
+        }
+        async fn get_signup_invite(&self, code_hash: &str) -> anyhow::Result<Option<SignupInvite>> {
+            Ok(self.invites.lock().unwrap().get(code_hash).cloned())
+        }
+        async fn list_signup_invites_for_tenant(
+            &self,
+            tenant_id: &str,
+        ) -> anyhow::Result<Vec<SignupInvite>> {
+            let mut rows: Vec<SignupInvite> = self
+                .invites
+                .lock()
+                .unwrap()
+                .values()
+                .filter(|i| i.created_by_tenant.as_deref() == Some(tenant_id))
+                .cloned()
+                .collect();
+            rows.sort_by(|a, b| b.created_at.partial_cmp(&a.created_at).unwrap());
+            Ok(rows)
+        }
+        async fn revoke_signup_invite(
+            &self,
+            tenant_id: &str,
+            code_hash: &str,
+            now: f64,
+        ) -> anyhow::Result<bool> {
+            let mut guard = self.invites.lock().unwrap();
+            match guard.get_mut(code_hash) {
+                Some(i)
+                    if i.created_by_tenant.as_deref() == Some(tenant_id)
+                        && i.used_at.is_none()
+                        && i.revoked_at.is_none() =>
+                {
+                    i.revoked_at = Some(now);
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
+        async fn mark_signup_invite_sent(
+            &self,
+            tenant_id: &str,
+            code_hash: &str,
+            email: &str,
+        ) -> anyhow::Result<bool> {
+            let mut guard = self.invites.lock().unwrap();
+            match guard.get_mut(code_hash) {
+                Some(i)
+                    if i.created_by_tenant.as_deref() == Some(tenant_id)
+                        && i.used_at.is_none()
+                        && i.revoked_at.is_none() =>
+                {
+                    i.sent_to_email = Some(email.to_string());
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
         }
     }
 
@@ -1571,6 +1687,9 @@ mod tests {
                 expires_at: None,
                 used_by_user_id: None,
                 used_at: None,
+                created_by_tenant: None,
+                sent_to_email: None,
+                revoked_at: None,
             })
             .await
             .unwrap();
@@ -1579,6 +1698,7 @@ mod tests {
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Deepbrain".to_string(),
+                org_name: None,
                 email: None,
                 password: None,
             })
@@ -1600,6 +1720,9 @@ mod tests {
                 expires_at: None,
                 used_by_user_id: None,
                 used_at: None,
+                created_by_tenant: None,
+                sent_to_email: None,
+                revoked_at: None,
             })
             .await
             .unwrap();
@@ -1628,6 +1751,7 @@ mod tests {
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
+                org_name: None,
                 email: Some("owner@example.com".to_string()),
                 password: Some("correct horse battery".to_string()),
             }),
@@ -1667,6 +1791,7 @@ mod tests {
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
+                org_name: None,
                 email: Some("owner@example.com".to_string()),
                 password: Some("correct horse battery".to_string()),
             }),
@@ -1715,6 +1840,7 @@ mod tests {
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
+                org_name: None,
                 email: None,
                 password: Some("correct horse battery".to_string()),
             }),
@@ -1729,6 +1855,7 @@ mod tests {
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
+                org_name: None,
                 email: Some("owner@example.com".to_string()),
                 password: Some("short".to_string()),
             }),
@@ -1743,6 +1870,7 @@ mod tests {
             Json(SignupStartBody {
                 invite_code: code.to_string(),
                 display_name: "Owner".to_string(),
+                org_name: None,
                 email: Some("owner@example.com".to_string()),
                 password: Some("correct horse battery".to_string()),
             }),

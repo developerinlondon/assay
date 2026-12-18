@@ -427,6 +427,8 @@ async fn build_auth_ctx_pg(
         ));
     }
 
+    ctx = with_signup(ctx, cfg)?;
+
     let biscuit = assay_auth::biscuit::load_or_init_postgres(pool)
         .await
         .map_err(|e| anyhow::anyhow!("biscuit root key (pg): {e}"))?;
@@ -578,6 +580,8 @@ async fn build_auth_ctx_sqlite(
             options.request_cooldown,
         ));
     }
+
+    ctx = with_signup(ctx, cfg)?;
 
     let biscuit = assay_auth::biscuit::load_or_init_sqlite(pool)
         .await
@@ -861,6 +865,45 @@ fn oidc_issuer(cfg: &EngineConfig) -> String {
 fn parse_auth_public_url(cfg: &EngineConfig) -> anyhow::Result<url::Url> {
     let public_url = auth_public_url(cfg);
     url::Url::parse(public_url).map_err(|e| anyhow::anyhow!("auth.public_url {public_url:?}: {e}"))
+}
+
+fn with_signup(
+    ctx: assay_auth::AuthCtx,
+    cfg: &EngineConfig,
+) -> anyhow::Result<assay_auth::AuthCtx> {
+    #[cfg(feature = "auth-recovery")]
+    let mailer: Option<Arc<dyn assay_auth::signup::InviteMailer>> = match &cfg.auth.recovery.smtp {
+        Some(smtp) => Some(Arc::new(assay_auth::recovery::SmtpRecoveryMailer::new(
+            assay_auth::recovery::SmtpRecoverySettings {
+                host: smtp.host.clone(),
+                port: smtp.port,
+                username: smtp.username.clone(),
+                password: smtp.password.clone(),
+                from: smtp.from.clone(),
+                starttls: smtp.starttls,
+            },
+        )?)),
+        None => None,
+    };
+    #[cfg(not(feature = "auth-recovery"))]
+    let mailer = None;
+    let url = cfg
+        .auth
+        .signup
+        .url
+        .clone()
+        .unwrap_or_else(|| "https://agentid.rs/signup".to_string());
+    let services = cfg
+        .auth
+        .signup
+        .services
+        .iter()
+        .map(|s| assay_auth::signup::SignupService {
+            tenant: s.tenant.clone(),
+            slug: s.slug.clone(),
+        })
+        .collect();
+    Ok(ctx.with_signup(mailer, url, services))
 }
 
 struct RecoveryOptions {

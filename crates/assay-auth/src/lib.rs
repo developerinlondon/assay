@@ -105,6 +105,7 @@ pub mod outbound;
 pub mod principal;
 pub mod router;
 pub mod schema;
+pub mod signup;
 pub mod state;
 pub mod store;
 
