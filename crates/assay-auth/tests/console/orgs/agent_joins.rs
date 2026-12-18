@@ -222,6 +222,44 @@ async fn revoked_and_stale_joins_cannot_be_approved_pg() {
     revoked_and_stale_joins_cannot_be_approved(true).await;
 }
 
+async fn a_stale_join_can_still_be_rejected_and_frees_its_slot(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let acme = create(&l, OWNER, "Acme").await;
+    let mut ids = Vec::new();
+    for batch in 0..2u8 {
+        let (_, c) = code(&l, &acme, 10).await;
+        for i in 0..10u8 {
+            let r = ask(&l, &c, 100 + batch * 10 + i).await;
+            assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+            ids.push(r.body["id"].as_str().unwrap().to_string());
+        }
+    }
+    let (_, c) = code(&l, &acme, 1).await;
+    let r = ask(&l, &c, 130).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{:?}", r.body);
+
+    l.exec("UPDATE auth.agent_joins SET created_at = 1", &[])
+        .await;
+    let r = ask(&l, &c, 131).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
+    let r = decide(&l, OWNER, &acme, &ids[0], "reject").await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!(join_status(&l, &ids[0]).await["status"], "rejected");
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_join_can_still_be_rejected_and_frees_its_slot_sqlite() {
+    a_stale_join_can_still_be_rejected_and_frees_its_slot(false).await;
+}
+
+#[tokio::test]
+async fn a_stale_join_can_still_be_rejected_and_frees_its_slot_pg() {
+    a_stale_join_can_still_be_rejected_and_frees_its_slot(true).await;
+}
+
 async fn a_join_records_no_spoofed_address(pg: bool) {
     let Some(l) = with_third_on(pg).await else {
         return;
