@@ -149,6 +149,9 @@ impl assay_auth::console::account::AccountStore for FailingStore {
     async fn cancel_account_deletion(&self, u: &str) -> anyhow::Result<bool> {
         self.inner.cancel_account_deletion(u).await
     }
+    async fn expedite_account_deletion(&self, u: &str, n: f64) -> anyhow::Result<bool> {
+        self.inner.expedite_account_deletion(u, n).await
+    }
     async fn due_account_deletions(
         &self,
         n: f64,

@@ -2,10 +2,22 @@
 
 All notable changes to Assay are documented here.
 
-## assay-auth and assay-mail — unreleased
+## assay-engine 0.7.15, assay-auth 0.10.1 and assay-mail 0.4.2 — 2026-12-18
+
+Patch release after 0.7.14 / 0.10.0, carrying two changes: the operator purge and agents setting
+their own avatar (`PUT`/`DELETE /api/v1/engine/auth/agents/me/avatar`, MCP
+`set_avatar`/`clear_avatar`). Additive: new public functions `purge_account_now` and `purge_scope`
+in assay-auth, `purge_account_by_email` in assay-engine. No migration. assay-mail 0.4.2 adds
+`api::delete::register_removal_hook`, shared by the engine and the CLI.
 
 ### Added
 
+- **`assay-engine purge-account --config <toml> --email <addr> [--yes]`.** Operator-only, host CLI
+  only (no HTTP route). Removes every agent and grant in the tenants the account owns, runs the
+  tenant purge and the account purge now (no 7-day restore window, no empty-tenant rule), and frees
+  the email so it can sign up as a new user. Only tenants the account owns alone are purged;
+  co-owned and transferred tenants are left, and the dry run lists each tenant's other members,
+  active subscribers and agents. Without `--yes` it lists the tenants and active agents and exits 1.
 - **An agent sets and clears its own avatar.** `PUT` and
   `DELETE /api/v1/engine/auth/agents/me/avatar` take the agent's own access token (the `agent-token`
   exchange or an MCP OAuth token) and change only that agent; there is no id in the path. The body

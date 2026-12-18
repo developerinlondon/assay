@@ -42,6 +42,12 @@ pub trait AccountStore: Send + Sync + 'static {
     /// `false` when no deletion was pending.
     async fn cancel_account_deletion(&self, user_id: &str) -> Result<bool>;
     async fn due_account_deletions(&self, now: f64) -> Result<Vec<AccountState>>;
+    /// Make a pending deletion due now, keeping its erase flag. `false`
+    /// when none was pending.
+    async fn expedite_account_deletion(&self, user_id: &str, now: f64) -> Result<bool> {
+        let _ = (user_id, now);
+        anyhow::bail!("this account store cannot expedite a pending deletion")
+    }
     /// Move a due account to `purging` after checking its blockers again
     /// under the same locks. `Err(blockers)` leaves it pending.
     async fn claim_account_purge(
@@ -319,6 +325,22 @@ macro_rules! account_store_impl {
                 .execute(&self.pool)
                 .await
                 .context("auth.account_state cancel")?
+                .rows_affected();
+                Ok(n == 1)
+            }
+
+            async fn expedite_account_deletion(&self, user_id: &str, now: f64) -> Result<bool> {
+                let n = sqlx::query(&$conv(
+                    "UPDATE auth.account_state SET delete_after = ?, updated_at = ?
+                     WHERE user_id = ? AND status = ?",
+                ))
+                .bind(now)
+                .bind(now)
+                .bind(user_id)
+                .bind(ACCOUNT_PENDING)
+                .execute(&self.pool)
+                .await
+                .context("auth.account_state expedite")?
                 .rows_affected();
                 Ok(n == 1)
             }

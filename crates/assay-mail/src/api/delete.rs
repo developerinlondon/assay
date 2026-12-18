@@ -131,6 +131,16 @@ pub(super) async fn thread(
 /// module removes it.
 pub struct RemovalHook(pub std::sync::Arc<dyn crate::store::MailStore>);
 
+/// Register [`RemovalHook`] on `auth`; the engine and the operator CLI
+/// both call this so a removal drops mail data wherever it runs.
+pub fn register_removal_hook(
+    auth: &assay_auth::AuthCtx,
+    store: std::sync::Arc<dyn crate::store::MailStore>,
+) {
+    auth.data_hooks
+        .register(std::sync::Arc::new(RemovalHook(store)));
+}
+
 #[async_trait::async_trait]
 impl assay_auth::ctx::DataHook for RemovalHook {
     async fn agent_removed(&self, _tenant_id: &str, did: &str) -> anyhow::Result<()> {

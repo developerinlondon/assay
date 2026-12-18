@@ -376,10 +376,7 @@ impl MailCtx {
 
     /// Also registers the hook that drops a removed agent's mail data.
     pub fn with_auth(mut self, auth: assay_auth::AuthCtx) -> Self {
-        auth.data_hooks
-            .register(std::sync::Arc::new(crate::api::delete::RemovalHook(
-                self.store.clone(),
-            )));
+        crate::api::delete::register_removal_hook(&auth, self.store.clone());
         self.auth = Some(auth);
         self
     }

@@ -18,7 +18,10 @@ use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::account::{ACCOUNT_PENDING, AccountState};
 use crate::console::chain::{ACCOUNT_ERASED, Erasure};
 use crate::console::notify;
-use crate::console::tenancy_store::{Confirmation, TENANT_DELETED, TenantState};
+use crate::console::tenancy_store::{
+    Confirmation, STALE_PURGE_SECS, TENANT_DELETED, TENANT_PENDING_DELETION, TENANT_PURGING,
+    TenantState,
+};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -356,23 +359,179 @@ pub async fn purge_due(ctx: &AuthCtx) -> anyhow::Result<usize> {
     };
     let mut purged = 0;
     for due in store.due_account_deletions(now_secs()).await? {
-        match store.claim_account_purge(&due.user_id, now_secs()).await? {
-            Ok(()) => {}
-            Err(blockers) => {
-                if !blockers.is_empty() {
-                    tracing::warn!(user = %due.user_id, "account purge blocked: the user owns a tenant that is not empty");
-                }
-                continue;
-            }
-        }
-        match purge_account(ctx, &due).await {
-            Ok(()) => purged += 1,
+        match claim_and_purge(ctx, &due).await {
+            Ok(true) => purged += 1,
+            Ok(false) => {}
             Err(e) => {
                 tracing::warn!(user = %due.user_id, ?e, "account purge failed; retried later")
             }
         }
     }
     Ok(purged)
+}
+
+/// `false` when the claim fails: a last-owner check blocks, or someone else
+/// holds the purge.
+async fn claim_and_purge(ctx: &AuthCtx, due: &AccountState) -> anyhow::Result<bool> {
+    let Some(store) = ctx.console.clone() else {
+        return Ok(false);
+    };
+    if let Err(blockers) = store.claim_account_purge(&due.user_id, now_secs()).await? {
+        if !blockers.is_empty() {
+            tracing::warn!(user = %due.user_id, "account purge blocked: the user owns a tenant that is not empty");
+        }
+        return Ok(false);
+    }
+    purge_account(ctx, due).await?;
+    Ok(true)
+}
+
+/// One tenant an operator purge would delete, with what is in it.
+#[derive(Debug)]
+pub struct TenantImpact {
+    pub tenant_id: String,
+    pub other_members: usize,
+    pub active_subscribers: usize,
+    pub active_agents: usize,
+}
+
+/// What an operator purge touches: `tenants` it deletes, and `in_progress`,
+/// tenants another purge is running on right now, which it leaves.
+#[derive(Debug, Default)]
+pub struct PurgeScope {
+    pub tenants: Vec<TenantImpact>,
+    pub in_progress: Vec<String>,
+}
+
+/// The tenants an operator purge deletes: those the account owns alone
+/// (owner rows plus its own tenant, by the same owner count the last-owner
+/// check uses) that are not deleted or being purged right now. A tenant
+/// with another owner is left alone, and the account's membership in it is
+/// dropped as in any account deletion.
+pub async fn purge_scope(ctx: &AuthCtx, user_id: &str) -> anyhow::Result<PurgeScope> {
+    let (Some(store), Some(identity)) = (ctx.console.clone(), ctx.agent_identity.clone()) else {
+        return Ok(PurgeScope::default());
+    };
+    let mut candidates: Vec<String> = store
+        .memberships(user_id)
+        .await?
+        .into_iter()
+        .filter(|m| m.role == "owner")
+        .map(|m| m.tenant_id)
+        .collect();
+    candidates.push(user_id.to_string());
+    candidates.sort();
+    candidates.dedup();
+    let now = now_secs();
+    let mut out = PurgeScope::default();
+    for tenant in candidates {
+        if let Some(state) = store.tenant_state(&tenant).await? {
+            let busy = state.status == TENANT_PURGING && state.updated_at > now - STALE_PURGE_SECS;
+            if busy {
+                out.in_progress.push(tenant);
+                continue;
+            }
+            if state.status == TENANT_DELETED {
+                continue;
+            }
+        }
+        if crate::console::tenancy::owners(store.as_ref(), &tenant).await? != [user_id] {
+            continue;
+        }
+        let other_members = store
+            .list_members(&tenant)
+            .await?
+            .iter()
+            .filter(|m| m.user_id != user_id && m.role != "none")
+            .count();
+        let instances = identity.list_instances(&tenant, None).await?;
+        let mut active_subscribers = 0;
+        for i in instances.iter().filter(|i| i.status != "removed") {
+            active_subscribers += identity
+                .list_subscriptions_for_service(&i.did, None)
+                .await?
+                .iter()
+                .filter(|s| s.status == "active")
+                .count();
+        }
+        out.tenants.push(TenantImpact {
+            tenant_id: tenant,
+            other_members,
+            active_subscribers,
+            active_agents: instances.iter().filter(|i| i.status == "active").count(),
+        });
+    }
+    Ok(out)
+}
+
+/// Operator purge: skip the restore window and the empty-tenant rule. Every
+/// tenant in [`purge_scope`] is purged the way an expired tenant deletion
+/// is, then the account is purged the way an expired account deletion is.
+/// The email is freed for a new sign-up. `erase` applies only when no
+/// deletion is already pending; a pending one keeps its own flag.
+pub async fn purge_account_now(ctx: &AuthCtx, user_id: &str, erase: bool) -> anyhow::Result<()> {
+    let store = ctx
+        .console
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("the console store is not configured"))?;
+    let now = now_secs();
+    let scope = purge_scope(ctx, user_id).await?;
+    let skipped = if scope.in_progress.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; tenants with a purge already running were skipped: {}",
+            scope.in_progress.join(", ")
+        )
+    };
+    for impact in scope.tenants {
+        let tenant = impact.tenant_id;
+        super::agent::remove_all_agents(ctx, &tenant).await?;
+        let state = TenantState {
+            tenant_id: tenant.clone(),
+            status: TENANT_PENDING_DELETION.to_string(),
+            delete_after: Some(now),
+            requested_by: user_id.to_string(),
+            updated_at: now,
+        };
+        store.put_tenant_state(&state).await?;
+        if !super::super::tenant::danger::purge_tenant(ctx, state).await? {
+            anyhow::bail!("tenant {tenant} is being purged by someone else; retry");
+        }
+    }
+    let expedited = store.expedite_account_deletion(user_id, now).await?;
+    if !expedited {
+        let state = AccountState {
+            user_id: user_id.to_string(),
+            status: ACCOUNT_PENDING.to_string(),
+            delete_after: Some(now),
+            erase,
+            requested_at: now,
+            updated_at: now,
+        };
+        let blockers = store.begin_account_deletion(&state).await?;
+        if !blockers.is_empty() {
+            anyhow::bail!("account still blocked after the tenant purge: {blockers:?}{skipped}");
+        }
+    }
+    if let Some(p) = ctx.oidc_provider.as_ref() {
+        p.refresh.revoke_for_user(user_id).await?;
+    }
+    let due = store
+        .account_state(user_id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("account state missing"))?;
+    if !claim_and_purge(ctx, &due).await? {
+        let kept = if expedited {
+            "; the pending deletion stays due and the hourly sweep will finish it"
+        } else {
+            ""
+        };
+        anyhow::bail!(
+            "account purge was not claimed; it may be in progress elsewhere{kept}{skipped}"
+        );
+    }
+    Ok(())
 }
 
 async fn purge_account(ctx: &AuthCtx, due: &AccountState) -> anyhow::Result<()> {
