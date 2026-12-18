@@ -2,11 +2,10 @@
 
 All notable changes to Assay are documented here.
 
-## assay-engine 0.7.16, assay-auth 0.10.2 and assay-mail 0.4.3 — 2026-12-18
+## Unreleased
 
-Patch release after 0.7.15 / 0.10.1 / 0.4.2. Agents manage their Org through the console API and MCP
-under the same role and grant rules as people. Additive only: no public item changed or removed, no
-migration.
+Agents manage their Org through the console API and MCP under the same role and grant rules as
+people. Additive only: no public item changed or removed, no migration.
 
 ### Added
 
