@@ -255,75 +255,90 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: /tmp/publish-crate.sh assay-mail
 
-  # Cross-compile both products for both targets. Shared between the
-  # release-* jobs.
-  binaries:
-    needs: [detect, libraries]
-    if: |
-      always() &&
-      needs.detect.outputs.binaries_needed == 'true' &&
-      (needs.libraries.result == 'success' || needs.libraries.result == 'skipped')
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-musl
-            suffix: linux-x86_64
-            deps: sudo apt-get update && sudo apt-get install -y musl-tools
-          - os: macos-15
-            target: aarch64-apple-darwin
-            suffix: darwin-aarch64
-            deps: ""
-    # macOS row opt-in routes to the maintainer's local mac runner when
-    # `vars.MAC_LOCAL_RUNNER == 'true'`.
-    runs-on: >-
-      ${{
-        (matrix.os == 'macos-15' && vars.MAC_LOCAL_RUNNER == 'true' && fromJSON('["self-hosted","macos","assay"]'))
-        || matrix.os
-      }}
+  # Binaries build from the workspace by path, so they never wait for crates.io publishing.
+  # Linux is its own job so the engine release can go out before the macOS build finishes.
+  binaries-linux:
+    needs: detect
+    if: needs.detect.outputs.binaries_needed == 'true'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
 
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ needs.detect.outputs.rust_version }}
-          targets: ${{ matrix.target }}
+          targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-x86_64-unknown-linux-musl
 
       - name: Install dependencies
-        if: matrix.deps != ''
-        run: ${{ matrix.deps }}
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build assay runtime
-        run: cargo build --release --target ${{ matrix.target }} -p assay-lua --bin assay
+        run: cargo build --release --target x86_64-unknown-linux-musl -p assay-lua --bin assay
 
       - name: Build assay-engine
-        run: cargo build --profile server --target ${{ matrix.target }} -p assay-engine --bin assay-engine
+        run: cargo build --profile server --target x86_64-unknown-linux-musl -p assay-engine --bin assay-engine
 
       - name: Package artifacts
         run: |
           set -euo pipefail
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/assay         dist/assay-${{ matrix.suffix }}
-          cp target/${{ matrix.target }}/server/assay-engine   dist/assay-engine-${{ matrix.suffix }}
+          cp target/x86_64-unknown-linux-musl/release/assay         dist/assay-linux-x86_64
+          cp target/x86_64-unknown-linux-musl/server/assay-engine   dist/assay-engine-linux-x86_64
           ls -la dist/
 
       - uses: actions/upload-artifact@v7
         with:
-          name: binaries-${{ matrix.target }}
+          name: binaries-x86_64-unknown-linux-musl
+          path: dist/*
+          if-no-files-found: error
+
+  # macOS row opt-in routes to the maintainer's local mac runner when
+  # `vars.MAC_LOCAL_RUNNER == 'true'`.
+  binaries:
+    needs: detect
+    if: needs.detect.outputs.binaries_needed == 'true'
+    runs-on: ${{ vars.MAC_LOCAL_RUNNER == 'true' && fromJSON('["self-hosted","macos","assay"]') || 'macos-15' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.detect.outputs.rust_version }}
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-aarch64-apple-darwin
+
+      - name: Build assay runtime
+        run: cargo build --release --target aarch64-apple-darwin -p assay-lua --bin assay
+
+      - name: Build assay-engine
+        run: cargo build --profile server --target aarch64-apple-darwin -p assay-engine --bin assay-engine
+
+      - name: Package artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp target/aarch64-apple-darwin/release/assay         dist/assay-darwin-aarch64
+          cp target/aarch64-apple-darwin/server/assay-engine   dist/assay-engine-darwin-aarch64
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binaries-aarch64-apple-darwin
           path: dist/*
           if-no-files-found: error
 
   release-assay-engine:
-    needs: [detect, libraries, binaries]
+    needs: [detect, binaries-linux]
     if: |
       always() &&
-      (needs.libraries.result == 'success' || needs.libraries.result == 'skipped') &&
-      (needs.binaries.result == 'success' || needs.binaries.result == 'skipped')
+      (needs.binaries-linux.result == 'success' || needs.binaries-linux.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -331,30 +346,12 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ needs.detect.outputs.rust_version }}
-
-      - name: Publish assay-engine to crates.io
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          set -euo pipefail
-          status=$(curl -sS -o /dev/null -w '%{http_code}' \
-            -A 'assay-release-ci' \
-            "https://crates.io/api/v1/crates/assay-engine/${{ needs.detect.outputs.assay_engine_version }}")
-          if [ "$status" = "200" ]; then
-            echo "already published — skipping"
-          else
-            cargo publish --allow-dirty -p assay-engine
-          fi
-
       # Source the binaries: from a prior GH release if present, else
       # from the binaries job's upload.
       - uses: actions/download-artifact@v8
         if: needs.detect.outputs.assay_engine_release_exists != 'true'
         with:
-          pattern: binaries-*
+          pattern: binaries-x86_64-unknown-linux-musl
           path: artifacts
           merge-multiple: true
 
@@ -368,8 +365,7 @@ jobs:
           mkdir -p artifacts
           cd artifacts
           gh release download "assay-engine-v${VERSION}" \
-            --pattern 'assay-engine-linux-x86_64' \
-            --pattern 'assay-engine-darwin-aarch64'
+            --pattern 'assay-engine-linux-x86_64'
           ls -la
 
       - name: Prepare release assets
@@ -377,8 +373,8 @@ jobs:
           set -euo pipefail
           cd artifacts
           chmod +x assay-engine-* 2>/dev/null || true
-          sha256sum assay-engine-* > ../engine-checksums.txt
-          for f in assay-engine-linux-x86_64 assay-engine-darwin-aarch64; do sha256sum "$f" > "$f.sha256"; done
+          sha256sum assay-engine-linux-x86_64 > ../engine-checksums.txt
+          sha256sum assay-engine-linux-x86_64 > assay-engine-linux-x86_64.sha256
           cd ..
           cat engine-checksums.txt
 
@@ -420,9 +416,7 @@ jobs:
             --title "assay-engine ${VERSION}" \
             --notes-file "../notes.md" \
             assay-engine-linux-x86_64 \
-            assay-engine-darwin-aarch64 \
             assay-engine-linux-x86_64.sha256 \
-            assay-engine-darwin-aarch64.sha256 \
             ../engine-checksums.txt
 
       - uses: docker/login-action@v4
@@ -459,6 +453,77 @@ jobs:
           tags: |
             ghcr.io/developerinlondon/assay-engine:${{ needs.detect.outputs.assay_engine_version }}
             ghcr.io/developerinlondon/assay-engine:latest
+
+  # Same publish as before, off the release's critical path: the packaged crate is
+  # recompiled by cargo's verify step, which takes minutes.
+  publish-engine-crate:
+    needs: [detect, libraries]
+    if: |
+      always() &&
+      needs.detect.outputs.assay_engine_bumped == 'true' &&
+      (needs.libraries.result == 'success' || needs.libraries.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ needs.detect.outputs.rust_version }}
+
+      - name: Publish assay-engine to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -A 'assay-release-ci' \
+            "https://crates.io/api/v1/crates/assay-engine/${{ needs.detect.outputs.assay_engine_version }}")
+          if [ "$status" = "200" ]; then
+            echo "already published — skipping"
+          else
+            cargo publish --allow-dirty -p assay-engine
+          fi
+
+  # The macOS engine binary joins the release once its build finishes; the x86_64 asset and
+  # its checksum are already there.
+  attach-engine-macos:
+    needs: [detect, release-assay-engine, binaries]
+    if: |
+      always() &&
+      needs.release-assay-engine.result == 'success' &&
+      needs.binaries.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: assay-engine-v${{ needs.detect.outputs.assay_engine_version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries-aarch64-apple-darwin
+          path: artifacts
+
+      - name: Attach the macOS asset and extend the checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          chmod +x assay-engine-darwin-aarch64
+          sha256sum assay-engine-darwin-aarch64 > assay-engine-darwin-aarch64.sha256
+          gh release download "$TAG" --pattern engine-checksums.txt --repo "$GITHUB_REPOSITORY"
+          { grep -v ' assay-engine-darwin-aarch64$' engine-checksums.txt || true; cat assay-engine-darwin-aarch64.sha256; } > merged.txt
+          mv merged.txt engine-checksums.txt
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+            assay-engine-darwin-aarch64 assay-engine-darwin-aarch64.sha256 engine-checksums.txt
+
+  pin-lab-engine:
+    needs: [detect, release-assay-engine]
+    if: |
+      always() &&
+      needs.detect.outputs.assay_engine_bumped == 'true' &&
+      needs.release-assay-engine.result == 'success'
+    uses: ./.github/workflows/pin-lab-engine.yml
+    with:
+      version: ${{ needs.detect.outputs.assay_engine_version }}
+    secrets: inherit
 
   # Roll the in-cluster deployment to the version we just pushed, then
   # smoke-check the engine_version field via port-forward. We hit the
@@ -545,11 +610,10 @@ jobs:
   # Tag, GH release, and both docker images. Does not depend on the
   # crate publish — runs in parallel with release-assay-lua-crate.
   release-assay-lua:
-    needs: [detect, libraries, binaries]
+    needs: [detect, binaries-linux]
     if: |
       always() &&
-      (needs.libraries.result == 'success' || needs.libraries.result == 'skipped') &&
-      (needs.binaries.result == 'success' || needs.binaries.result == 'skipped')
+      (needs.binaries-linux.result == 'success' || needs.binaries-linux.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -560,7 +624,7 @@ jobs:
       - uses: actions/download-artifact@v8
         if: needs.detect.outputs.assay_lua_release_exists != 'true'
         with:
-          pattern: binaries-*
+          pattern: binaries-x86_64-unknown-linux-musl
           path: artifacts
           merge-multiple: true
 
@@ -574,17 +638,16 @@ jobs:
           mkdir -p artifacts
           cd artifacts
           gh release download "assay-lua-v${VERSION}" \
-            --pattern 'assay-linux-x86_64' \
-            --pattern 'assay-darwin-aarch64'
+            --pattern 'assay-linux-x86_64'
           ls -la
 
       - name: Prepare release assets
         run: |
           set -euo pipefail
           cd artifacts
-          chmod +x assay-linux-x86_64 assay-darwin-aarch64 2>/dev/null || true
-          sha256sum assay-linux-x86_64 assay-darwin-aarch64 > ../lua-checksums.txt
-          for f in assay-linux-x86_64 assay-darwin-aarch64; do sha256sum "$f" > "$f.sha256"; done
+          chmod +x assay-linux-x86_64 2>/dev/null || true
+          sha256sum assay-linux-x86_64 > ../lua-checksums.txt
+          sha256sum assay-linux-x86_64 > assay-linux-x86_64.sha256
           cd ..
           cat lua-checksums.txt
 
@@ -623,9 +686,7 @@ jobs:
             --title "assay-lua ${VERSION}" \
             --notes-file "../notes.md" \
             assay-linux-x86_64 \
-            assay-darwin-aarch64 \
             assay-linux-x86_64.sha256 \
-            assay-darwin-aarch64.sha256 \
             ../lua-checksums.txt
 
       - uses: docker/login-action@v4
@@ -688,6 +749,34 @@ jobs:
             RUST_VERSION=${{ needs.detect.outputs.rust_version }}
           tags: |
             ghcr.io/developerinlondon/assay:${{ needs.detect.outputs.assay_lua_version }}-sh
+
+  attach-lua-macos:
+    needs: [detect, release-assay-lua, binaries]
+    if: |
+      always() &&
+      needs.release-assay-lua.result == 'success' &&
+      needs.binaries.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: assay-lua-v${{ needs.detect.outputs.assay_lua_version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries-aarch64-apple-darwin
+          path: artifacts
+
+      - name: Attach the macOS asset and extend the checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          chmod +x assay-darwin-aarch64
+          sha256sum assay-darwin-aarch64 > assay-darwin-aarch64.sha256
+          gh release download "$TAG" --pattern lua-checksums.txt --repo "$GITHUB_REPOSITORY"
+          { grep -v ' assay-darwin-aarch64$' lua-checksums.txt || true; cat assay-darwin-aarch64.sha256; } > merged.txt
+          mv merged.txt lua-checksums.txt
+          gh release upload "$TAG" --clobber --repo "$GITHUB_REPOSITORY" \
+            assay-darwin-aarch64 assay-darwin-aarch64.sha256 lua-checksums.txt
 
   publish-extension:
     needs: detect
