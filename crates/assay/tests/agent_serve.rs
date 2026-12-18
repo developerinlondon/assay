@@ -379,6 +379,39 @@ async fn preamble_prefixes_stdin_with_ids_filled_in() {
 }
 
 #[tokio::test]
+async fn preamble_is_in_the_prompt_file_and_prompt_argument() {
+    let (url, calls) = engine().await;
+    let mut cfg = config(
+        &url,
+        &[
+            "sh",
+            "-c",
+            "head -1 \"$1\"; echo \"$2\" | head -1",
+            "sh",
+            "{prompt_file}",
+            "{prompt}",
+        ],
+    );
+    cfg.text_input = true;
+    cfg.extras.preamble = Some("TASK {task_id}".to_string());
+    let app = router(cfg).unwrap();
+    deliver(
+        &app,
+        "msg_pp",
+        &send_message("01MSG0000000000000000000FF"),
+        SECRET,
+    )
+    .await;
+    let seen = wait_for(&calls, 1).await;
+    let body = seen[0].1["body"].as_str().unwrap();
+    assert_eq!(
+        body.lines().filter(|l| l.starts_with("TASK ")).count(),
+        2,
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn prompt_file_is_private_and_removed_even_when_the_command_cannot_start() {
     let (url, calls) = engine().await;
     let probe = std::env::temp_dir().join(format!("assay-serve-mode-{}", std::process::id()));

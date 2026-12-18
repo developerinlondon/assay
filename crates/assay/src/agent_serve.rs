@@ -330,7 +330,13 @@ pub(crate) async fn run_process(
     let meta = &message["metadata"];
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let vars = ids(message);
-    let prompt = text_prompt(message);
+    let preamble = cfg
+        .extras
+        .preamble
+        .as_ref()
+        .map(|p| format!("{}\n", fill(p, &vars)))
+        .unwrap_or_default();
+    let prompt = format!("{preamble}{}", text_prompt(message));
     let scratch = tempfile::Builder::new()
         .prefix("assay-serve-")
         .tempdir()
@@ -381,14 +387,11 @@ pub(crate) async fn run_process(
     let mut child = command
         .spawn()
         .map_err(|e| format!("could not start command: {e}"))?;
-    let body = if text_input {
+    let input = if text_input {
         prompt
     } else {
-        json!({ "message": message, "trust": "untrusted_data" }).to_string()
-    };
-    let input = match &cfg.extras.preamble {
-        Some(preamble) => format!("{}\n{body}", fill(preamble, &vars)),
-        None => body,
+        let body = json!({ "message": message, "trust": "untrusted_data" });
+        format!("{preamble}{body}")
     };
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().ok_or("no stdout")?;

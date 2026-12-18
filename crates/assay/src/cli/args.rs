@@ -357,6 +357,9 @@ pub(crate) enum NamespaceCommands {
 pub(crate) enum AgentCommands {
     /// Enrol a desktop agent with AgentID: `keygen`, then `finish`, then `token`.
     ///
+    /// This does not issue re-enrol codes: a re-enrol code needs a signed-in
+    /// owner and an instance created with `keep_existing_keys=false`.
+    ///
     /// The private key is generated on, and never leaves, this machine.
     Enrol {
         /// keygen | finish | token
@@ -509,8 +512,10 @@ pub(crate) enum AgentCommands {
         /// the file is never rotated.
         #[arg(long)]
         record: Option<String>,
-        /// File whose text prefixes the command's stdin; `{task_id}`,
-        /// `{context_id}`, `{sender_did}` and `{message_id}` are filled in.
+        /// File whose text prefixes the message in the command's stdin, `{prompt}` and
+        /// `{prompt_file}`; `{task_id}`, `{context_id}`, `{sender_did}` and
+        /// `{message_id}` are filled in. It counts toward the size limit of a
+        /// `{prompt}` argument. Harness modes (`--harness`) do not use it.
         #[arg(long)]
         preamble_file: Option<String>,
         /// Working directory of the command.

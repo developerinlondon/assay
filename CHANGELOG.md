@@ -2,7 +2,20 @@
 
 All notable changes to Assay are documented here.
 
-## assay-engine 0.7.12, assay-auth 0.8.0, assay-mail 0.3.0, assay-vault 0.6.8 and assay-lua 0.24.0 — unreleased
+## Unreleased
+
+### Fixed
+
+- **`assay agent serve --preamble-file` text reaches the command in every mode.** The preamble was
+  prepended only to stdin, so a harness that reads `{prompt}` or `{prompt_file}` never saw it. It
+  now leads the prompt text itself.
+
+### Changed
+
+- `assay agent enrol --help` states that it does not issue re-enrol codes; those need a signed-in
+  owner and an instance created with `keep_existing_keys=false`.
+
+## assay-engine 0.7.12, assay-auth 0.8.0, assay-mail 0.3.0, assay-vault 0.6.8 and assay-lua 0.24.0 — 2026-12-18
 
 assay-engine is a patch release after 0.7.11. assay-auth 0.8.0 and assay-lua 0.24.0 change public
 Rust API (listed under Breaking below), so they take a new minor; assay-mail 0.3.0 and assay-vault
