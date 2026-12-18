@@ -2,8 +2,6 @@
 
 use std::sync::Arc;
 
-use axum::Router;
-use axum::extract::FromRef;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde_json::json;
@@ -85,26 +83,31 @@ pub(crate) fn now_secs() -> f64 {
     crate::agent_identity::now_secs()
 }
 
-macro_rules! console_routes {
-    ($($method:ident $path:literal => $handler:path,)*) => {
-        /// Every console route as `(method, path)`, mounted under
-        /// `/api/v1/engine/auth`: the one list [`router`] and the MCP console
-        /// tools are both built from.
+/// Builds `ROUTES`, every route as `(method, path)`, and `router`, mounted
+/// from that same list, so nothing can serve a route the table omits. Each
+/// entry is `method "path" => handler`, with an optional `[layer]`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! route_table {
+    ([$($bound:ty),*] $($method:ident $path:literal => $handler:path $([$layer:expr])?,)*) => {
+        /// Every route as `(method, path)`: the one list [`router`] and the
+        /// MCP tools are built from.
         pub const ROUTES: &[(&str, &str)] = &[$((stringify!($method), $path)),*];
 
-        /// Every console route, mounted under `/api/v1/engine/auth`.
-        pub fn router<S>() -> Router<S>
+        /// Every route in [`ROUTES`].
+        pub fn router<S>() -> ::axum::Router<S>
         where
             S: Clone + Send + Sync + 'static,
-            AuthCtx: FromRef<S>,
-            AdminApiKeys: FromRef<S>,
+            $($bound: ::axum::extract::FromRef<S>,)*
         {
-            Router::new()$(.route($path, axum::routing::$method($handler)))*
+            ::axum::Router::new()
+                $(.route($path, ::axum::routing::$method($handler)$(.layer($layer))?))*
         }
     };
 }
 
-console_routes! {
+crate::route_table! {
+    [AuthCtx, AdminApiKeys]
     get "/groups" => groups::list,
     post "/groups" => groups::create,
     get "/groups/{slug}" => groups::get_one,

@@ -4,9 +4,18 @@
 mod common;
 
 use assay_mail::MailLimits;
-use common::mcp::Framing;
+use common::mcp::{Framing, McpAgent};
 use common::{Who, World};
 use serde_json::{Value, json};
+
+/// usr_a's Org with agent Paul and an MCP-connected agent, Claude.
+async fn owner_paul_and_claude() -> (World, String, McpAgent) {
+    let world = World::with_mcp(MailLimits::default()).await;
+    world.add_owner("usr_a", "nayeem").await;
+    let paul = world.add_agent("usr_a", "paul00000001", "Paul").await;
+    let agent = world.connect_mcp_agent("usr_a", "Claude").await;
+    (world, paul, agent)
+}
 
 fn ok(r: &Value) -> &Value {
     assert_eq!(r["isError"], false, "{r}");
@@ -15,10 +24,7 @@ fn ok(r: &Value) -> &Value {
 
 #[tokio::test]
 async fn grant_tools_need_the_grants_scope_and_never_self_grant() {
-    let world = World::with_mcp(MailLimits::default()).await;
-    world.add_owner("usr_a", "nayeem").await;
-    let paul = world.add_agent("usr_a", "paul00000001", "Paul").await;
-    let agent = world.connect_mcp_agent("usr_a", "Claude").await;
+    let (world, paul, agent) = owner_paul_and_claude().await;
 
     let no_scope = world.tool(&agent.token, "grants_list", json!({})).await;
     assert_eq!(no_scope["isError"], true, "mail scope alone is not enough");
@@ -96,10 +102,7 @@ async fn grants_list_says_when_it_stopped_short() {
 
 #[tokio::test]
 async fn console_tools_run_the_console_routes_under_the_agents_own_role() {
-    let world = World::with_mcp(MailLimits::default()).await;
-    world.add_owner("usr_a", "nayeem").await;
-    let paul = world.add_agent("usr_a", "paul00000001", "Paul").await;
-    let agent = world.connect_mcp_agent("usr_a", "Claude").await;
+    let (world, paul, agent) = owner_paul_and_claude().await;
     let names = |r: &Value| -> Vec<String> {
         r["result"]["tools"]
             .as_array()
@@ -112,7 +115,9 @@ async fn console_tools_run_the_console_routes_under_the_agents_own_role() {
         .rpc(&agent.token, Framing::Legacy, "tools/list", json!({}))
         .await;
     assert!(
-        !names(&list.body).iter().any(|n| n.starts_with("console_")),
+        !names(&list.body)
+            .iter()
+            .any(|n| n.starts_with("console_") || n.starts_with("mail_")),
         "an agent with no role in its Org sees no console tools"
     );
     let refused = world
@@ -139,6 +144,7 @@ async fn console_tools_run_the_console_routes_under_the_agents_own_role() {
         "one tool per console route"
     );
     assert!(listed.contains(&"console_put_permissions_agents_id".to_string()));
+    mail_tools_reach_their_routes(&world, &agent, &listed).await;
 
     let agents = world
         .tool(&agent.token, "console_get_permissions_agents", json!({}))
@@ -225,4 +231,35 @@ async fn console_tools_run_the_console_routes_under_the_agents_own_role() {
         .tool(&agent.token, "console_get_permissions_agents", json!({}))
         .await;
     assert_eq!(demoted["isError"], true, "demotion takes effect at once");
+}
+
+async fn mail_tools_reach_their_routes(world: &World, agent: &McpAgent, listed: &[String]) {
+    assert_eq!(
+        listed.iter().filter(|n| n.starts_with("mail_")).count(),
+        assay_mail::api::ROUTES.len() - 2,
+        "one tool per messages route except the two raw blob routes"
+    );
+    assert!(!listed.contains(&"mail_post_blobs".to_string()));
+    for tool in [
+        "mail_get_storage_me",
+        "mail_get_storage_usage",
+        "mail_get_owner_notifications",
+        "mail_get_files",
+        "mail_get_owner_inbox",
+    ] {
+        let r = world.tool(&agent.token, tool, json!({})).await;
+        assert_ne!(r["isError"], true, "{tool}: {r}");
+    }
+    let missing = world
+        .tool(
+            &agent.token,
+            "mail_delete_files_id",
+            json!({ "id": "file_missing" }),
+        )
+        .await;
+    let why: Value = serde_json::from_str(missing["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        why["status"], 404,
+        "the delete reached the handler: {missing}"
+    );
 }

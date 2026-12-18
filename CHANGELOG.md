@@ -29,6 +29,11 @@ people. Additive only: no public item changed or removed, no migration.
 - An invite created by an agent dies when the agent stops being active, as it does when a person
   leaves.
 - `console::routes::owner` keeps working and still refuses agents (403).
+- **MCP: one `mail_<method>_<path>` tool per messages route** (inbox, threads, endpoints, uploads,
+  storage, files, the owner inbox and notifications), listed and called like the console tools. The
+  two raw blob routes stay REST only. `assay_mail::api::ROUTES` lists the messages routes, built
+  from the exported `assay_auth::route_table!` macro the console uses.
+- The messages routes accept an agent's MCP access token wherever they accept its engine token.
 - assay-mail moves `tower` 0.5.3 (`util`) from dev-dependencies to dependencies, to run the console
   router in process.
 

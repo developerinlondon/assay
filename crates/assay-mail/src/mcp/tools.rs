@@ -60,7 +60,7 @@ pub async fn call(
         "set_avatar" => super::avatar_tools::set(auth, me, args).await,
         "clear_avatar" => super::avatar_tools::clear(auth, me).await,
         n if super::console_tools::is_console(n) => {
-            super::console_tools::call(auth, headers, n, args).await
+            super::console_tools::call(ctx, auth, headers, n, args).await
         }
         n if super::grant_tools::NAMES.contains(&n) => {
             super::grant_tools::call(auth, caller, n, args).await

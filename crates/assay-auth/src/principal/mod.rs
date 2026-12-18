@@ -143,14 +143,29 @@ pub async fn human_principal(auth: &AuthCtx, user_id: &str) -> anyhow::Result<Op
 /// The authenticated caller as a principal. The admin api-key has no
 /// identity and is refused; so is an agent revoked after its token was
 /// issued, and a `did:web` subject asserted by an external issuer.
+/// The agent behind an MCP access token, which is bound to the MCP resource
+/// and so never passes the engine-token check.
+async fn mcp_agent(headers: &HeaderMap, auth: &AuthCtx) -> Option<anyhow::Result<Principal>> {
+    let (_, instance) = crate::oidc_provider::mcp::grant::authorize_mcp_bearer(auth, headers)
+        .await
+        .ok()?;
+    resolve_did(auth, &instance.did).await.transpose()
+}
+
 pub async fn caller_principal(
     headers: &HeaderMap,
     auth: &AuthCtx,
     keys: &AdminApiKeys,
 ) -> Result<Principal, CallerError> {
-    let caller = extract_caller(headers, auth, keys)
-        .await
-        .map_err(CallerError::Unauthenticated)?;
+    let caller = match extract_caller(headers, auth, keys).await {
+        Ok(caller) => caller,
+        Err(refusal) => {
+            return match mcp_agent(headers, auth).await {
+                Some(found) => found.map_err(CallerError::Internal),
+                None => Err(CallerError::Unauthenticated(refusal)),
+            };
+        }
+    };
     if matches!(caller.source, CallerSource::AdminApiKey) {
         return Err(CallerError::Forbidden(
             "this route needs a principal identity; the admin key has none",
