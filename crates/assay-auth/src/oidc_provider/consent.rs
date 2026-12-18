@@ -40,13 +40,13 @@ use askama::Template;
     <li>{{ scope }}</li>
     {% endfor %}
   </ul>
-  <form method="POST" action="/authorize/consent">
+  <form method="POST" action="{{ issuer }}/authorize/consent">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <input type="hidden" name="resume_token" value="{{ resume_token }}" />
     <input type="hidden" name="decision" value="allow" />
     <button class="allow" type="submit">Allow</button>
   </form>
-  <form method="POST" action="/authorize/consent">
+  <form method="POST" action="{{ issuer }}/authorize/consent">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
     <input type="hidden" name="resume_token" value="{{ resume_token }}" />
     <input type="hidden" name="decision" value="deny" />
@@ -118,7 +118,7 @@ mod tests {
         assert!(html.contains("email"));
         assert!(html.contains("csrf_xyz"));
         assert!(html.contains("resume_abc"));
-        assert!(html.contains("/authorize/consent"));
+        assert!(html.contains("action=\"https://idp.example.com/authorize/consent\""));
     }
 
     #[test]
