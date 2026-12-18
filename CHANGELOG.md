@@ -2,6 +2,52 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.17 and assay-auth 0.10.3 — unreleased
+
+Patch release. Orgs become first-class tenants, with the screens' backend, Org-scoped sign-in to
+apps, and account sign-in methods. Additive public API. Migrations: auth V28 to V31; V28 backfills
+existing tenants once.
+
+### Added
+
+- **Orgs.** A user creates any number of Orgs (`org_` ids) and owns each one. Every Org is a tenant:
+  membership, roles, invites and the danger zone work in it through the `x-agentid-tenant` header.
+  Console routes: `GET`/`POST /orgs`, `GET`/`PATCH`/`DELETE /orgs/{id}` and `POST /orgs/{id}/leave`.
+  Each Org's JSON carries the caller's capabilities. `PATCH /members/{id}` takes a title. An Org's
+  DID document resolves. Someone with no role in an Org gets 404 for it.
+- **Org links**: two-sided agreements between Orgs, an inbound policy and blocks (`/org-links`,
+  `/org-links/policy`, `/org-links/{peer}`, `/org-links/{peer}/block`).
+- **Org services**: publish, list, a directory and unpublish (`/org-services`,
+  `/org-services/directory`, `/org-services/{id}`).
+- **Agent join codes**: single-use, expiring codes an agent redeems with a signed request; an Admin
+  approves or rejects the join (`/agent-joins`, `/agent-joins/codes`, `/agent-joins/{id}/approve`,
+  `/agent-joins/{id}/reject`).
+- **Member profiles and memberOf**: `GET /members/{id}` profile, `GET`/`PUT /me/member-of`
+  publishing memberships on the user's DID document, and `POST /members/invites/preview`.
+- **Sign in to an app as one Org.** The `org` OIDC scope puts an Org picker on the consent page; the
+  app receives only the chosen Org's id, name, DID and the user's role. Codes, refresh tokens, the
+  ID and access tokens and userinfo carry the Org, and every mint and userinfo call re-checks the
+  membership. The consent POST is refused for an Org the user is not in. Remembered consent is per
+  (user, client, Org).
+- **Sign-in methods.** `GET /me/sign-in-methods` lists password, passkeys and linked upstream
+  identities (email and link time, never the subject).
+  `POST`/`DELETE /me/sign-in-methods/{provider}` link and unlink an upstream identity; an identity
+  linked to another account is refused, and removing the last way in is refused with 409.
+- **Recent sign-in.** Setting a password, registering a passkey and changing sign-in methods need a
+  session created in the last ten minutes, else 403 `recent_login_required`. `POST /me/reauth`
+  replaces the session after a password or passkey proof.
+- **Store API.** `OrgStore`, `OrgScreensStore` and `SignInStore` are reached through new
+  `ConsoleStore::orgs`, `org_screens` and `sign_in` accessors, which default to `None`. A custom
+  console store keeps compiling; the routes that need those tables answer with an error until it
+  returns `Some(self)`. The OIDC code and refresh stores gain `create_bound`, `consume_bound` and
+  `get_bound`, which carry the Org; their defaults refuse to bind one.
+
+### Changed
+
+- Agents no longer reference `auth.users`, so an Org's id need not be a user's (the foreign keys are
+  dropped; SQLite rebuilds the two agent tables). The last-owner check no longer assumes an implicit
+  founder for a tenant that is not a user.
+
 ## assay-engine 0.7.15, assay-auth 0.10.1 and assay-mail 0.4.2 — 2026-12-18
 
 Patch release after 0.7.14 / 0.10.0, carrying two changes: the operator purge and agents setting

@@ -153,6 +153,16 @@ where
         .route("/me/sessions/{id}", delete(me::revoke_session))
         .route("/me/passkeys", get(me::passkeys))
         .route(
+            "/me/sign-in-methods",
+            get(crate::console::signin::routes::list),
+        )
+        .route(
+            "/me/sign-in-methods/{provider}",
+            post(crate::console::signin::routes::link)
+                .delete(crate::console::signin::routes::unlink),
+        )
+        .route("/me/reauth", post(crate::console::signin::routes::reauth))
+        .route(
             "/me/passkeys/{id}",
             patch(me::rename_passkey).delete(me::remove_passkey),
         )
@@ -172,7 +182,9 @@ where
         .route("/members", get(tenant::members::list))
         .route(
             "/members/{user_id}",
-            patch(tenant::members::change_role).delete(tenant::members::remove),
+            get(tenant::profiles::member)
+                .patch(tenant::members::patch_member)
+                .delete(tenant::members::remove),
         )
         .route(
             "/members/invites",
@@ -183,7 +195,70 @@ where
             delete(tenant::members::revoke_invite),
         )
         .route("/members/accept", post(tenant::members::accept))
+        .route(
+            "/members/invites/preview",
+            post(tenant::profiles::preview_invite),
+        )
+        .route(
+            "/me/member-of",
+            get(tenant::profiles::get_member_of).put(tenant::profiles::put_member_of),
+        )
+        .route("/org-links", get(tenant::org_links::list))
+        .route(
+            "/org-links/policy",
+            axum::routing::put(tenant::org_links::set_policy),
+        )
+        .route(
+            "/org-links/{peer}",
+            axum::routing::put(tenant::org_links::put_terms).delete(tenant::org_links::remove),
+        )
+        .route(
+            "/org-links/{peer}/block",
+            axum::routing::put(tenant::org_links::block).delete(tenant::org_links::unblock),
+        )
+        .route(
+            "/org-services",
+            get(tenant::org_services::list).post(tenant::org_services::add),
+        )
+        .route(
+            "/org-services/directory",
+            get(tenant::org_services::directory),
+        )
+        .route(
+            "/org-services/{id}",
+            delete(tenant::org_services::unpublish),
+        )
+        .route(
+            "/agent-joins",
+            get(tenant::agent_joins::list).post(tenant::agent_joins::redeem),
+        )
+        .route(
+            "/agent-joins/codes",
+            get(tenant::agent_joins::list_codes).post(tenant::agent_joins::create_code),
+        )
+        .route(
+            "/agent-joins/codes/{id}",
+            delete(tenant::agent_joins::revoke_code),
+        )
+        .route("/agent-joins/lookup", post(tenant::agent_joins::lookup))
+        .route("/agent-joins/{id}", get(tenant::agent_joins::status))
+        .route(
+            "/agent-joins/{id}/approve",
+            post(tenant::agent_joins::approve),
+        )
+        .route(
+            "/agent-joins/{id}/reject",
+            post(tenant::agent_joins::reject),
+        )
         .route("/me/tenants", get(tenant::members::my_tenants))
+        .route("/orgs", get(tenant::orgs::list).post(tenant::orgs::create))
+        .route(
+            "/orgs/{id}",
+            get(tenant::orgs::get_one)
+                .patch(tenant::orgs::rename)
+                .delete(tenant::orgs::remove),
+        )
+        .route("/orgs/{id}/leave", post(tenant::orgs::leave))
         .route(
             "/me/notifications",
             get(tenant::notifications::get).put(tenant::notifications::put),

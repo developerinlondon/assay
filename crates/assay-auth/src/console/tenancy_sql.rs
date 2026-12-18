@@ -24,6 +24,7 @@ const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(*) FROM auth.tenant_members
                   WHERE tenant_id = ? AND role = 'owner')
               + (CASE WHEN EXISTS (SELECT 1 FROM auth.tenant_members
                                    WHERE tenant_id = ? AND user_id = ?)
+                        OR NOT EXISTS (SELECT 1 FROM auth.users WHERE id = ?)
                       THEN 0 ELSE 1 END) AS n";
 
 /// The statements one role change runs, in order, with their binds.
@@ -74,6 +75,7 @@ macro_rules! run_role_changes {
             }
         }
         let row = sqlx::query(&$conv(COUNT_OWNERS))
+            .bind($tenant)
             .bind($tenant)
             .bind($tenant)
             .bind($tenant)

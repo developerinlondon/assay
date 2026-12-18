@@ -17,6 +17,8 @@ mod deletion;
 mod harness;
 #[path = "lifecycle/lab.rs"]
 mod lab;
+#[path = "console/signin/methods.rs"]
+mod methods;
 #[path = "console/profile.rs"]
 mod profile;
 #[path = "console/service_tokens.rs"]

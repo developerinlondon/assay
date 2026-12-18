@@ -11,6 +11,8 @@
 
 #[path = "console/act_for.rs"]
 mod act_for;
+#[path = "console/agent_joins.rs"]
+mod agent_joins;
 #[path = "console/backfill.rs"]
 mod backfill;
 mod common;
@@ -22,6 +24,12 @@ mod harness;
 mod lab;
 #[path = "console/members_view.rs"]
 mod members_view;
+#[path = "console/signin/org_consent.rs"]
+mod org_consent;
+#[path = "console/org_screens.rs"]
+mod org_screens;
+#[path = "console/orgs.rs"]
+mod orgs;
 #[path = "console/tenant_kit.rs"]
 mod tenant_kit;
 
@@ -501,8 +509,16 @@ async fn a_role_change_that_names_a_removed_member_changes_nothing() {
         !store.change_roles(OWNER, &changes, 1.0).await.unwrap(),
         "THIRD is no member"
     );
-    assert!(
-        store.get_member(OWNER, OWNER).await.unwrap().is_none(),
+    let founder = async || {
+        store
+            .get_member(OWNER, OWNER)
+            .await
+            .unwrap()
+            .map(|m| m.role)
+    };
+    assert_eq!(
+        founder().await.as_deref(),
+        Some("owner"),
         "the founder kept its role"
     );
     let alone = [RoleChange {
@@ -513,7 +529,7 @@ async fn a_role_change_that_names_a_removed_member_changes_nothing() {
         !store.change_roles(OWNER, &alone, 1.0).await.unwrap(),
         "no owner would remain"
     );
-    assert!(store.get_member(OWNER, OWNER).await.unwrap().is_none());
+    assert_eq!(founder().await.as_deref(), Some("owner"));
 }
 
 #[tokio::test]

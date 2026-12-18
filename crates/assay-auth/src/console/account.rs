@@ -92,6 +92,7 @@ const CONFIRM_REVOKE: &[&str] = &[
     "UPDATE auth.oidc_refresh_tokens SET revoked = TRUE WHERE user_id = ?",
     "DELETE FROM auth.oidc_sessions WHERE user_id = ?",
     "DELETE FROM auth.oidc_consents WHERE user_id = ?",
+    "DELETE FROM auth.oidc_org_consents WHERE user_id = ?",
 ];
 
 /// Deleted at the purge; each binds the user id. The user row itself is
@@ -112,6 +113,7 @@ const ACCOUNT_PURGE: &[&str] = &[
     "DELETE FROM auth.oidc_refresh_tokens WHERE user_id = ?",
     "DELETE FROM auth.oidc_sessions WHERE user_id = ?",
     "DELETE FROM auth.oidc_consents WHERE user_id = ?",
+    "DELETE FROM auth.oidc_org_consents WHERE user_id = ?",
     "DELETE FROM auth.erasure_holds WHERE user_id = ?",
     "DELETE FROM auth.zanzibar_tuples WHERE subject_type = 'user' AND subject_id = ?",
     "DELETE FROM auth.zanzibar_tuples WHERE object_type = 'user' AND object_id = ?",
