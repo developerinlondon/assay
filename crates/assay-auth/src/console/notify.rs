@@ -76,7 +76,7 @@ async fn members(ctx: &AuthCtx, tenant: &str) -> Vec<String> {
         .filter(|m| m.role != super::tenancy::ROLE_NONE && m.role != "viewer")
         .map(|m| m.user_id)
         .collect();
-    if !users.iter().any(|u| u == tenant) {
+    if super::tenancy::is_founder(tenant, tenant) && !users.iter().any(|u| u == tenant) {
         users.push(tenant.to_string());
     }
     users
@@ -119,7 +119,7 @@ pub async fn owners_event(ctx: &AuthCtx, tenant: &str, subject: &str, body: &str
         .filter(|m| m.role == "owner")
         .map(|m| m.user_id)
         .collect();
-    if !owners.iter().any(|u| u == tenant) {
+    if super::tenancy::is_founder(tenant, tenant) && !owners.iter().any(|u| u == tenant) {
         owners.push(tenant.to_string());
     }
     let mut to = Vec::new();

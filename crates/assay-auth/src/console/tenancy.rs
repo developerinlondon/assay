@@ -82,6 +82,12 @@ pub fn selected_tenant(headers: &HeaderMap, user_id: &str) -> String {
         .to_string()
 }
 
+/// Whether `user` founded `tenant`: a personal tenant's id is its founder's
+/// user id. An Org id is never a user.
+pub fn is_founder(tenant: &str, user: &str) -> bool {
+    tenant == user && !tenant.starts_with(crate::console::orgs::ORG_PREFIX)
+}
+
 pub async fn effective_role(
     store: &dyn ConsoleStore,
     tenant: &str,
@@ -89,7 +95,7 @@ pub async fn effective_role(
 ) -> anyhow::Result<Option<Role>> {
     Ok(match store.get_member(tenant, user).await? {
         Some(m) => Role::parse(&m.role),
-        None if tenant == user => Some(Role::Owner),
+        None if is_founder(tenant, user) => Some(Role::Owner),
         None => None,
     })
 }
@@ -104,7 +110,10 @@ pub async fn owners(store: &dyn ConsoleStore, tenant: &str) -> anyhow::Result<Ve
         .filter(|m| m.role == Role::Owner.as_str())
         .map(|m| m.user_id.clone())
         .collect();
-    if !rows.iter().any(|m| m.user_id == tenant) && !candidates.iter().any(|u| u == tenant) {
+    if is_founder(tenant, tenant)
+        && !rows.iter().any(|m| m.user_id == tenant)
+        && !candidates.iter().any(|u| u == tenant)
+    {
         candidates.push(tenant.to_string());
     }
     let mut out = Vec::with_capacity(candidates.len());

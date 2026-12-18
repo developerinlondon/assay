@@ -119,6 +119,61 @@ async fn creator_owns_each_of_several_orgs(pg: bool) {
     l.finish().await;
 }
 
+async fn an_org_id_is_never_its_own_owner(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
+    let org = create(&l, OWNER, "Acme").await;
+    join_org(&l, OWNER, &org, THIRD, "admin").await;
+    let r = as_in(
+        &l,
+        THIRD,
+        &org,
+        "PATCH",
+        &format!("/api/members/{org}"),
+        Some(json!({ "title": "x" })),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{:?}", r.body);
+    assert_eq!(
+        l.texts(
+            "SELECT user_id FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
+            &[&org, &org],
+        )
+        .await,
+        Vec::<String>::new(),
+        "no phantom owner row"
+    );
+    let r = l
+        .call(
+            "POST",
+            &format!("/api/orgs/{org}/leave"),
+            Auth::Session(OWNER),
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "the last owner stays");
+    let console = l.ctx.console.as_deref().unwrap();
+    assert_eq!(
+        assay_auth::console::tenancy::owners(console, &org)
+            .await
+            .unwrap(),
+        [OWNER],
+        "an Org's owners are its human owners only"
+    );
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn an_org_id_is_never_its_own_owner_sqlite() {
+    an_org_id_is_never_its_own_owner(false).await;
+}
+
+#[tokio::test]
+async fn an_org_id_is_never_its_own_owner_pg() {
+    an_org_id_is_never_its_own_owner(true).await;
+}
+
 #[tokio::test]
 async fn creator_owns_each_of_several_orgs_sqlite() {
     creator_owns_each_of_several_orgs(false).await;
@@ -419,9 +474,10 @@ async fn titles_are_set_and_listed() {
     assert_eq!(r.body["title"], Value::Null);
 }
 
-#[tokio::test]
-async fn migrating_a_pre_orgs_database_twice_backfills_founders_once() {
-    let l = with_third().await;
+async fn migrating_a_pre_orgs_database_twice_backfills_founders_once(pg: bool) {
+    let Some(l) = with_third_on(pg).await else {
+        return;
+    };
     lab::add_user(l.ctx.users.as_ref(), l.ctx.sessions.as_ref(), "usr_gone04").await;
     l.exec("DELETE FROM auth.tenants", &[]).await;
     l.exec(
@@ -442,21 +498,15 @@ async fn migrating_a_pre_orgs_database_twice_backfills_founders_once() {
     .await;
 
     for _ in 0..2 {
-        assay_auth::schema::migrate_sqlite(&l.pool).await.unwrap();
+        l.migrate().await;
     }
-    let role = |user: &'static str| {
-        let pool = l.pool.clone();
-        async move {
-            sqlx::query("SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?")
-                .bind(user)
-                .bind(user)
-                .fetch_all(&pool)
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| r.get::<String, _>("role"))
-                .collect::<Vec<_>>()
-        }
+    let lab = &l;
+    let role = |user: &'static str| async move {
+        lab.texts(
+            "SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
+            &[user, user],
+        )
+        .await
     };
     assert_eq!(role(OWNER).await, ["owner"]);
     assert_eq!(role(THIRD).await, ["owner"]);
@@ -466,21 +516,35 @@ async fn migrating_a_pre_orgs_database_twice_backfills_founders_once() {
         "a removed founder stays removed"
     );
 
-    let row = sqlx::query("SELECT name, did FROM auth.tenants WHERE tenant_id = ?")
-        .bind(OWNER)
-        .fetch_one(&l.pool)
-        .await
-        .unwrap();
-    assert!(!row.get::<String, _>("name").is_empty());
+    let name = l
+        .texts(
+            "SELECT name FROM auth.tenants WHERE tenant_id = ?",
+            &[OWNER],
+        )
+        .await;
+    assert!(!name[0].is_empty());
     assert_eq!(
-        row.get::<String, _>("did"),
-        format!("did:web:agentid.rs:{OWNER}")
+        l.texts("SELECT did FROM auth.tenants WHERE tenant_id = ?", &[OWNER])
+            .await,
+        [format!("did:web:agentid.rs:{OWNER}")]
     );
-    let tenants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth.tenants")
-        .fetch_one(&l.pool)
-        .await
-        .unwrap();
-    assert_eq!(tenants, 4, "one per user, none duplicated");
+    assert_eq!(
+        l.texts("SELECT CAST(COUNT(*) AS TEXT) FROM auth.tenants", &[])
+            .await,
+        ["4"],
+        "one per user, none duplicated"
+    );
+    l.finish().await;
+}
+
+#[tokio::test]
+async fn migrating_a_pre_orgs_database_twice_backfills_founders_once_sqlite() {
+    migrating_a_pre_orgs_database_twice_backfills_founders_once(false).await;
+}
+
+#[tokio::test]
+async fn migrating_a_pre_orgs_database_twice_backfills_founders_once_pg() {
+    migrating_a_pre_orgs_database_twice_backfills_founders_once(true).await;
 }
 
 #[tokio::test]

@@ -552,7 +552,7 @@ async fn set_title(
     }
     let title = (!title.is_empty()).then(|| title.to_string());
     let store = console_store(ctx)?;
-    if owner.tenant_id == user_id
+    if crate::console::tenancy::is_founder(&owner.tenant_id, user_id)
         && store
             .get_member(&owner.tenant_id, user_id)
             .await
