@@ -25,7 +25,7 @@ ADMIN_KEY="${ASSAY_E2E_ADMIN_KEY:-dev-admin-key-change-me}"
 say() { printf "[e2e] %s\n" "$*"; }
 
 if [[ ! -x "$ENGINE_BIN" ]]; then
-  echo "[e2e] $ENGINE_BIN not found — run \`cargo build --profile server -p assay-engine --features auth\` first" >&2
+  echo "[e2e] $ENGINE_BIN not found — run \`cargo build --profile server -p assay-engine\` first" >&2
   exit 1
 fi
 

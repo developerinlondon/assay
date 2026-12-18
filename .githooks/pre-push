@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# OneDev fires no build at all for a commit whose buildspec fails validation,
+# so a broken spec must be caught before it is pushed. Checks the pushed
+# commit's spec, not the working copy, and only when the push changes it.
+set -euo pipefail
+SPEC=.onedev-buildspec.yml
+ZERO=0000000000000000000000000000000000000000
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+while read -r _ local_sha _ remote_sha; do
+  [ "$local_sha" = "$ZERO" ] && continue
+  git cat-file -e "$local_sha:$SPEC" 2>/dev/null || continue
+  if [ "$remote_sha" != "$ZERO" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null \
+    && git diff --quiet "$remote_sha" "$local_sha" -- "$SPEC"; then
+    continue
+  fi
+  git show "$local_sha:$SPEC" > "$tmp"
+  python3 scripts/check-buildspec.py "$tmp" || { echo "pre-push: $SPEC at ${local_sha:0:8} is invalid" >&2; exit 1; }
+done

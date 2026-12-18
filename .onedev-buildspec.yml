@@ -261,6 +261,228 @@ jobs:
     maxRetries: 0
     retryDelay: 30
     timeout: 3600
+  - name: workflow-lint
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: actionlint
+        runInContainer: true
+        image: rhysd/actionlint:1.7.7@@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9
+        interpreter: !DefaultInterpreter
+          commands: |
+            actionlint -config-file .github/actionlint.yaml .github/workflows/*.yml
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger
+        paths: .github/** .onedev-buildspec.yml
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 600
+  - name: extension-tests
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: vitest
+        runInContainer: true
+        image: node:25.9.0@@sha256:78839ac448c23517f8eab2e8f7943d9b4f73979eb7f8bed2c73dbf72ff869e7b
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            cd openclaw-extension
+            npm ci --no-audit --no-fund
+            npx vitest run
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger
+        paths: openclaw-extension/** .onedev-buildspec.yml
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 1200
+  - name: semver-checks
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: cargo-semver-checks
+        runInContainer: true
+        image: rust:1.97.1@@sha256:b1b3c9c0d921d7fa0a6d1f9ec7e4eab87f8c8ec97644c3d791450f131dec813f
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            curl -fsSLo /tmp/csc.tar.gz https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz
+            echo '3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b  /tmp/csc.tar.gz' | sha256sum -c -
+            tar -xzf /tmp/csc.tar.gz -C /usr/local/cargo/bin
+            cargo semver-checks --workspace --exclude assay-authz --exclude assay-mail --exclude assay-sigv4
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger
+        paths: crates/** Cargo.toml Cargo.lock rust-toolchain.toml .onedev-buildspec.yml
+      - !BranchUpdateTrigger
+        branches: main
+        paths: crates/** Cargo.toml Cargo.lock rust-toolchain.toml
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 3600
+  - name: site-build
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: site build with released assay
+        runInContainer: true
+        image: alpine:3.22@@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            wget -qO /tmp/assay https://github.com/developerinlondon/assay/releases/download/assay-lua-v0.22.4/assay-linux-x86_64
+            echo '571254dd5546752726ab97223623a5d9604232e723170c84d8127d151d705531  /tmp/assay' | sha256sum -c -
+            chmod +x /tmp/assay
+            /tmp/assay site/build.lua || { echo 'site/build.lua failed under the pinned assay-lua 0.22.4. If it now needs a newer runtime, bump the release URL and sha256 in the site-build job.'; exit 1; }
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger
+        paths: site/** examples/** CHANGELOG.md llms.txt .onedev-buildspec.yml
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 600
+  - name: integration
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: build assay and assay-engine
+        runInContainer: true
+        image: rust:1.97.1-bookworm@@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            rm -f target/.integration-built
+            cargo build --release --locked -p assay-lua --bin assay
+            cargo build --profile server --locked -p assay-engine --bin assay-engine
+            touch target/.integration-built
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: engine-lua
+        runInContainer: true
+        image: rust:1.97.1-bookworm@@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            [ -f target/.integration-built ] || { echo 'build step failed: suite not run'; exit 0; }
+            export ASSAY_REPO_ROOT=$PWD
+            cd crates/assay-engine/tests-lua
+            ../../../target/release/assay run run.lua
+        useTTY: false
+        condition: ALWAYS
+      - !CommandStep
+        name: sysops-smoke
+        runInContainer: true
+        image: rust:1.97.1-bookworm@@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            [ -f target/.integration-built ] || { echo 'build step failed: suite not run'; exit 0; }
+            export LUA_PATH='libs/?.lua;libs/?/init.lua;libs/sysops/?.lua;libs/sysops/tests-lua/?.lua;;'
+            for t in services smoke vault; do ./target/release/assay libs/sysops/tests-lua/$t.test.lua; done
+        useTTY: false
+        condition: ALWAYS
+      - !CommandStep
+        name: dashboard-e2e
+        runInContainer: true
+        image: mcr.microsoft.com/playwright:v1.59.1-noble@@sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            [ -f target/.integration-built ] || { echo 'build step failed: suite not run'; exit 0; }
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends curl >/dev/null
+            R=$PWD
+            cd crates/assay-workflow/tests-e2e
+            npm ci --no-audit --no-fund
+            ASSAY_REPO_ROOT=$R ../../../target/release/assay run run.lua
+        useTTY: false
+        condition: ALWAYS
+      - !CommandStep
+        name: engine-e2e
+        runInContainer: true
+        image: mcr.microsoft.com/playwright:v1.59.1-noble@@sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            [ -f target/.integration-built ] || { echo 'build step failed: suite not run'; exit 0; }
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends curl >/dev/null
+            cd crates/assay-engine/tests-e2e
+            npm ci --no-audit --no-fund
+            bash run.sh
+        useTTY: false
+        condition: ALWAYS
+      - !CommandStep
+        name: sysops-e2e
+        runInContainer: true
+        image: mcr.microsoft.com/playwright:v1.59.1-noble@@sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            [ -f target/.integration-built ] || { echo 'build step failed: suite not run'; exit 0; }
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends curl >/dev/null
+            cd libs/sysops/tests-e2e
+            npm ci --no-audit --no-fund
+            bash run.sh
+        useTTY: false
+        condition: ALWAYS
+      - !CommandStep
+        name: site build and sync check
+        runInContainer: true
+        image: rust:1.97.1-bookworm@@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            [ -f target/.integration-built ] || { echo 'build step failed: suite not run'; exit 0; }
+            ./target/release/assay site/build.lua
+            git config --global --add safe.directory "$PWD"
+            git diff --exit-code -- README.md AGENTS.md || { echo 'README.md or AGENTS.md is out of sync: run ./target/release/assay site/build.lua and commit the result'; exit 1; }
+        useTTY: false
+        condition: ALWAYS
+    triggers:
+      - !PullRequestUpdateTrigger
+        paths: README.md AGENTS.md docs/modules/** site/build.lua crates/assay-engine/** crates/assay-auth/src/** crates/assay-workflow/** crates/assay-dashboard/src/** crates/assay/** libs/** Cargo.lock Cargo.toml rust-toolchain.toml .onedev-buildspec.yml
+      - !BranchUpdateTrigger
+        branches: main
+        paths: README.md AGENTS.md docs/modules/** site/build.lua crates/assay-engine/** crates/assay-auth/src/** crates/assay-workflow/** crates/assay-dashboard/src/** crates/assay/** libs/** Cargo.lock Cargo.toml rust-toolchain.toml
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 5400
   - name: mirror
     steps:
       - !CheckoutStep
