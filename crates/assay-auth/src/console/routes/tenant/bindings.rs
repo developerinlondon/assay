@@ -12,10 +12,10 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::super::owner::is_agent_shaped_did;
 use super::super::{
     Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
-use crate::agent_lifecycle::proof::is_agent_did;
 use crate::agent_lifecycle::{BearerIdentity, bearer_identity};
 use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{Role, effective_role};
@@ -94,7 +94,7 @@ async fn create_inner(
     body: CreateBody,
 ) -> Reply {
     let (_me, store) = caller_in_org(ctx, keys, headers, &org, true).await?;
-    if !is_agent_did(&body.service_did) {
+    if !is_agent_shaped_did(&body.service_did) {
         return Err(fail(
             StatusCode::BAD_REQUEST,
             "service_did must be an agent DID",
