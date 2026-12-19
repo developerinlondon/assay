@@ -217,7 +217,7 @@ async fn policy_and_blocks_stop_proposals_pg() {
     policy_and_blocks_stop_proposals(true).await;
 }
 
-async fn add_service(l: &Lab, user: &str, org: &str, slug: &str, seed: u8) -> Reply {
+pub(super) async fn add_service(l: &Lab, user: &str, org: &str, slug: &str, seed: u8) -> Reply {
     let key = SigningKey::from_bytes(&[seed; 32]);
     let body = json!({ "name": "Board", "slug": slug, "public_key": public(&key) });
     as_in(l, user, org, "POST", "/api/org-services", Some(body)).await

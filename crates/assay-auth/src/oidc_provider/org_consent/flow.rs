@@ -2,7 +2,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 
 use super::page::{self, View};
-use super::{membership, user_orgs};
+use super::{OrgChoice, membership, user_orgs};
+use crate::authz::catalogue::INSTALL_SERVICE;
+use crate::authz::gate::{Ask, decide};
 use crate::ctx::AuthCtx;
 use crate::oidc_provider::authorize::AuthorizeRequest;
 use crate::oidc_provider::consent::scopes_already_granted;
@@ -58,7 +60,14 @@ pub(crate) async fn authorize(
             .await
         && scopes_already_granted(&scopes, &grant.scopes)
     {
-        return issue_authorization_code(ctx, req, user_id, scopes, Some(org.id.clone())).await;
+        match service_gate(ctx, &client.client_id, user_id, org, false).await {
+            Ok(Gate::Open) => {
+                return issue_authorization_code(ctx, req, user_id, scopes, Some(org.id.clone()))
+                    .await;
+            }
+            Ok(Gate::Install) => {}
+            Err(page) => return page,
+        }
     }
     let orgs = match user_orgs(ctx, user_id).await {
         Ok(o) => o,
@@ -117,6 +126,9 @@ pub(crate) async fn approve(
         }
         Err(e) => return server_error_html(&format!("check membership: {e}")),
     };
+    if let Err(page) = service_gate(ctx, &req.client_id, user_id, &choice, true).await {
+        return page;
+    }
     let grant = ConsentGrant {
         user_id: user_id.to_string(),
         client_id: req.client_id.clone(),
@@ -127,6 +139,85 @@ pub(crate) async fn approve(
         return server_error_html(&format!("persist consent: {e}"));
     }
     issue_authorization_code(ctx, req, user_id, scopes, Some(choice.id)).await
+}
+
+enum Gate {
+    /// The client has no service, or the Org already holds it.
+    Open,
+    /// The Org is not subscribed and this member may subscribe it.
+    Install,
+}
+
+/// Whether `org` may sign in to the service this client belongs to, if any.
+/// Any member may sign in once the Org is subscribed; subscribing it needs
+/// `services.install`. With `install` set, a permitted member subscribes the
+/// Org here; without it the caller is told to take the consent screen.
+/// A linked service that is not published refuses everyone, subscribed or not.
+async fn service_gate(
+    ctx: &AuthCtx,
+    client_id: &str,
+    user_id: &str,
+    org: &OrgChoice,
+    install: bool,
+) -> Result<Gate, Response> {
+    let Some(provider) = ctx.oidc_provider.as_ref() else {
+        return Ok(Gate::Open);
+    };
+    let (tenant, slug) = match provider.clients.service(client_id).await {
+        Ok(Some(link)) => link,
+        Ok(None) => return Ok(Gate::Open),
+        Err(e) => return Err(server_error_html(&format!("load client service: {e}"))),
+    };
+    let Some(identity) = ctx.agent_identity.as_ref() else {
+        return Err(server_error_html("agent identity store not configured"));
+    };
+    let identity = identity.as_ref();
+    let service = match crate::agent_identity::active_service(identity, &tenant, &slug).await {
+        Ok(service) => service,
+        Err(r) if r.status() == StatusCode::NOT_FOUND => {
+            return Err(error_html(
+                StatusCode::NOT_FOUND,
+                &format!("{slug} isn't available right now."),
+            ));
+        }
+        Err(r) => return Err(server_error_html(&format!("load service: {}", r.status()))),
+    };
+    let held = crate::agent_identity::has_active_subscription(identity, &service.did, &org.id)
+        .await
+        .map_err(|e| server_error_html(&format!("list subscriptions: {e}")))?;
+    if held {
+        return Ok(Gate::Open);
+    }
+    let ask = Ask {
+        action: INSTALL_SERVICE,
+        object: None,
+    };
+    if let Err(r) = decide(ctx, user_id, &org.id, &ask).await {
+        if r.status() != StatusCode::FORBIDDEN {
+            return Err(server_error_html(&format!(
+                "check {INSTALL_SERVICE}: {}",
+                r.status()
+            )));
+        }
+        return Err(error_html(
+            StatusCode::FORBIDDEN,
+            &format!(
+                "{} isn't on for {} yet. Ask an admin to turn it on.",
+                service.display_name, org.name
+            ),
+        ));
+    }
+    if !install {
+        return Ok(Gate::Install);
+    }
+    match crate::agent_identity::subscribe(identity, &org.id, &tenant, &slug).await {
+        Ok(_) => Ok(Gate::Open),
+        Err(r) if r.status() == StatusCode::CONFLICT => Ok(Gate::Open),
+        Err(r) => Err(server_error_html(&format!(
+            "install service: {}",
+            r.status()
+        ))),
+    }
 }
 
 #[cfg(test)]

@@ -123,10 +123,9 @@ async fn provision_service(
         .await?
         .filter(|i| i.status == "active")
         .ok_or_else(|| anyhow::anyhow!("service not found"))?;
-    let held = store
-        .list_subscriptions_for_service(&instance.did, Some(user_id))
-        .await?;
-    if !held.iter().any(|s| s.status != "revoked") {
+    if !crate::agent_identity::has_active_subscription(store.as_ref(), &instance.did, user_id)
+        .await?
+    {
         crate::agent_identity::subscribe(store.as_ref(), user_id, &service.tenant, &service.slug)
             .await
             .map_err(|r| anyhow::anyhow!("subscribe: {}", r.status()))?;

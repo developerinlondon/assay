@@ -27,7 +27,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{FromRef, State};
 use axum::response::{Html, IntoResponse};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use url::Url;
 
 use crate::ctx::AuthCtx;
@@ -320,6 +320,10 @@ where
         .route(
             "/admin/oidc/clients/{id}/rotate-secret",
             post(admin::rotate_client_secret),
+        )
+        .route(
+            "/admin/oidc/clients/{id}/service",
+            put(admin::set_client_service).delete(admin::clear_client_service),
         )
         .route(
             "/admin/oidc/upstream",

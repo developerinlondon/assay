@@ -11,6 +11,9 @@ pub const SELF: &str = "self";
 pub const OPEN: &str = "open";
 
 /// Each permission and the least role whose bundle holds it.
+/// Subscribe the caller's Org to a service, as consent on its client does.
+pub const INSTALL_SERVICE: &str = "services.install";
+
 pub const ACTIONS: &[(&str, Role)] = &[
     ("org.read", Role::Viewer),
     ("org.leave", Role::Viewer),
@@ -47,6 +50,7 @@ pub const ACTIONS: &[(&str, Role)] = &[
     ("org_links.manage", Role::Admin),
     ("services.read", Role::Member),
     ("services.add", Role::Admin),
+    (INSTALL_SERVICE, Role::Admin),
     ("services.unpublish", Role::Owner),
     ("joins.manage", Role::Admin),
     ("authz.read", Role::Admin),

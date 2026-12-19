@@ -4,6 +4,7 @@
 
 mod flow;
 mod page;
+pub(crate) mod services;
 pub(crate) mod store;
 
 pub(crate) use flow::{approve, authorize};

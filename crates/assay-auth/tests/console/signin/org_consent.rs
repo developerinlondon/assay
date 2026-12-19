@@ -15,7 +15,8 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 use super::harness::claims;
-use super::lab::{Lab, OWNER, STRANGER, TestState};
+use super::lab::{ADMIN_KEY, Lab, OWNER, STRANGER, TestState};
+use super::org_screens::add_service;
 use super::orgs::{create, join_org};
 use super::{THIRD, with_third_on};
 
@@ -43,6 +44,7 @@ async fn rig(pg: bool) -> Option<Rig> {
     provider.clients.create(&client).await.unwrap();
     let spec = Router::new()
         .merge(assay_auth::oidc_provider::spec_router::<TestState>())
+        .merge(assay_auth::oidc_provider::admin_router::<TestState>())
         .with_state(TestState {
             auth: l.ctx.clone(),
         });
@@ -463,4 +465,319 @@ async fn one_org_is_shown_and_none_is_an_error_sqlite() {
 #[tokio::test]
 async fn one_org_is_shown_and_none_is_an_error_pg() {
     one_org_is_shown_and_none_is_an_error(true).await;
+}
+
+async fn link_service(r: &Rig, tenant: &str, slug: &str) -> StatusCode {
+    let body = serde_json::json!({ "tenant_id": tenant, "slug": slug }).to_string();
+    let req = Request::put("/admin/oidc/clients/example-app/service")
+        .header(header::AUTHORIZATION, format!("Bearer {ADMIN_KEY}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    send(r, req).await.status
+}
+
+async fn subscriptions(r: &Rig, service_did: &str, org: &str) -> Vec<String> {
+    let store = r.l.ctx.agent_identity.as_ref().unwrap();
+    store
+        .list_subscriptions_for_service(service_did, Some(org))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.status)
+        .collect()
+}
+
+async fn consent_installs_the_service_with_permission_once(pg: bool) {
+    let Some(r) = rig(pg).await else {
+        return;
+    };
+    let maker = create(&r.l, OWNER, "Maker").await;
+    let added = add_service(&r.l, OWNER, &maker, "board", 71).await;
+    assert_eq!(added.status, StatusCode::CREATED, "{:?}", added.body);
+    let did = added.body["did"].as_str().unwrap().to_string();
+    assert_eq!(
+        link_service(&r, &maker, "nope").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(link_service(&r, &maker, "board").await, StatusCode::OK);
+
+    let acme = create(&r.l, OWNER, "Acme").await;
+    join_org(&r.l, OWNER, &acme, STRANGER, "member").await;
+    join_org(&r.l, OWNER, &acme, THIRD, "admin").await;
+    let page = authorize(&r, STRANGER, "", false).await;
+    let refused = decide(&r, STRANGER, &page, Some(&acme), "allow").await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(
+        refused.body.contains("Board isn&#39;t on for Acme yet"),
+        "{}",
+        refused.body
+    );
+    assert!(subscriptions(&r, &did, &acme).await.is_empty());
+
+    sign_in_as(&r, THIRD, &acme, "").await;
+    assert_eq!(subscriptions(&r, &did, &acme).await, ["active"]);
+    sign_in_as(&r, THIRD, &acme, "&prompt=consent").await;
+    sign_in_as(&r, STRANGER, &acme, "").await;
+    assert_eq!(subscriptions(&r, &did, &acme).await, ["active"]);
+
+    revoke_subscriptions(&r, &did, &acme).await;
+    let remembered = authorize(&r, STRANGER, "", false).await;
+    assert_eq!(
+        remembered.status,
+        StatusCode::FORBIDDEN,
+        "{}",
+        remembered.body
+    );
+    let asked = authorize(&r, THIRD, "", false).await;
+    assert_eq!(
+        asked.status,
+        StatusCode::OK,
+        "a remembered admin is asked again"
+    );
+    sign_in_as(&r, THIRD, &acme, "").await;
+    assert_eq!(subscriptions(&r, &did, &acme).await, ["revoked", "active"]);
+    let back = authorize(&r, STRANGER, "", false).await;
+    assert!(back.status.is_redirection(), "{}", back.body);
+    r.l.finish().await;
+}
+
+async fn revoke_subscriptions(r: &Rig, service_did: &str, org: &str) {
+    let store = r.l.ctx.agent_identity.as_ref().unwrap();
+    for s in store
+        .list_subscriptions_for_service(service_did, Some(org))
+        .await
+        .unwrap()
+    {
+        store
+            .set_subscription_status(org, &s.id, "revoked", 2.0)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn consent_installs_the_service_with_permission_once_sqlite() {
+    consent_installs_the_service_with_permission_once(false).await;
+}
+
+#[tokio::test]
+async fn consent_installs_the_service_with_permission_once_pg() {
+    consent_installs_the_service_with_permission_once(true).await;
+}
+
+async fn two_installs_leave_one_active_subscription(pg: bool) {
+    let Some(r) = rig(pg).await else {
+        return;
+    };
+    let (_, did) = linked_board(&r).await;
+    let acme = org_with_admin(&r).await;
+    let (a, b) = tokio::join!(
+        sign_in_as(&r, THIRD, &acme, "&prompt=consent"),
+        sign_in_as(&r, THIRD, &acme, "&prompt=consent"),
+    );
+    drop((a, b));
+    assert_eq!(subscriptions(&r, &did, &acme).await, ["active"]);
+
+    let store = r.l.ctx.agent_identity.as_ref().unwrap();
+    let mut dup = store
+        .list_subscriptions_for_service(&did, Some(&acme))
+        .await
+        .unwrap()
+        .remove(0);
+    dup.id = "sub_duplicate".to_string();
+    assert!(
+        store.create_subscription(&dup).await.is_err(),
+        "the store refuses a second live subscription"
+    );
+    r.l.finish().await;
+}
+
+#[tokio::test]
+async fn two_installs_leave_one_active_subscription_sqlite() {
+    two_installs_leave_one_active_subscription(false).await;
+}
+
+#[tokio::test]
+async fn two_installs_leave_one_active_subscription_pg() {
+    two_installs_leave_one_active_subscription(true).await;
+}
+
+async fn linked_board(r: &Rig) -> (String, String) {
+    let maker = create(&r.l, OWNER, "Maker").await;
+    let added = add_service(&r.l, OWNER, &maker, "board", 71).await;
+    assert_eq!(added.status, StatusCode::CREATED, "{:?}", added.body);
+    let did = added.body["did"].as_str().unwrap().to_string();
+    assert_eq!(link_service(r, &maker, "board").await, StatusCode::OK);
+    (maker, did)
+}
+
+async fn org_with_admin(r: &Rig) -> String {
+    let acme = create(&r.l, OWNER, "Acme").await;
+    join_org(&r.l, OWNER, &acme, THIRD, "admin").await;
+    acme
+}
+
+async fn unpublished_linked_service_refuses_everyone(pg: bool) {
+    let Some(r) = rig(pg).await else {
+        return;
+    };
+    let (maker, did) = linked_board(&r).await;
+    let acme = org_with_admin(&r).await;
+    sign_in_as(&r, THIRD, &acme, "").await;
+    assert_eq!(subscriptions(&r, &did, &acme).await, ["active"]);
+
+    let store = r.l.ctx.agent_identity.as_ref().unwrap();
+    let inst = store
+        .get_instance_by_slug(&maker, "board")
+        .await
+        .unwrap()
+        .expect("linked instance");
+    assert!(
+        store
+            .update_instance(&maker, &inst.id, None, Some("revoked"), None)
+            .await
+            .unwrap(),
+        "instance unpublished"
+    );
+
+    // Subscribed admin, remembered grant: the unpublished service refuses
+    // before the subscription is even consulted.
+    let remembered = authorize(&r, THIRD, "", false).await;
+    assert_eq!(
+        remembered.status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        remembered.body
+    );
+    assert!(
+        remembered.body.contains("available right now"),
+        "{}",
+        remembered.body
+    );
+    // Fresh consent takes the same refusal at approve time.
+    let asked = authorize(&r, THIRD, "&prompt=consent", false).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    let refused = decide(&r, THIRD, &asked, Some(&acme), "allow").await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{}", refused.body);
+    assert!(
+        refused.body.contains("available right now"),
+        "{}",
+        refused.body
+    );
+    r.l.finish().await;
+}
+
+#[tokio::test]
+async fn unpublished_linked_service_refuses_everyone_sqlite() {
+    unpublished_linked_service_refuses_everyone(false).await;
+}
+
+#[tokio::test]
+async fn unpublished_linked_service_refuses_everyone_pg() {
+    unpublished_linked_service_refuses_everyone(true).await;
+}
+
+async fn service_link_admin(r: &Rig, method: &str, auth: Option<&str>) -> StatusCode {
+    let mut req = Request::builder()
+        .method(method)
+        .uri("/admin/oidc/clients/example-app/service")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(a) = auth {
+        req = req.header(header::AUTHORIZATION, a);
+    }
+    let body = serde_json::json!({ "tenant_id": "t", "slug": "s" }).to_string();
+    send(r, req.body(Body::from(body)).unwrap()).await.status
+}
+
+async fn service_link_admin_is_operator_only(pg: bool) {
+    let Some(r) = rig(pg).await else {
+        return;
+    };
+    for method in ["PUT", "DELETE"] {
+        assert_eq!(
+            service_link_admin(&r, method, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            service_link_admin(&r, method, Some("Bearer not-the-operator-key")).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let maker = create(&r.l, OWNER, "Maker").await;
+    add_service(&r.l, OWNER, &maker, "board", 71).await;
+    assert_eq!(link_service(&r, &maker, "board").await, StatusCode::OK);
+    let provider = r.l.ctx.oidc_provider.as_ref().unwrap();
+    assert!(
+        provider
+            .clients
+            .service("example-app")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let key = format!("Bearer {ADMIN_KEY}");
+    let first = service_link_admin(&r, "DELETE", Some(&key)).await;
+    assert!(first.is_success(), "{first}");
+    assert!(
+        provider
+            .clients
+            .service("example-app")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        service_link_admin(&r, "DELETE", Some(&key)).await,
+        StatusCode::NOT_FOUND
+    );
+    r.l.finish().await;
+}
+
+#[tokio::test]
+async fn service_link_admin_is_operator_only_sqlite() {
+    service_link_admin_is_operator_only(false).await;
+}
+
+#[tokio::test]
+async fn service_link_admin_is_operator_only_pg() {
+    service_link_admin_is_operator_only(true).await;
+}
+
+async fn deleting_a_client_drops_its_service_link(pg: bool) {
+    let Some(r) = rig(pg).await else {
+        return;
+    };
+    let maker = create(&r.l, OWNER, "Maker").await;
+    add_service(&r.l, OWNER, &maker, "board", 71).await;
+    assert_eq!(link_service(&r, &maker, "board").await, StatusCode::OK);
+    let provider = r.l.ctx.oidc_provider.as_ref().unwrap();
+    let key = format!("Bearer {ADMIN_KEY}");
+    let req = Request::delete("/admin/oidc/clients/example-app")
+        .header(header::AUTHORIZATION, key)
+        .body(Body::empty())
+        .unwrap();
+    assert!(send(&r, req).await.status.is_success());
+    let mut again = OidcClient::new("example-app", "Example App", 1.0);
+    again.redirect_uris = vec![CB.to_string()];
+    provider.clients.create(&again).await.unwrap();
+    assert!(
+        provider
+            .clients
+            .service("example-app")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    r.l.finish().await;
+}
+
+#[tokio::test]
+async fn deleting_a_client_drops_its_service_link_sqlite() {
+    deleting_a_client_drops_its_service_link(false).await;
+}
+
+#[tokio::test]
+async fn deleting_a_client_drops_its_service_link_pg() {
+    deleting_a_client_drops_its_service_link(true).await;
 }

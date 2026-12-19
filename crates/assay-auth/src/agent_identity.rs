@@ -1517,21 +1517,14 @@ pub struct EntitlementsQuery {
     pub subscriber_tenant: Option<String>,
 }
 
-async fn install_subscription(
+/// The active instance published as a service under `tenant`/`slug`.
+pub(crate) async fn active_service(
     store: &dyn AgentIdentityStore,
-    subscriber_tenant: &str,
-    service_tenant: &str,
-    service_slug: &str,
-    terms: InstallBody,
-    now: f64,
-) -> Result<crate::store::Subscription, Box<Response>> {
-    let InstallBody {
-        plan,
-        limits,
-        billing_ref,
-    } = terms;
+    tenant: &str,
+    slug: &str,
+) -> Result<crate::store::AgentInstance, Box<Response>> {
     let service = store
-        .get_instance_by_slug(service_tenant, service_slug)
+        .get_instance_by_slug(tenant, slug)
         .await
         .map_err(|e| {
             err(
@@ -1549,6 +1542,23 @@ async fn install_subscription(
     {
         return Err(err(StatusCode::NOT_FOUND, "service not found"));
     }
+    Ok(service)
+}
+
+async fn install_subscription(
+    store: &dyn AgentIdentityStore,
+    subscriber_tenant: &str,
+    service_tenant: &str,
+    service_slug: &str,
+    terms: InstallBody,
+    now: f64,
+) -> Result<crate::store::Subscription, Box<Response>> {
+    let InstallBody {
+        plan,
+        limits,
+        billing_ref,
+    } = terms;
+    let service = active_service(store, service_tenant, service_slug).await?;
     let limits = limits.unwrap_or_else(|| json!({}));
     if !limits.is_object() {
         return Err(err(StatusCode::BAD_REQUEST, "limits must be a JSON object"));
@@ -1562,7 +1572,7 @@ async fn install_subscription(
                 &format!("list subscriptions: {e}"),
             )
         })?;
-    if existing.iter().any(|s| s.status != "revoked") {
+    if existing.iter().any(|s| s.status == "active") {
         return Err(err(
             StatusCode::CONFLICT,
             "subscription already active for this service",
@@ -1592,12 +1602,32 @@ async fn install_subscription(
         .create_subscription(&subscription)
         .await
         .map_err(|e| {
+            if is_unique_violation(&e) {
+                return err(
+                    StatusCode::CONFLICT,
+                    "subscription already active for this service",
+                );
+            }
             err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &format!("create subscription: {e}"),
             )
         })?;
     Ok(subscription)
+}
+
+#[cfg(not(any(feature = "backend-postgres", feature = "backend-sqlite")))]
+fn is_unique_violation(_: &anyhow::Error) -> bool {
+    false
+}
+
+#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
+fn is_unique_violation(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<sqlx::Error>()
+            .and_then(|s| s.as_database_error())
+            .is_some_and(|d| d.is_unique_violation())
+    })
 }
 
 /// Subscribe `subscriber_tenant` to a service on default terms.
@@ -1621,6 +1651,19 @@ pub(crate) async fn subscribe(
         now_secs(),
     )
     .await
+}
+
+/// Whether `subscriber_tenant` holds a subscription to `service_did` that
+/// is not revoked.
+pub(crate) async fn has_active_subscription(
+    store: &dyn AgentIdentityStore,
+    service_did: &str,
+    subscriber_tenant: &str,
+) -> anyhow::Result<bool> {
+    let held = store
+        .list_subscriptions_for_service(service_did, Some(subscriber_tenant))
+        .await?;
+    Ok(held.iter().any(|s| s.status == "active"))
 }
 
 async fn revoke_subscription_row(

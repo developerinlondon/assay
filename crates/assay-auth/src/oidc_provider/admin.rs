@@ -407,13 +407,103 @@ pub async fn rotate_client_secret(
             )
                 .into_response()
         }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "unknown client_id"})),
-        )
-            .into_response(),
+        Ok(false) => unknown_client(),
         Err(e) => server_error(&format!("rotate secret: {e}")),
     }
+}
+
+/// Body for `PUT /admin/oidc/clients/{id}/service`.
+#[derive(Clone, Debug, Deserialize)]
+#[non_exhaustive]
+pub struct ClientServiceBody {
+    pub tenant_id: String,
+    pub slug: String,
+}
+
+/// Link a client to the registered service it signs users in to, so
+/// consent for an Org installs that Org's subscription to the service.
+pub async fn set_client_service(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<ClientServiceBody>,
+) -> Response {
+    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
+        return *r;
+    }
+    let Some(provider) = ctx.oidc_provider.as_ref() else {
+        return svc_unavailable("oidc_provider not enabled");
+    };
+    let Some(identity) = ctx.agent_identity.as_ref() else {
+        return svc_unavailable("agent identity store not configured");
+    };
+    match provider.clients.get(&id).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return unknown_client(),
+        Err(e) => return server_error(&format!("load client: {e}")),
+    }
+    if let Err(r) =
+        crate::agent_identity::active_service(identity.as_ref(), &body.tenant_id, &body.slug).await
+    {
+        return *r;
+    }
+    if let Err(e) = provider
+        .clients
+        .set_service(&id, &body.tenant_id, &body.slug)
+        .await
+    {
+        return server_error(&format!("link service: {e}"));
+    }
+    let link = json!({ "tenant_id": body.tenant_id, "slug": body.slug });
+    audit(
+        &ctx,
+        &headers,
+        "admin.oauth_client.set_service",
+        &id,
+        json!(null),
+        link.clone(),
+    )
+    .await;
+    (StatusCode::OK, Json(link)).into_response()
+}
+
+pub async fn clear_client_service(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
+        return *r;
+    }
+    let Some(provider) = ctx.oidc_provider.as_ref() else {
+        return svc_unavailable("oidc_provider not enabled");
+    };
+    match provider.clients.clear_service(&id).await {
+        Ok(true) => {
+            audit(
+                &ctx,
+                &headers,
+                "admin.oauth_client.clear_service",
+                &id,
+                json!({}),
+                json!(null),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(false) => unknown_client(),
+        Err(e) => server_error(&format!("unlink service: {e}")),
+    }
+}
+
+fn unknown_client() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": "unknown client_id"})),
+    )
+        .into_response()
 }
 
 // =====================================================================

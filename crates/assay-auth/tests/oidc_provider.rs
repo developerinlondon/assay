@@ -446,7 +446,9 @@ mod pg_tests {
             Ok(u) if !u.trim().is_empty() => u,
             _ => return None,
         };
-        let pool = PgPool::connect(&url).await.ok()?;
+        let pool = PgPool::connect(&url)
+            .await
+            .expect("ASSAY_TEST_DATABASE_URL is set but unreachable");
         // Bare-minimum engine.migrations for the auth migrate to write
         // its row receiver. Tests reset the auth schema each run so
         // multiple PR builds don't tangle.

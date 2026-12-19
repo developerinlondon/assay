@@ -82,7 +82,7 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .await
         .map_err(|e| internal("list subscriptions", e))?
         .into_iter()
-        .filter(|s| s.status != "revoked")
+        .filter(|s| s.status == "active")
         .map(|s| json!(s))
         .collect();
     Ok(Json(json!({ "published": published, "subscribed": subscribed })).into_response())
@@ -107,7 +107,7 @@ pub async fn directory(
                 .map(|s| {
                     let subscribed = mine
                         .iter()
-                        .any(|m| m.service_did == s.did && m.status != "revoked");
+                        .any(|m| m.service_did == s.did && m.status == "active");
                     let own = s.tenant_id == me.tenant_id;
                     let mut v = json!(s);
                     v["own"] = json!(own);

@@ -2,6 +2,20 @@
 
 All notable changes to Assay are documented here.
 
+## Unreleased
+
+Migration: auth V34 adds client-to-service links and a unique index allowing one live subscription
+per Org and service.
+
+### Added
+
+- **Consent installs a service.** An operator links an OIDC client to a registered service
+  (`PUT`/`DELETE /admin/oidc/clients/{id}/service`, auth V34). Approving consent for an Org on a
+  linked client subscribes that Org to the service on default terms, once. Subscribing needs the new
+  `services.install` permission (Owner and Admin); a member without it is told the service isn't on
+  for the Org yet. Once the Org is subscribed, any member signs in; remembered consent re-checks the
+  subscription, and deleting a client removes its link.
+
 ## assay-engine 0.7.16, assay-auth 0.10.2, assay-mail 0.4.3, assay-dashboard 0.6.5 and assay-lua 0.24.2 — 2026-12-19
 
 All patch releases. assay-dashboard adds `public_router_at` for an engine whose OIDC endpoints sit

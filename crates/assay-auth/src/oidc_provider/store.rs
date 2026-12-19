@@ -51,6 +51,21 @@ pub trait OidcClientStore: Send + Sync + 'static {
     async fn delete(&self, client_id: &str) -> Result<bool>;
     /// Replace the client_secret_hash. Returns Ok(false) if no row matched.
     async fn rotate_secret_hash(&self, client_id: &str, new_hash: &str) -> Result<bool>;
+    /// Link the client to the service `tenant_id`/`slug` it signs users in to.
+    async fn set_service(&self, client_id: &str, tenant_id: &str, slug: &str) -> Result<()> {
+        let _ = (client_id, tenant_id, slug);
+        anyhow::bail!("this client store cannot link a client to a service")
+    }
+    /// The `(tenant_id, slug)` of the service the client is linked to.
+    async fn service(&self, client_id: &str) -> Result<Option<(String, String)>> {
+        let _ = client_id;
+        Ok(None)
+    }
+    /// Remove the client's service link. `Ok(false)` if it had none.
+    async fn clear_service(&self, client_id: &str) -> Result<bool> {
+        let _ = client_id;
+        Ok(false)
+    }
 }
 
 #[async_trait]
@@ -295,6 +310,7 @@ mod pg {
                 .execute(&self.pool)
                 .await
                 .context("auth.oidc_clients delete")?;
+            crate::oidc_provider::org_consent::services::pg::clear(&self.pool, client_id).await?;
             Ok(r.rows_affected() > 0)
         }
 
@@ -308,6 +324,21 @@ mod pg {
             .await
             .context("auth.oidc_clients rotate_secret_hash")?;
             Ok(r.rows_affected() > 0)
+        }
+
+        async fn set_service(&self, client_id: &str, tenant_id: &str, slug: &str) -> Result<()> {
+            crate::oidc_provider::org_consent::services::pg::set(
+                &self.pool, client_id, tenant_id, slug,
+            )
+            .await
+        }
+
+        async fn service(&self, client_id: &str) -> Result<Option<(String, String)>> {
+            crate::oidc_provider::org_consent::services::pg::get(&self.pool, client_id).await
+        }
+
+        async fn clear_service(&self, client_id: &str) -> Result<bool> {
+            crate::oidc_provider::org_consent::services::pg::clear(&self.pool, client_id).await
         }
     }
 
@@ -981,6 +1012,8 @@ mod sqlite_impl {
                 .execute(&self.pool)
                 .await
                 .context("auth.oidc_clients delete")?;
+            crate::oidc_provider::org_consent::services::sqlite::clear(&self.pool, client_id)
+                .await?;
             Ok(r.rows_affected() > 0)
         }
 
@@ -994,6 +1027,21 @@ mod sqlite_impl {
             .await
             .context("auth.oidc_clients rotate_secret_hash")?;
             Ok(r.rows_affected() > 0)
+        }
+
+        async fn set_service(&self, client_id: &str, tenant_id: &str, slug: &str) -> Result<()> {
+            crate::oidc_provider::org_consent::services::sqlite::set(
+                &self.pool, client_id, tenant_id, slug,
+            )
+            .await
+        }
+
+        async fn service(&self, client_id: &str) -> Result<Option<(String, String)>> {
+            crate::oidc_provider::org_consent::services::sqlite::get(&self.pool, client_id).await
+        }
+
+        async fn clear_service(&self, client_id: &str) -> Result<bool> {
+            crate::oidc_provider::org_consent::services::sqlite::clear(&self.pool, client_id).await
         }
     }
 

@@ -730,7 +730,9 @@ mod postgres_tests {
     /// `None` to skip the test on dev machines without docker/PG.
     async fn maybe_setup_pg() -> Option<PostgresZanzibarStore> {
         let url = std::env::var("ASSAY_TEST_DATABASE_URL").ok()?;
-        let pool = PgPool::connect(&url).await.ok()?;
+        let pool = PgPool::connect(&url)
+            .await
+            .expect("ASSAY_TEST_DATABASE_URL is set but unreachable");
         // Minimal `engine` schema scaffold (the auth migrate writes
         // into `engine.migrations`).
         sqlx::query("CREATE SCHEMA IF NOT EXISTS engine")
