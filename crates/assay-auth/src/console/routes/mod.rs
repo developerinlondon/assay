@@ -142,6 +142,7 @@ crate::route_table! {
     post "/groups/{slug}/members" => groups::add_member ["groups.manage" group = "slug"],
     delete "/groups/{slug}/members" => groups::remove_member ["groups.manage" group = "slug"],
     get "/authz-grants" => crate::authz::routes::list ["authz.read"],
+    get "/authz-grants/policies" => crate::authz::routes::policies ["authz.read"],
     post "/authz-grants" => crate::authz::routes::change_handler ["authz.manage"],
     delete "/authz-grants" => crate::authz::routes::change_handler ["authz.manage"],
     get "/grants" => grants::list ["grants.read"],

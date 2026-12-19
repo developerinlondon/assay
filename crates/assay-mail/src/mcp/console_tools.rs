@@ -3,6 +3,7 @@
 //! own bearer, so the route's own check decides exactly as it does over REST.
 
 use assay_auth::AuthCtx;
+use assay_auth::authz::catalogue::{OPEN, SELF};
 use assay_auth::console::routes as console;
 use assay_auth::console::tenancy::TENANT_HEADER;
 use assay_auth::state::AdminApiKeys;
@@ -64,13 +65,31 @@ impl FromRef<Surface> for AdminApiKeys {
     }
 }
 
-fn entries() -> impl Iterator<Item = (&'static Table, &'static str, &'static str)> {
+fn entries() -> impl Iterator<Item = (&'static Table, &'static console::Route)> {
     TABLES.iter().flat_map(|t| {
         t.routes
             .iter()
             .filter(|(_, p, ..)| !BINARY.contains(p))
-            .map(move |&(m, p, ..)| (t, m, p))
+            .map(move |r| (t, r))
     })
+}
+
+/// What the route checks, in the words its grants use.
+fn needs(action: &str, target: Option<(&str, &str)>) -> String {
+    let check = match (action, target) {
+        (SELF, _) => return "Acts on your own account only.".into(),
+        (OPEN, _) => return "Needs no permission.".into(),
+        (a, None) => format!("Needs `{a}` in the Org."),
+        (a, Some(("org", param))) => format!("Needs `{a}` in the Org named by `{param}`."),
+        (a, Some((kind, param))) => {
+            format!("Needs `{a}` in the Org, or on the {kind} named by `{param}`.")
+        }
+    };
+    format!(
+        "{check} The route decides by your grants in the Org, as over REST: an error's \
+         `status` is 404 when you hold no grant in the Org and 403 when your grants lack the \
+         permission."
+    )
 }
 
 fn name(table: &Table, method: &str, path: &str) -> String {
@@ -87,7 +106,9 @@ fn param(seg: &str) -> Option<&str> {
 }
 
 fn route(tool: &str) -> Option<(&'static Table, &'static str, &'static str)> {
-    entries().find(|(t, m, p)| name(t, m, p) == tool)
+    entries()
+        .map(|(t, &(m, p, ..))| (t, m, p))
+        .find(|(t, m, p)| name(t, m, p) == tool)
 }
 
 pub(super) fn is_console(tool: &str) -> bool {
@@ -107,7 +128,7 @@ pub(super) async fn listed(auth: &AuthCtx, caller: &McpCaller) -> bool {
 
 pub(super) fn schemas() -> Vec<Value> {
     entries()
-        .map(|(table, method, path)| {
+        .map(|(table, &(method, path, action, target))| {
             let required: Vec<&str> = path.split('/').filter_map(param).collect();
             let mut props: Map<String, Value> = required
                 .iter()
@@ -125,10 +146,10 @@ pub(super) fn schemas() -> Vec<Value> {
             json!({
                 "name": name(table, method, path),
                 "description": format!(
-                    "{} {}{path} as yourself; the route decides by your grants in the Org, \
-                     as over REST.",
+                    "{} {}{path} as yourself. {}",
                     method.to_uppercase(),
-                    table.mount
+                    table.mount,
+                    needs(action, target),
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -192,5 +213,31 @@ pub(super) async fn call(
     match unpack(Ok(response)).await? {
         Value::Null => Ok(json!({ "ok": true })),
         v => Ok(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_permission_checks_explain_the_refusal_statuses() {
+        let refusal = "403 when your grants lack the permission";
+        let plain = needs("groups.manage", None);
+        assert!(plain.starts_with("Needs `groups.manage` in the Org."));
+        assert!(plain.contains(refusal));
+        let org = needs("grants.manage", Some(("org", "tenant")));
+        assert!(org.starts_with("Needs `grants.manage` in the Org named by `tenant`."));
+        assert!(org.contains(refusal));
+        let scoped = needs("groups.manage", Some(("group", "slug")));
+        assert!(
+            scoped
+                .starts_with("Needs `groups.manage` in the Org, or on the group named by `slug`.")
+        );
+        assert!(scoped.contains(refusal));
+        for target in [None, Some(("group", "slug"))] {
+            assert_eq!(needs(SELF, target), "Acts on your own account only.");
+            assert_eq!(needs(OPEN, target), "Needs no permission.");
+        }
     }
 }

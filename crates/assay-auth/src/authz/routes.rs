@@ -7,12 +7,13 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::catalogue::policy_actions;
+use super::catalogue::{ACTIONS, policy_actions, role_policy};
 use super::{Grant, scope_of};
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::{
     Access, Caller, caller, console_store, fail, flatten, internal, now_secs,
 };
+use crate::console::tenancy::Role;
 use crate::console::tenancy_store::LastOwner;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -55,6 +56,31 @@ pub async fn list(
         }
         .await,
     )
+}
+
+/// Every policy a grant can name: each role bundle with the actions it
+/// holds, and each single action with the least role holding it.
+pub async fn policies(
+    State(ctx): State<AuthCtx>,
+    State(keys): State<AdminApiKeys>,
+    headers: HeaderMap,
+) -> Response {
+    match caller(&headers, &ctx, &keys, Access::Member).await {
+        Ok(_) => Json(catalogue()).into_response(),
+        Err(denied) => *denied,
+    }
+}
+
+fn catalogue() -> serde_json::Value {
+    let roles: Vec<_> = [Role::Owner, Role::Admin, Role::Member, Role::Viewer]
+        .into_iter()
+        .map(|r| json!({ "policy": role_policy(r), "actions": policy_actions(&role_policy(r)) }))
+        .collect();
+    let actions: Vec<_> = ACTIONS
+        .iter()
+        .map(|(a, least)| json!({ "policy": format!("action:{a}"), "least_role": least.as_str() }))
+        .collect();
+    json!({ "roles": roles, "actions": actions })
 }
 
 /// The grant `body` names in the caller's Org. The caller must itself hold

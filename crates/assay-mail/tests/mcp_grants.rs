@@ -271,6 +271,190 @@ async fn mail_tools_reach_their_routes(world: &World, agent: &McpAgent, listed: 
     );
 }
 
+/// The route's answer to a refused tool call, with its HTTP `status`.
+fn refusal(r: &Value) -> Value {
+    assert_eq!(r["isError"], true, "{r}");
+    serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn grant_in_a(principal: &str, scope: &str, policy: &str) -> assay_auth::authz::Grant {
+    assay_auth::authz::Grant::new(principal, "usr_a", scope, policy)
+}
+
+async fn put_grant(world: &World, principal: &str, scope: &str, policy: &str) {
+    let console = world.auth.console.as_ref().unwrap();
+    let g = grant_in_a(principal, scope, policy);
+    console.put_grant(&g, "usr_a", 1.0).await.unwrap();
+}
+
+#[tokio::test]
+async fn console_tools_decide_by_the_agents_grants_in_each_org() {
+    let (world, paul, agent) = owner_paul_and_claude().await;
+    world.add_owner("usr_b", "other").await;
+    let t = agent.token.as_str();
+    let status = |r: &Value| refusal(r)["status"].clone();
+    put_grant(&world, &agent.did, "org/usr_a", "role:viewer").await;
+    let list = world.rpc(t, Framing::Legacy, "tools/list", json!({})).await;
+    let described = |tool: &str| -> String {
+        let tools = list.body["result"]["tools"].as_array().unwrap();
+        let found = tools.iter().find(|x| x["name"] == tool).unwrap();
+        found["description"].as_str().unwrap().to_string()
+    };
+    assert!(described("console_post_groups").contains("Needs `groups.manage` in the Org."));
+    assert!(
+        described("console_get_authz_grants_policies").contains("Needs `authz.read` in the Org.")
+    );
+    assert!(
+        described("console_patch_groups_slug").contains("or on the group named by `slug`"),
+        "an object-scoped route says which parameter its grant may name"
+    );
+
+    assert!(ok(&world.tool(t, "console_get_groups", json!({})).await)["groups"].is_array());
+    let elsewhere = world
+        .tool(t, "console_get_groups", json!({ "org": "usr_b" }))
+        .await;
+    assert_eq!(
+        status(&elsewhere),
+        404,
+        "no grant in that Org: it is hidden"
+    );
+    for (tool, args) in [
+        ("console_post_groups", json!({ "body": { "slug": "ops" } })),
+        ("console_get_authz_grants_policies", json!({})),
+        ("console_get_me_clients", json!({})),
+        (
+            "console_post_grants_requests_id_deny",
+            json!({ "id": "req_any" }),
+        ),
+    ] {
+        let r = world.tool(t, tool, args).await;
+        assert_eq!(status(&r), 403, "a viewer lacks the permission for {tool}");
+    }
+
+    put_grant(&world, &agent.did, "org/usr_a", "role:member").await;
+    let policies = || world.tool(t, "console_get_authz_grants_policies", json!({}));
+    assert_eq!(
+        status(&policies().await),
+        403,
+        "a member, the highest role below admin, lacks authz.read"
+    );
+    put_grant(&world, &agent.did, "org/usr_a", "action:authz.read").await;
+    assert!(ok(&policies().await)["roles"].is_array());
+
+    put_grant(&world, &agent.did, "org/usr_a", "role:admin").await;
+    put_grant(&world, &agent.did, "org/usr_a", "action:authz.manage").await;
+    admin_manages_the_org_over_mcp(&world, &agent, &paul).await;
+
+    let console = world.auth.console.as_ref().unwrap();
+    let admin = grant_in_a(&agent.did, "org/usr_a", "role:admin");
+    assert!(console.delete_grant(&admin).await.unwrap());
+    put_grant(
+        &world,
+        &agent.did,
+        "org/usr_a/group/ops",
+        "action:groups.manage",
+    )
+    .await;
+    let rename = |slug: &str| json!({ "slug": slug, "body": { "name": "Renamed" } });
+    let own = world
+        .tool(t, "console_patch_groups_slug", rename("ops"))
+        .await;
+    assert_eq!(
+        ok(&own)["name"],
+        "Renamed",
+        "a grant on one group reaches it"
+    );
+    let other = world
+        .tool(t, "console_patch_groups_slug", rename("eng"))
+        .await;
+    assert_eq!(status(&other), 403, "and no other group");
+}
+
+/// Members and roles, groups, requests and clients, as an admin agent that
+/// also holds `authz.manage`.
+async fn admin_manages_the_org_over_mcp(world: &World, agent: &McpAgent, paul: &str) {
+    let t = agent.token.as_str();
+    for slug in ["ops", "eng"] {
+        let made = world
+            .tool(
+                t,
+                "console_post_groups",
+                json!({ "body": { "slug": slug } }),
+            )
+            .await;
+        assert_eq!(ok(&made)["slug"], slug);
+    }
+    let policies = world
+        .tool(t, "console_get_authz_grants_policies", json!({}))
+        .await;
+    let roles = ok(&policies)["roles"].as_array().unwrap().clone();
+    let holds = |role: &str, action: &str| {
+        roles.iter().any(|r| {
+            r["policy"] == role && r["actions"].as_array().unwrap().iter().any(|a| a == action)
+        })
+    };
+    assert!(holds("role:owner", "org.delete") && !holds("role:viewer", "groups.manage"));
+    assert!(
+        ok(&policies)["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["policy"] == "action:groups.manage")
+    );
+
+    let grant = |policy: &str| json!({ "body": { "principal": paul, "policy": policy } });
+    let granted = world
+        .tool(t, "console_post_authz_grants", grant("role:member"))
+        .await;
+    assert_eq!(ok(&granted)["scope"], "org/usr_a");
+    let past_itself = world
+        .tool(t, "console_post_authz_grants", grant("role:owner"))
+        .await;
+    assert_eq!(
+        refusal(&past_itself)["status"],
+        403,
+        "no grant beyond the granter's own"
+    );
+    let listed = world.tool(t, "console_get_authz_grants", json!({})).await;
+    assert!(
+        ok(&listed)["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["principal"] == paul && g["policy"] == "role:member")
+    );
+
+    let clients = world.tool(t, "console_get_me_clients", json!({})).await;
+    assert!(ok(&clients)["clients"].is_array());
+
+    let bob = world.connect_mcp_agent("usr_a", "Bob").await;
+    let bob_token = world
+        .mint_mcp_token(&bob.did, &["messages", "grants"])
+        .await;
+    let asked = world
+        .tool(&bob_token, "grant_request", json!({ "to": paul }))
+        .await;
+    let id = ok(&asked)["id"].as_str().unwrap().to_string();
+    let pending = world
+        .tool(t, "console_get_grants_requests", json!({}))
+        .await;
+    assert!(
+        ok(&pending)["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == id.as_str())
+    );
+    let denied = world
+        .tool(
+            t,
+            "console_post_grants_requests_id_deny",
+            json!({ "id": id }),
+        )
+        .await;
+    assert_eq!(ok(&denied)["status"], "denied");
+}
+
 #[test]
 fn every_messages_route_names_a_known_permission() {
     use assay_auth::authz::catalogue::{OPEN, SELF, least_role};

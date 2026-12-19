@@ -66,6 +66,12 @@ and backfills one role grant per membership.
   storage, files, the owner inbox and notifications), listed and called like the console tools. The
   two raw blob routes stay REST only. `assay_mail::api::ROUTES` lists the messages routes, built
   from the exported `assay_auth::route_table!` macro the console uses.
+- **`GET /api/authz-grants/policies`** (`authz.read`, also the MCP tool
+  `console_get_authz_grants_policies`) lists every policy a grant can name: each `role:<role>`
+  bundle with its actions, and each `action:<permission>` with the least role holding it.
+- Each MCP console and mail tool's description names the permission its route checks and the path
+  parameter an object-scoped grant may name, and says a refusal's `status` is 404 with no grant in
+  the Org and 403 when the grants lack the permission.
 - The messages routes accept an agent's MCP access token wherever they accept its engine token.
 - assay-mail moves `tower` 0.5.3 (`util`) from dev-dependencies to dependencies, to run the console
   router in process.
