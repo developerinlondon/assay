@@ -201,22 +201,37 @@ pub trait TenancyStore: Send + Sync + 'static {
 
     /// The Org's revision fingerprint: changes whenever membership or
     /// grants in the Org change, so a service can cache role answers.
-    async fn tenant_rev(&self, tenant_id: &str) -> anyhow::Result<i64>;
+    async fn tenant_rev(&self, tenant_id: &str) -> anyhow::Result<i64> {
+        let _ = tenant_id;
+        anyhow::bail!("this console store has no tenant revision")
+    }
 
     /// Bind an Org to a service's external reference. `false` when the
     /// (Org, service DID) pair is already bound.
-    async fn create_service_binding(&self, binding: &ServiceBinding) -> anyhow::Result<bool>;
+    async fn create_service_binding(&self, binding: &ServiceBinding) -> anyhow::Result<bool> {
+        let _ = binding;
+        anyhow::bail!("this console store keeps no service bindings")
+    }
     /// The Org's bindings, optionally only those for one service DID.
     async fn list_service_bindings(
         &self,
         tenant_id: &str,
         service_did: Option<&str>,
-    ) -> anyhow::Result<Vec<ServiceBinding>>;
+    ) -> anyhow::Result<Vec<ServiceBinding>> {
+        let _ = (tenant_id, service_did);
+        anyhow::bail!("this console store keeps no service bindings")
+    }
     /// Remove one binding by id within the Org; `false` when absent.
-    async fn delete_service_binding(&self, tenant_id: &str, id: &str) -> anyhow::Result<bool>;
+    async fn delete_service_binding(&self, tenant_id: &str, id: &str) -> anyhow::Result<bool> {
+        let _ = (tenant_id, id);
+        Ok(false)
+    }
     /// The binding for one service DID, whichever Org holds it: the
     /// service-side view of `create_service_binding`.
-    async fn org_for_service(&self, service_did: &str) -> anyhow::Result<Option<ServiceBinding>>;
+    async fn org_for_service(&self, service_did: &str) -> anyhow::Result<Option<ServiceBinding>> {
+        let _ = service_did;
+        Ok(None)
+    }
 }
 
 fn row_grants(rows: Vec<Member>) -> Vec<Grant> {

@@ -108,7 +108,7 @@ backend-sqlite = [
 ]
 
 [dependencies]
-assay-auth = { path = "../assay-auth", version = "0.10.5" }
+assay-auth = { path = "../assay-auth", version = "0.11.0" }
 assay-dashboard = { path = "../assay-dashboard", version = "0.6.5" }
 assay-domain = { path = "../assay-domain", version = "0.2.6" }
 assay-mail = { path = "../assay-mail", version = "0.4.4", optional = true, default-features = false }
