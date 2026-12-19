@@ -128,7 +128,9 @@ consumers. While there aren't, a patch bump is both sufficient and keeps Cargo d
   bump. Do not burn a minor on a version nobody consumed (owner direction, 2026-12-19, after the
   assay-auth 0.11.0 bump was reverted: the actor-endpoint break ships as 0.10.4). No buildspec
   exceptions for this: `semver-checks` stays red against the published baseline until the patch
-  release publishes and becomes the new baseline, then goes green on its own.
+  release publishes and becomes the new baseline, then goes green on its own. (The one temporary
+  exclusion used to land the actor endpoints past OneDev's required-builds gate was dropped in the
+  follow-up that published 0.10.4; do not re-add exceptions.)
 
 The binary version and sub-crate version are independent. It's normal for `assay-lua 0.11.5` to ship
 `assay-workflow 0.1.3`; they have unrelated bump cadences.

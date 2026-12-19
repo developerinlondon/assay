@@ -380,13 +380,7 @@ jobs:
             curl -fsSLo /tmp/csc.tar.gz https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz
             echo '3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b  /tmp/csc.tar.gz' | sha256sum -c -
             tar -xzf /tmp/csc.tar.gz -C /usr/local/cargo/bin
-            # assay-auth carries an intentional break (actor endpoints, tenant_id to
-            # org_id) that rides the next release as a patch bump (0.10.4): 0.10.3
-            # published but nothing has built on it yet. Until that patch publishes
-            # and becomes the baseline, semver-checks cannot sanction the break and
-            # OneDev will not merge past the red job. Temporary exclusion, owner
-            # approved 2026-12-19; drop it in the release commit that publishes 0.10.4.
-            cargo semver-checks --workspace --exclude assay-auth
+            cargo semver-checks --workspace
         useTTY: false
         condition: SUCCESSFUL
     triggers:
