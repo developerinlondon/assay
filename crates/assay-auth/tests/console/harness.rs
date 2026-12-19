@@ -257,7 +257,11 @@ pub async fn pat(lab: &Lab, owner: &str, scopes: &[&str]) -> String {
 
 pub async fn mint(l: &Lab, a: &Agent, resource: Option<&str>, version: &str) -> Reply {
     let statement = match (version, resource) {
-        ("v2", Some(r)) => format!("neutronid-token-exchange/v2\n{}\n{r}\n{}", a.did, now() + 120),
+        ("v2", Some(r)) => format!(
+            "neutronid-token-exchange/v2\n{}\n{r}\n{}",
+            a.did,
+            now() + 120
+        ),
         _ => format!("neutronid-token-exchange/v1\n{}\n{}", a.did, now() + 120),
     };
     let mut body =

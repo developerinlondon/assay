@@ -11,8 +11,8 @@ mod tool_mode;
 use std::process::ExitCode;
 use std::time::Duration;
 
-pub(crate) use assay::neutronid;
 use assay::install;
+pub(crate) use assay::neutronid;
 use clap::Parser;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;

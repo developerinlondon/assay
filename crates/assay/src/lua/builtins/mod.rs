@@ -1,4 +1,3 @@
-mod neutronid;
 pub mod approval;
 mod apt;
 mod assert;
@@ -18,6 +17,7 @@ mod json;
 mod linux;
 mod machinectl;
 mod markdown;
+mod neutronid;
 mod oci;
 mod os_info;
 mod process;

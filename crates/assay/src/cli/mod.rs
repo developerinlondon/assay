@@ -6,13 +6,13 @@
 //! ad-hoc debugging, shell scripts). Lua scripts are the preferred path
 //! for automation.
 
-pub mod neutronid;
 pub mod args;
 pub mod client;
 pub mod commands;
 pub mod config;
 pub mod dispatch;
 pub mod input;
+pub mod neutronid;
 pub mod output;
 pub mod table;
 

@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 
-use assay::neutronid::{NeutronIdClient, KeyPair, keygen as generate_keypair};
+use assay::neutronid::{KeyPair, NeutronIdClient, keygen as generate_keypair};
 
 use crate::cli::GlobalOpts;
 use crate::cli::output::print_record;

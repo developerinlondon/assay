@@ -273,7 +273,10 @@ mod tests {
         let privkey: String = kp.get("private_key").unwrap();
         lua.globals().set("priv", privkey).unwrap();
         lua.globals().set("stmt", stmt).unwrap();
-        let sig: String = lua.load("return neutronid.sign(priv, stmt)").eval().unwrap();
+        let sig: String = lua
+            .load("return neutronid.sign(priv, stmt)")
+            .eval()
+            .unwrap();
         assert_eq!(sig.len(), 86);
         let _: Value = lua
             .load("return neutronid.client({ url = 'http://127.0.0.1:9', token = 't' })")

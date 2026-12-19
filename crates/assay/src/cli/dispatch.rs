@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use crate::cli;
 use crate::cli::args::{
-    AgentCommands, NeutronIdCommands, CliEngineOpts, NamespaceCommands, QueueCommands,
+    AgentCommands, CliEngineOpts, NamespaceCommands, NeutronIdCommands, QueueCommands,
     ScheduleCommands, WorkerCommands, WorkflowCommands,
 };
 
