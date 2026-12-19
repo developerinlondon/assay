@@ -205,10 +205,7 @@ pub trait TenancyStore: Send + Sync + 'static {
 
     /// Bind an Org to a service's external reference. `false` when the
     /// (Org, service DID) pair is already bound.
-    async fn create_service_binding(
-        &self,
-        binding: &ServiceBinding,
-    ) -> anyhow::Result<bool>;
+    async fn create_service_binding(&self, binding: &ServiceBinding) -> anyhow::Result<bool>;
     /// The Org's bindings, optionally only those for one service DID.
     async fn list_service_bindings(
         &self,
@@ -216,17 +213,10 @@ pub trait TenancyStore: Send + Sync + 'static {
         service_did: Option<&str>,
     ) -> anyhow::Result<Vec<ServiceBinding>>;
     /// Remove one binding by id within the Org; `false` when absent.
-    async fn delete_service_binding(
-        &self,
-        tenant_id: &str,
-        id: &str,
-    ) -> anyhow::Result<bool>;
+    async fn delete_service_binding(&self, tenant_id: &str, id: &str) -> anyhow::Result<bool>;
     /// The binding for one service DID, whichever Org holds it: the
     /// service-side view of `create_service_binding`.
-    async fn org_for_service(
-        &self,
-        service_did: &str,
-    ) -> anyhow::Result<Option<ServiceBinding>>;
+    async fn org_for_service(&self, service_did: &str) -> anyhow::Result<Option<ServiceBinding>>;
 }
 
 fn row_grants(rows: Vec<Member>) -> Vec<Grant> {

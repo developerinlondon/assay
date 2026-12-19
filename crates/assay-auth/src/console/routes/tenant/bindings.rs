@@ -134,7 +134,16 @@ pub async fn list(
     Path(org): Path<String>,
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    flatten(list_inner(&ctx, &keys, &headers, org, query.get("service_did").map(String::as_str)).await)
+    flatten(
+        list_inner(
+            &ctx,
+            &keys,
+            &headers,
+            org,
+            query.get("service_did").map(String::as_str),
+        )
+        .await,
+    )
 }
 
 async fn list_inner(
@@ -186,25 +195,24 @@ async fn remove_inner(
 /// bound to, for the service's own server-side lookup. The binding is
 /// a public fact (the service's DID document is public too), so this
 /// route carries no caller check beyond the routes-table guard.
-pub async fn for_service(
-    State(ctx): State<AuthCtx>,
-    Path(service_did): Path<String>,
-) -> Response {
-    flatten(async {
-        let store = console_store(&ctx)?;
-        let binding = store
-            .org_for_service(&service_did)
-            .await
-            .map_err(|e| internal("read binding", e))?;
-        match binding {
-            Some(b) => Ok(Json(binding_json(&b)).into_response()),
-            None => Err(fail(
-                StatusCode::NOT_FOUND,
-                "service is not bound to an Org",
-            )),
+pub async fn for_service(State(ctx): State<AuthCtx>, Path(service_did): Path<String>) -> Response {
+    flatten(
+        async {
+            let store = console_store(&ctx)?;
+            let binding = store
+                .org_for_service(&service_did)
+                .await
+                .map_err(|e| internal("read binding", e))?;
+            match binding {
+                Some(b) => Ok(Json(binding_json(&b)).into_response()),
+                None => Err(fail(
+                    StatusCode::NOT_FOUND,
+                    "service is not bound to an Org",
+                )),
+            }
         }
-    }
-    .await)
+        .await,
+    )
 }
 
 /// The user id segment of a human DID `did:web:<domain>:<user-id>:<slug>`.

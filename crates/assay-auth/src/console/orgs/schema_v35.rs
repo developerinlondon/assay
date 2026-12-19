@@ -36,4 +36,3 @@ pub(crate) const SQLITE_DDL_PEG_CONTRACT: &[(&str, &str)] = &[
          ON org_service_bindings (service_did)",
     ),
 ];
-
