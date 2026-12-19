@@ -161,27 +161,27 @@ async fn notify(ctx: &AuthCtx, row: &AuditRecord) {
     let who = row.agent_did.as_deref().unwrap_or(&row.actor);
     if row.outcome == OUTCOME_HELD && row.kind == "grant" {
         let body = format!(
-            "{who} asked for access ({}).\n\nApprove or deny it under Grants in the AgentID console.",
+            "{who} asked for access ({}).\n\nApprove or deny it under Grants in the NeutronID console.",
             row.subject.as_deref().unwrap_or("unspecified")
         );
         tenant_event(
             ctx,
             &row.tenant_id,
             "grant_request",
-            "AgentID: access request waiting",
+            "NeutronID: access request waiting",
             &body,
         )
         .await;
     } else if row.outcome == OUTCOME_DENIED {
         let body = format!(
-            "AgentID refused {} by {who}. Further refusals in the next hour are not emailed.\n\nSee the Audit page for every refusal.",
+            "NeutronID refused {} by {who}. Further refusals in the next hour are not emailed.\n\nSee the Audit page for every refusal.",
             row.action
         );
         tenant_event(
             ctx,
             &row.tenant_id,
             "access_denied",
-            "AgentID: access refused",
+            "NeutronID: access refused",
             &body,
         )
         .await;

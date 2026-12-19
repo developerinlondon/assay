@@ -223,9 +223,9 @@ async fn notify_key_change(ctx: &AuthCtx, record: Option<Value>, what: &str) {
         ctx,
         tenant,
         "key_change",
-        &format!("AgentID: {name} {what}"),
+        &format!("NeutronID: {name} {what}"),
         &format!(
-            "Agent {name} ({did}) {what}.\n\nIf you did not expect this, revoke the key in the AgentID console."
+            "Agent {name} ({did}) {what}.\n\nIf you did not expect this, revoke the key in the NeutronID console."
         ),
     )
     .await;

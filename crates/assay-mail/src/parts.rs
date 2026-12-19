@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 use crate::types::MailLimits;
 
 /// Metadata keys under this prefix are written by the server only.
-pub const RESERVED_PREFIX: &str = "agentid.rs/";
+pub const RESERVED_PREFIX: &str = "neutronid.ai/";
 
-/// Path segment that marks a URL as an AgentID blob reference.
+/// Path segment that marks a URL as a NeutronID blob reference.
 pub const BLOB_PATH: &str = "/api/v1/engine/messages/blobs/";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,13 +77,13 @@ impl Part {
         self.kind == "raw" || self.blob_id.is_some() || self.filename.is_some()
     }
 
-    /// A2A v1.0 JSON, with the server's `agentid.rs/*` metadata added.
+    /// A2A v1.0 JSON, with the server's `neutronid.ai/*` metadata added.
     pub fn to_a2a(&self) -> Value {
         self.render(true)
     }
 
     /// As [`Part::to_a2a`], but a raw part's bytes are left out and marked
-    /// `agentid.rs/omitted`, for listings that must stay small.
+    /// `neutronid.ai/omitted`, for listings that must stay small.
     pub fn to_a2a_without_raw(&self) -> Value {
         self.render(false)
     }
@@ -157,11 +157,11 @@ fn str_field(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, Part
     }
 }
 
-/// The blob id when `url` points at an AgentID blob.
+/// The blob id when `url` points at a NeutronID blob.
 /// The blob id when `url` is exactly `<origin>/api/v1/engine/messages/blobs/<ulid>`
 /// for one of the configured public origins (exact scheme, host and port).
 /// A look-alike path on any other origin is an ordinary external link, so a
-/// client never sends its AgentID credential there.
+/// client never sends its NeutronID credential there.
 pub fn blob_ref(url: &str, origins: &[String]) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     let ours = origins
@@ -325,7 +325,7 @@ pub fn media_type_for_format(format: &str) -> &'static str {
 mod tests {
     use super::*;
 
-    const B: &str = "https://agentid.rs";
+    const B: &str = "https://neutronid.ai";
 
     fn b() -> Vec<String> {
         vec![B.to_string()]
@@ -354,7 +354,7 @@ mod tests {
     fn raw_round_trips_with_hash_and_reserved_metadata_is_stripped() {
         let p = parse_a2a(
             &json!({"raw": BASE64.encode(b"abc"), "filename": "a.bin",
-                    "metadata": {"agentid.rs/sender": "did:web:spoof", "x": 1}}),
+                    "metadata": {"neutronid.ai/sender": "did:web:spoof", "x": 1}}),
             &limits(),
             &b(),
         )
@@ -365,7 +365,7 @@ mod tests {
         let out = p.to_a2a();
         assert_eq!(out["raw"], json!(BASE64.encode(b"abc")));
         assert_eq!(
-            out["metadata"]["agentid.rs/sha256"],
+            out["metadata"]["neutronid.ai/sha256"],
             json!(hex_sha256(b"abc"))
         );
     }
@@ -426,28 +426,28 @@ mod tests {
         let p = parse_a2a(&json!({"raw": BASE64.encode(b"abc")}), &limits(), &b()).unwrap();
         let listed = p.to_a2a_without_raw();
         assert_eq!(listed["raw"], json!(""));
-        assert_eq!(listed["metadata"]["agentid.rs/omitted"], json!(true));
-        assert_eq!(listed["metadata"]["agentid.rs/size"], json!(3));
+        assert_eq!(listed["metadata"]["neutronid.ai/omitted"], json!(true));
+        assert_eq!(listed["metadata"]["neutronid.ai/size"], json!(3));
     }
 
     #[test]
     fn recognises_blob_urls_only_by_path_and_ulid() {
         let id = crate::ids::new_ulid();
         assert_eq!(
-            blob_ref(&format!("https://agentid.rs{BLOB_PATH}{id}"), &b()),
+            blob_ref(&format!("https://neutronid.ai{BLOB_PATH}{id}"), &b()),
             Some(id)
         );
         assert_eq!(blob_ref("https://example.com/file.pdf", &b()), None);
         assert_eq!(
-            blob_ref(&format!("https://agentid.rs{BLOB_PATH}not-a-ulid"), &b()),
+            blob_ref(&format!("https://neutronid.ai{BLOB_PATH}not-a-ulid"), &b()),
             None
         );
         let id = crate::ids::new_ulid();
         for lookalike in [
             format!("https://evil.example{BLOB_PATH}{id}"),
-            format!("http://agentid.rs{BLOB_PATH}{id}"),
-            format!("https://agentid.rs:8443{BLOB_PATH}{id}"),
-            format!("https://agentid.rs{BLOB_PATH}{id}?x=1"),
+            format!("http://neutronid.ai{BLOB_PATH}{id}"),
+            format!("https://neutronid.ai:8443{BLOB_PATH}{id}"),
+            format!("https://neutronid.ai{BLOB_PATH}{id}?x=1"),
         ] {
             assert_eq!(blob_ref(&lookalike, &b()), None, "{lookalike}");
         }
@@ -457,10 +457,10 @@ mod tests {
     fn blob_ref_accepts_every_configured_origin_and_nothing_else() {
         let id = "01J00000000000000000000000";
         let origins = vec![
-            "https://agentid.rs".to_string(),
-            "https://auth.agentid.rs".to_string(),
+            "https://neutronid.ai".to_string(),
+            "https://auth.neutronid.ai".to_string(),
         ];
-        for host in ["https://agentid.rs", "https://auth.agentid.rs"] {
+        for host in ["https://neutronid.ai", "https://auth.neutronid.ai"] {
             assert_eq!(
                 blob_ref(&format!("{host}{BLOB_PATH}{id}"), &origins).as_deref(),
                 Some(id)
@@ -468,8 +468,8 @@ mod tests {
         }
         for host in [
             "https://evil.example",
-            "http://agentid.rs",
-            "https://agentid.rs:8443",
+            "http://neutronid.ai",
+            "https://neutronid.ai:8443",
         ] {
             assert_eq!(
                 blob_ref(&format!("{host}{BLOB_PATH}{id}"), &origins),

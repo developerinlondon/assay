@@ -408,7 +408,9 @@ impl MailCtx {
     }
 
     pub fn base(&self) -> &str {
-        self.public_base.as_deref().unwrap_or("https://agentid.rs")
+        self.public_base
+            .as_deref()
+            .unwrap_or("https://neutronid.ai")
     }
 }
 

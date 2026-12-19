@@ -23,7 +23,7 @@ fn instance(id: &str, slug: &str) -> AgentInstance {
         tenant_id: TENANT.to_string(),
         slug: slug.to_string(),
         display_name: slug.to_string(),
-        did: format!("did:web:agentid.rs:{TENANT}:{slug}"),
+        did: format!("did:web:neutronid.ai:{TENANT}:{slug}"),
         public_key: format!("pk-{id}"),
         status: "active".to_string(),
         card_signature: None,
@@ -213,7 +213,7 @@ fn transfer_event(tenant: &str, instance_id: &str) -> AgentEvent {
         id: format!("evt_{instance_id}_{tenant}"),
         tenant_id: tenant.to_string(),
         instance_id: instance_id.to_string(),
-        did: format!("did:web:agentid.rs:{TENANT}:{instance_id}"),
+        did: format!("did:web:neutronid.ai:{TENANT}:{instance_id}"),
         event: "custody.transferred".to_string(),
         actor: tenant.to_string(),
         detail: json!({ "old_custody": "client", "new_custody": "engine", "client_id": "dcr_x" }),
@@ -301,7 +301,7 @@ async fn custody_transfer_holds(store: &dyn AgentIdentityStore) {
         Some(TENANT),
         "whoever takes custody answers for the agent"
     );
-    assert_eq!(inst.did, "did:web:agentid.rs:usr_store01:cccccccccccc");
+    assert_eq!(inst.did, "did:web:neutronid.ai:usr_store01:cccccccccccc");
     assert!(
         store
             .list_keys("inst_c")

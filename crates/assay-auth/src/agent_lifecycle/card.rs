@@ -10,8 +10,8 @@ use crate::agent_identity::{AGENT_DID_DOMAIN, a2a_url, err};
 use crate::agent_lifecycle::{persona, profile as p};
 use crate::store::{AgentInstance, Blueprint};
 
-pub const DID_EXTENSION_URI: &str = "https://agentid.rs/ext/did/v1";
-pub const MESSAGES_EXTENSION_URI: &str = "https://agentid.rs/ext/messages/v1";
+pub const DID_EXTENSION_URI: &str = "https://neutronid.ai/ext/did/v1";
+pub const MESSAGES_EXTENSION_URI: &str = "https://neutronid.ai/ext/messages/v1";
 
 /// The public card. Blueprint free text is never published: the
 /// description is the profile's, else a publishable runtime, else the
@@ -59,7 +59,7 @@ pub(crate) fn agent_card_for(
         "name": instance.display_name,
         "description": description,
         "version": "1.0.0",
-        "provider": { "organization": "AgentID", "url": format!("https://{AGENT_DID_DOMAIN}") },
+        "provider": { "organization": "NeutronID", "url": format!("https://{AGENT_DID_DOMAIN}") },
         "supportedInterfaces": [{
             "url": a2a_url(instance),
             "protocolBinding": "JSONRPC",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation check for the AgentID 0.7.8 guards (expiry, grants, audit chain,
+"""Mutation check for the NeutronID 0.7.8 guards (expiry, grants, audit chain,
 service audiences, persona, icon, delivery modes, deletion and erasure, and
 the act_for / tenant_owner / enrolled_by / added_by accountability of
 section 13).

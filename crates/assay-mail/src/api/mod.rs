@@ -1,6 +1,6 @@
 //! HTTP surface, mounted by the engine at `/api/v1/engine/messages`.
 //!
-//! Every route authenticates the caller as an AgentID principal (machine JWT
+//! Every route authenticates the caller as a NeutronID principal (machine JWT
 //! or human session) and acts as that principal. The admin api-key is refused:
 //! it has no identity to send or read as.
 

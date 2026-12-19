@@ -150,6 +150,24 @@ pub struct WorkflowConfig {
     pub enabled: bool,
 }
 
+impl AuthConfig {
+    /// Normalised OIDC mount: `""` for the host root, else `/segment[/...]`
+    /// with no trailing slash. Unset means `/auth`.
+    pub fn oidc_mount(&self) -> String {
+        match self.oidc_mount.as_deref() {
+            None => "/auth".to_string(),
+            Some(m) => {
+                let trimmed = m.trim_matches('/');
+                if trimmed.is_empty() {
+                    String::new()
+                } else {
+                    format!("/{trimmed}")
+                }
+            }
+        }
+    }
+}
+
 /// Auth-module deployment shape. Read by the engine binary when the
 /// `auth` Cargo feature is compiled in AND `engine.modules.auth.enabled`
 /// is TRUE; otherwise the defaults are harmless.
@@ -161,9 +179,14 @@ pub struct AuthConfig {
     /// expose auth on a dedicated hostname without changing its API origin.
     pub public_url: Option<String>,
     /// JWT issuer + OIDC `iss` claim. Defaults to
-    /// `<auth.public_url>/auth` when unset, which matches the route
-    /// mount point.
+    /// `<auth.public_url><oidc_mount>` when unset, which matches the
+    /// route mount point.
     pub issuer: Option<String>,
+    /// Path prefix the OIDC spec endpoints (discovery, JWKS, authorize,
+    /// token, userinfo, revoke, introspect, logout, upstream callbacks)
+    /// are served under. Unset keeps `/auth`; `""` serves them at the
+    /// host root so the issuer is the bare origin.
+    pub oidc_mount: Option<String>,
     /// JWT audience list — also used by the OIDC provider when minting
     /// access_tokens for resource servers. Defaults to `[issuer]`.
     #[serde(default)]
@@ -262,7 +285,7 @@ pub struct AuthPasskeyConfig {
     /// Human-readable label browsers show. Defaults to `"Assay"`.
     pub rp_name: Option<String>,
     /// Extra origins allowed to run passkey ceremonies for `rp_id`, such as
-    /// the site that hosts the sign-in pages (`https://agentid.rs`).
+    /// the site that hosts the sign-in pages (`https://neutronid.ai`).
     #[serde(default)]
     pub allowed_origins: Vec<String>,
 }
@@ -309,7 +332,7 @@ fn default_recovery_cooldown_seconds() -> u64 {
 #[non_exhaustive]
 pub struct AuthSignupConfig {
     /// Page an invite email links to; `?code=` is appended. Defaults to
-    /// `https://agentid.rs/signup`.
+    /// `https://neutronid.ai/signup`.
     pub url: Option<String>,
     /// Services every new Org is subscribed to, its founder made consumer.
     #[serde(default)]
@@ -382,7 +405,7 @@ pub struct AuthOidcProviderConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthOidcMcpConfig {
-    /// Canonical URI of the MCP resource, e.g. `https://agentid.rs/mcp`.
+    /// Canonical URI of the MCP resource, e.g. `https://neutronid.ai/mcp`.
     pub resource: String,
     #[serde(default)]
     pub resource_name: Option<String>,
@@ -410,7 +433,7 @@ pub struct AuthOidcMcpConfig {
 }
 
 fn default_mcp_scopes() -> Vec<String> {
-    vec!["messages".to_string(), "mail".to_string()]
+    vec!["messages".to_string()]
 }
 
 fn default_mcp_token_ttl() -> i64 {
@@ -440,6 +463,12 @@ impl AuthOidcMcpConfig {
     /// Refuse to boot on settings that would silently weaken the limits.
     pub fn validate(&self, engine_audience: &[String]) -> anyhow::Result<()> {
         self.check_audience(engine_audience)?;
+        if !self.scopes.iter().any(|s| s == "messages") {
+            anyhow::bail!(
+                "auth.oidc_provider.mcp.scopes must include \"messages\", the scope the MCP \
+                 endpoint requires"
+            );
+        }
         crate::login_config::validate_client_ip(
             "auth.oidc_provider.mcp",
             self.client_ip_header.as_deref(),
@@ -697,7 +726,7 @@ pub struct MessagesConfig {
     /// Exact origins (`scheme://host:port`) the engine may call over plain
     /// http or on a private address, such as a co-located agent server.
     pub outbound_allow_origins: Vec<String>,
-    /// Origin clients use for A2A and file links (`https://agentid.rs`).
+    /// Origin clients use for A2A and file links (`https://neutronid.ai`).
     /// Defaults to `server.public_url`.
     pub public_url: Option<String>,
     /// `[messages.files]`: large files and storage limits.
@@ -1376,24 +1405,41 @@ mod mcp_audience_tests {
     #[test]
     fn mcp_resource_may_not_be_an_engine_audience() {
         let m: AuthOidcMcpConfig =
-            serde_json::from_value(serde_json::json!({ "resource": "https://agentid.rs/mcp" }))
+            serde_json::from_value(serde_json::json!({ "resource": "https://neutronid.ai/mcp" }))
                 .unwrap();
         assert!(
-            m.check_audience(&["https://auth.agentid.rs/auth".to_string()])
+            m.check_audience(&["https://auth.neutronid.ai/auth".to_string()])
                 .is_ok()
         );
         assert!(
-            m.check_audience(&["https://AGENTID.rs/mcp".to_string()])
+            m.check_audience(&["https://NEUTRONID.ai/mcp".to_string()])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn mcp_scopes_must_include_messages() {
+        let cfg = |scopes: serde_json::Value| -> AuthOidcMcpConfig {
+            serde_json::from_value(
+                serde_json::json!({ "resource": "https://neutronid.ai/mcp", "scopes": scopes }),
+            )
+            .unwrap()
+        };
+        assert!(
+            cfg(serde_json::json!(["messages", "grants"]))
+                .validate(&[])
+                .is_ok()
+        );
+        assert!(cfg(serde_json::json!(["mail"])).validate(&[]).is_err());
+        assert!(cfg(serde_json::json!(["grants"])).validate(&[]).is_err());
     }
 
     #[test]
     fn trusted_proxies_must_parse_and_accompany_the_header() {
         let cfg =
             |v: serde_json::Value| -> AuthOidcMcpConfig { serde_json::from_value(v).unwrap() };
-        let aud = ["https://auth.agentid.rs/auth".to_string()];
-        let base = serde_json::json!({ "resource": "https://agentid.rs/mcp" });
+        let aud = ["https://auth.neutronid.ai/auth".to_string()];
+        let base = serde_json::json!({ "resource": "https://neutronid.ai/mcp" });
         assert!(cfg(base.clone()).validate(&aud).is_ok());
         let mut v = base.clone();
         v["client_ip_header"] = "cf-connecting-ip".into();

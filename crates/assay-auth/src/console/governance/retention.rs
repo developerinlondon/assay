@@ -111,8 +111,8 @@ async fn put_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, days
         crate::console::notify::owners_event(
             ctx,
             &owner.tenant_id,
-            "AgentID: audit retention will be shortened",
-            &format!("Audit retention for your tenant drops from {from} to {days} days in 7 days. Older audit rows will then be deleted.\n\nIf you did not ask for this, cancel it under Audit in the AgentID console."),
+            "NeutronID: audit retention will be shortened",
+            &format!("Audit retention for your tenant drops from {from} to {days} days in 7 days. Older audit rows will then be deleted.\n\nIf you did not ask for this, cancel it under Audit in the NeutronID console."),
         )
         .await;
     }

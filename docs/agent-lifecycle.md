@@ -1,6 +1,6 @@
 # Agent runtimes, profiles and key rotation
 
-An AgentID agent keeps one DID for its whole life: `did:web:agentid.rs:<tenant>:<slug>`. Changing
+A NeutronID agent keeps one DID for its whole life: `did:web:neutronid.ai:<tenant>:<slug>`. Changing
 the software it runs in, the models it calls, its description, or the machine it lives on never
 mints a new identity. Grants, the mail inbox and history are keyed by the DID, so they stay attached
 through every change described here.
@@ -49,7 +49,7 @@ Every change is written to `auth.agent_identity_events` (append-only) and logged
   "kind": "agent",
   "principal": "agent",
   "kind": "agent",
-  "did": "did:web:agentid.rs:usr_x:k3m9...",
+  "did": "did:web:neutronid.ai:usr_x:k3m9...",
   "tenant_id": "usr_x",
   "instance_id": "inst_...",
   "display_name": "Eda",

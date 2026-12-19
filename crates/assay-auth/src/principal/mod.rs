@@ -1,4 +1,4 @@
-//! AgentID principals (agent or service instances, and a tenant's human
+//! NeutronID principals (agent or service instances, and a tenant's human
 //! owner) and the one Zanzibar subject mapping every check uses: an agent is
 //! `agentid_agent:<did>`, a human `user:<user-id>`. In v1 a tenant is the
 //! user that owns it. Mail, grants and groups all go through
@@ -69,7 +69,7 @@ pub enum CallerError {
     Internal(anyhow::Error),
 }
 
-/// Split `did:web:agentid.rs:<tenant>:<slug>` into `(tenant, slug)`.
+/// Split `did:web:neutronid.ai:<tenant>:<slug>` into `(tenant, slug)`.
 pub fn parse_did(did: &str) -> Option<(&str, &str)> {
     let rest = did
         .strip_prefix("did:web:")?
@@ -190,7 +190,7 @@ pub async fn caller_principal(
     match principal {
         Ok(Some(p)) => Ok(p),
         Ok(None) => Err(CallerError::Forbidden(
-            "caller is not an active AgentID principal",
+            "caller is not an active NeutronID principal",
         )),
         Err(e) => Err(CallerError::Internal(e)),
     }
@@ -309,11 +309,11 @@ mod tests {
     #[test]
     fn parses_only_two_segment_agentid_dids() {
         assert_eq!(
-            parse_did("did:web:agentid.rs:usr_a:k7x2q9m4t8zz"),
+            parse_did("did:web:neutronid.ai:usr_a:k7x2q9m4t8zz"),
             Some(("usr_a", "k7x2q9m4t8zz"))
         );
-        assert_eq!(parse_did("did:web:agentid.rs:usr_a"), None);
-        assert_eq!(parse_did("did:web:agentid.rs:usr_a:b:c"), None);
+        assert_eq!(parse_did("did:web:neutronid.ai:usr_a"), None);
+        assert_eq!(parse_did("did:web:neutronid.ai:usr_a:b:c"), None);
         assert_eq!(parse_did("did:web:evil.example:usr_a:slug"), None);
         assert_eq!(parse_did("usr_a"), None);
     }
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn humans_are_user_subjects_and_agents_are_did_subjects() {
         let human = Principal {
-            did: "did:web:agentid.rs:usr_a:h1".into(),
+            did: "did:web:neutronid.ai:usr_a:h1".into(),
             tenant_id: "usr_a".into(),
             kind: PrincipalKind::Human,
             name: "n".into(),
@@ -334,7 +334,7 @@ mod tests {
         };
         assert_eq!(
             agent.subject().render(),
-            "agentid_agent:did:web:agentid.rs:usr_a:h1"
+            "agentid_agent:did:web:neutronid.ai:usr_a:h1"
         );
     }
 }

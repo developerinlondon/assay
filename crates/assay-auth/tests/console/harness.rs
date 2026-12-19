@@ -1,5 +1,5 @@
 //! A tenant console over SQLite, or Postgres when a test asks for it: two
-//! tenants, the engine auth router, a zanzibar store with the AgentID
+//! tenants, the engine auth router, a zanzibar store with the NeutronID
 //! namespaces, and OAuth for MCP clients.
 
 #![allow(dead_code)]

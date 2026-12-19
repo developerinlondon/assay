@@ -513,7 +513,7 @@ mod tests {
             tenant_id: "usr_a".to_string(),
             slug: "abc".to_string(),
             display_name: "A".to_string(),
-            did: "did:web:agentid.rs:usr_a:abc".to_string(),
+            did: "did:web:neutronid.ai:usr_a:abc".to_string(),
             public_key: "k".to_string(),
             status: "active".to_string(),
             card_signature: None,

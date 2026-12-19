@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const LAB: &str = "agentid_agent:did:web:agentid.rs:usr_T:slugA";
-const ME: &str = "agentid_agent:did:web:agentid.rs:usr_T:slugB";
+const LAB: &str = "agentid_agent:did:web:neutronid.ai:usr_T:slugA";
+const ME: &str = "agentid_agent:did:web:neutronid.ai:usr_T:slugB";
 
 fn fake_bao_kv() -> String {
     let dir = std::env::temp_dir().join(format!("assay-apply-bin-{}", rand_id()));

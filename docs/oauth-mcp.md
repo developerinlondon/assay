@@ -1,18 +1,18 @@
 # OAuth for MCP clients
 
-The OIDC provider can act as the authorization server for one MCP resource (AgentID:
-`https://agentid.rs/mcp`). Any MCP client that follows the MCP authorization spec, revision
+The OIDC provider can act as the authorization server for one MCP resource (NeutronID:
+`https://neutronid.ai/mcp`). Any MCP client that follows the MCP authorization spec, revision
 **2026-07-28**, can add the resource, send the owner through sign-in, and receive a token whose
-subject is an AgentID agent instance. Without the config block below, none of these endpoints exist
+subject is a NeutronID agent instance. Without the config block below, none of these endpoints exist
 and the provider behaves as before.
 
 ## Enable
 
 ```toml
 [auth.oidc_provider.mcp]
-resource = "https://agentid.rs/mcp"
-resource_name = "AgentID" # optional, shown in resource metadata
-scopes = ["mail"] # default
+resource = "https://neutronid.ai/mcp"
+resource_name = "NeutronID" # optional, shown in resource metadata
+scopes = ["messages"] # default
 access_token_ttl_secs = 900 # default
 dynamic_registration = true # RFC 7591, default on
 client_id_metadata_documents = true # default on
@@ -27,9 +27,9 @@ trusted_proxies = ["88.198.19.148/32"] # CIDRs of the proxy peers allowed to set
 The engine refuses to boot with `client_ip_header` but no `trusted_proxies`, or with a value that is
 not a CIDR.
 
-On lab the AgentID engine listens on `10.99.0.1:8084` and `cloudflared` on the host connects to it;
-the host's NAT rewrites those connections so the engine sees the peer `88.198.19.148` (verified with
-`ss -tnp` on 2026-12-17). Lab therefore sets `client_ip_header = "cf-connecting-ip"` and
+On lab the NeutronID engine listens on `10.99.0.1:8084` and `cloudflared` on the host connects to
+it; the host's NAT rewrites those connections so the engine sees the peer `88.198.19.148` (verified
+with `ss -tnp` on 2026-12-17). Lab therefore sets `client_ip_header = "cf-connecting-ip"` and
 `trusted_proxies = ["88.198.19.148/32"]`. If that NAT rule is removed the peer becomes `10.99.0.1`;
 listing both is safe, since only processes on the host can use either address.
 
@@ -40,7 +40,7 @@ The engine must also have the agent identity store (it stamps agents) and the OI
 
 ## Endpoints
 
-Issuer `https://auth.agentid.rs/auth` in the examples.
+Issuer `https://auth.neutronid.ai/auth` in the examples.
 
 | Path                                                                                     | Purpose                                                                               |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -56,7 +56,7 @@ Issuer `https://auth.agentid.rs/auth` in the examples.
 | `POST /auth/token`                                                                       | `authorization_code`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code` |
 
 The resource metadata must also be reachable at the resource's own origin
-(`https://agentid.rs/.well-known/oauth-protected-resource/mcp`); the MCP endpoint's front door
+(`https://neutronid.ai/.well-known/oauth-protected-resource/mcp`); the MCP endpoint's front door
 proxies it.
 
 ## Client registration
@@ -124,13 +124,13 @@ endpoint never mints a token for a client-custodied agent without a pending tran
 
 Access tokens are EdDSA JWTs signed by the engine key, valid for 15 minutes:
 
-| Claim                                                                   | Value                                                             |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `iss`                                                                   | the issuer                                                        |
-| `sub`                                                                   | agent instance DID, `did:web:agentid.rs:<tenant>:<slug>`          |
-| `aud`                                                                   | the resource, exactly as canonicalised (`https://agentid.rs/mcp`) |
-| `client_id`, `tenant_id`, `instance_id`, `blueprint_id`, `scope`, `jti` | as named                                                          |
-| `token_use`                                                             | `access`                                                          |
+| Claim                                                                   | Value                                                               |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `iss`                                                                   | the issuer                                                          |
+| `sub`                                                                   | agent instance DID, `did:web:neutronid.ai:<tenant>:<slug>`          |
+| `aud`                                                                   | the resource, exactly as canonicalised (`https://neutronid.ai/mcp`) |
+| `client_id`, `tenant_id`, `instance_id`, `blueprint_id`, `scope`, `jti` | as named                                                            |
+| `token_use`                                                             | `access`                                                            |
 
 Refresh tokens rotate on every use; replaying a spent one, or losing a concurrent rotation, revokes
 all of the agent's refresh tokens. Revoking the instance (`POST /agent-instances/{id}/status` with
@@ -143,7 +143,7 @@ The token's audience is the MCP resource, not the engine API, so the engine's ow
 `assay_auth::oidc_provider::mcp::grant::authorize_mcp_bearer(&ctx, &headers)`, which checks
 signature and issuer, `aud == resource`, `token_use == "access"`, a `did:web:` subject, and that the
 instance is still active. On failure it returns the 401 with
-`WWW-Authenticate: Bearer error="invalid_token", scope="mail", resource_metadata="…"`.
+`WWW-Authenticate: Bearer error="invalid_token", scope="messages", resource_metadata="…"`.
 
 ## Consent integrity
 

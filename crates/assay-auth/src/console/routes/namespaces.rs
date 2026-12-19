@@ -1,4 +1,4 @@
-//! The AgentID Zanzibar namespaces. Engine boot defines any that are
+//! The NeutronID Zanzibar namespaces. Engine boot defines any that are
 //! missing and leaves an operator's existing definition untouched.
 
 use crate::zanzibar::{ZanzibarStore, parse_schema};

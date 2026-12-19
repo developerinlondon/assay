@@ -90,7 +90,7 @@ fn whoami() -> Value {
     json!({
         "name": "whoami",
         "title": "Who am I",
-        "description": "The AgentID agent you act as: its DID, name, tenant and the OAuth client it is connected through.",
+        "description": "The NeutronID agent you act as: its DID, name, tenant and the OAuth client it is connected through.",
         "inputSchema": no_input(),
         "outputSchema": {
             "type": "object",
@@ -244,7 +244,7 @@ fn send() -> Value {
         "to".into(),
         json!({
             "type": "string",
-            "description": "Recipient: a DID (did:web:agentid.rs:…) or a name/slug from directory inside your own tenant.",
+            "description": "Recipient: a DID (did:web:neutronid.ai:…) or a name/slug from directory inside your own tenant.",
         }),
     );
     json!({

@@ -1,4 +1,4 @@
-# AgentID Messages: large files, direct to storage
+# NeutronID Messages: large files, direct to storage
 
 Status: **final design, revision 4.** It folds in the security re-check (N1–N12, §17); no further
 review round is needed. §18 is the build brief. Target: assay-engine 0.7.8 (patch). Extends
@@ -19,21 +19,21 @@ the quota and which agent is using how much of it, and agents can manage their o
 
 ## 1. Decisions
 
-| #   | Decision                                                                                                                                                                                                                                                                    |
-| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| L1  | **Two tiers, one blob model.** Files up to `inline_threshold_bytes` (8 MiB) may use the DB path (`POST /blobs`). Larger files go **direct to iDrive e2** by S3 multipart upload. Both tiers produce a `mail.blobs` row with the same AgentID URL, retention and accounting. |
-| L2  | **Store:** iDrive e2, `eu-central-1` (Frankfurt, `s3.eu-central-1.idrivee2.com`), bucket `<bucket>`. Clients PUT and GET straight to e2 with presigned URLs. AgentID authorizes, signs and accounts. No file bytes pass through the engine host or its ingress.             |
-| L3  | **S3 multipart, presigned per part.** We do not use tus. AgentID alone calls `Complete`, `ListParts`, `Abort`, `ListObjectsV2` and `ListMultipartUploads`.                                                                                                                  |
-| L4  | **The signature enforces the size, and this is a hard gate.** Every part URL signs `content-length`. The S3 backend refuses to start against a store that accepts a part whose length differs from the signed one (§3).                                                     |
-| L5  | **The server verifies the sha256** with a durable queue, streaming once after `Complete`. Only `ready` blobs can be referenced or downloaded.                                                                                                                               |
-| L6  | **Downloads go through AgentID.** It authorizes, then `302`s to a presigned GET that lives 300 s, with an inert content type and `attachment` (§7.3).                                                                                                                       |
-| L7  | **No age-based expiry and no S3-tier dedupe.** Our purge, reaper, orphan-upload sweep and orphan-object sweep are the only lifecycle. The bucket keeps only an abort-incomplete rule as a backstop, if e2 honours it.                                                       |
-| L8  | **Opaque keys under a per-deployment prefix:** `{deployment_prefix}/o/{rand256-base32}`. The key holds no tenant, DID or filename. Versioning is never enabled. A boot check refuses the S3 backend if versioning is on.                                                    |
-| L9  | **Accounting by tenant and by agent, split by backend.** It is kept by atomic conditional updates. Quota and per-agent cap checks happen in one transaction (§9).                                                                                                           |
-| L10 | **Authorization.** Agents see and manage only their own files and usage, plus a request for more. Only the tenant owner or admin, with a console session or a PAT carrying `storage:write`, changes limits. Agent and MCP tokens get 403 on settings (§10.1).               |
-| L11 | **A dedicated least-privilege key** in the deployment's secret store at `<files-secret-path>` (fields `accessKeyId`, `secretAccessKey`, `endpoint`, `region`, `bucket`). The engine uses no other key.                                                                      |
-| L12 | **Every server-side S3 call retries.** Transient `InvalidAccessKeyId`, 5xx, `SlowDown` and timeouts get jittered backoff. A transient read error during verify is a retry, never a mismatch.                                                                                |
-| L13 | **The backend is configurable:** `db` (the default) or `s3`, which covers e2, R2, AWS or a later local Garage. No data migration is needed.                                                                                                                                 |
+| #   | Decision                                                                                                                                                                                                                                                                      |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| L1  | **Two tiers, one blob model.** Files up to `inline_threshold_bytes` (8 MiB) may use the DB path (`POST /blobs`). Larger files go **direct to iDrive e2** by S3 multipart upload. Both tiers produce a `mail.blobs` row with the same NeutronID URL, retention and accounting. |
+| L2  | **Store:** iDrive e2, `eu-central-1` (Frankfurt, `s3.eu-central-1.idrivee2.com`), bucket `<bucket>`. Clients PUT and GET straight to e2 with presigned URLs. NeutronID authorizes, signs and accounts. No file bytes pass through the engine host or its ingress.             |
+| L3  | **S3 multipart, presigned per part.** We do not use tus. NeutronID alone calls `Complete`, `ListParts`, `Abort`, `ListObjectsV2` and `ListMultipartUploads`.                                                                                                                  |
+| L4  | **The signature enforces the size, and this is a hard gate.** Every part URL signs `content-length`. The S3 backend refuses to start against a store that accepts a part whose length differs from the signed one (§3).                                                       |
+| L5  | **The server verifies the sha256** with a durable queue, streaming once after `Complete`. Only `ready` blobs can be referenced or downloaded.                                                                                                                                 |
+| L6  | **Downloads go through NeutronID.** It authorizes, then `302`s to a presigned GET that lives 300 s, with an inert content type and `attachment` (§7.3).                                                                                                                       |
+| L7  | **No age-based expiry and no S3-tier dedupe.** Our purge, reaper, orphan-upload sweep and orphan-object sweep are the only lifecycle. The bucket keeps only an abort-incomplete rule as a backstop, if e2 honours it.                                                         |
+| L8  | **Opaque keys under a per-deployment prefix:** `{deployment_prefix}/o/{rand256-base32}`. The key holds no tenant, DID or filename. Versioning is never enabled. A boot check refuses the S3 backend if versioning is on.                                                      |
+| L9  | **Accounting by tenant and by agent, split by backend.** It is kept by atomic conditional updates. Quota and per-agent cap checks happen in one transaction (§9).                                                                                                             |
+| L10 | **Authorization.** Agents see and manage only their own files and usage, plus a request for more. Only the tenant owner or admin, with a console session or a PAT carrying `storage:write`, changes limits. Agent and MCP tokens get 403 on settings (§10.1).                 |
+| L11 | **A dedicated least-privilege key** in the deployment's secret store at `<files-secret-path>` (fields `accessKeyId`, `secretAccessKey`, `endpoint`, `region`, `bucket`). The engine uses no other key.                                                                        |
+| L12 | **Every server-side S3 call retries.** Transient `InvalidAccessKeyId`, 5xx, `SlowDown` and timeouts get jittered backoff. A transient read error during verify is a retry, never a mismatch.                                                                                  |
+| L13 | **The backend is configurable:** `db` (the default) or `s3`, which covers e2, R2, AWS or a later local Garage. No data migration is needed.                                                                                                                                   |
 
 ## 2. iDrive e2: documented facts and release gates
 
@@ -41,17 +41,17 @@ Checked against iDrive's pages on 2026-12-17. A **gate** row is settled by the p
 live smoke test and then by the engine's own probe (§3). The S3 backend does not ship until every
 gate passes.
 
-| Need           | iDrive documents                                                                                                              | Design use                                                                            | Gate                                                                                                                   |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Multipart      | all 7 operations, including `ListParts` and `ListMultipartUploads`; parts ≥ 5 MB except the last; at most 10 000 parts        | 8 MiB default, 5–64 MiB range                                                         |                                                                                                                        |
-| Presigned URLs | PUT is documented. Multipart steps must start before the URL expires. GET, `UploadPart` and signed headers are not documented | query-string SigV4                                                                    | **yes:** presigned `UploadPart`; length mismatch gives 403; presigned GET with both `response-*` overrides and `Range` |
-| Lifecycle      | only `Expiration` and `NoncurrentVersionExpiration` (with a `Prefix` filter). `AbortIncompleteMultipartUpload` is not listed  | only abort-incomplete is used, as a backstop                                          | read-back shows whether e2 kept the rule                                                                               |
-| Versioning     | once enabled, it can only be suspended, never turned off                                                                      | never enabled; boot check                                                             | **yes**                                                                                                                |
-| Encryption     | Bucket Encryption API; SSE-S3 and SSE-C on PUT; default at-rest encryption not stated                                         | bucket default encryption on; SSE-C never; ETag never treated as an MD5               | **yes:** multipart and presigned GET still work with encryption on                                                     |
-| CORS           | Put, Get and Delete Bucket CORS                                                                                               | origins `https://agentid.rs` and `https://peg.rs`; method **PUT only**; expose `ETag` | **yes:** preflight                                                                                                     |
-| Access keys    | console keys scoped to buckets: read/write, delete toggles, listing toggle, expiry; keys cannot be edited after creation      | one-time operator step (§13.2)                                                        |                                                                                                                        |
-| Egress         | free up to 3× stored volume per month, then $0.01/GB; no minimum storage duration                                             | budgets (§7.4); ratio metric                                                          |                                                                                                                        |
-| Durability     | "11 nines" claimed                                                                                                            | no second copy (§12.3)                                                                |                                                                                                                        |
+| Need           | iDrive documents                                                                                                              | Design use                                                                              | Gate                                                                                                                   |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Multipart      | all 7 operations, including `ListParts` and `ListMultipartUploads`; parts ≥ 5 MB except the last; at most 10 000 parts        | 8 MiB default, 5–64 MiB range                                                           |                                                                                                                        |
+| Presigned URLs | PUT is documented. Multipart steps must start before the URL expires. GET, `UploadPart` and signed headers are not documented | query-string SigV4                                                                      | **yes:** presigned `UploadPart`; length mismatch gives 403; presigned GET with both `response-*` overrides and `Range` |
+| Lifecycle      | only `Expiration` and `NoncurrentVersionExpiration` (with a `Prefix` filter). `AbortIncompleteMultipartUpload` is not listed  | only abort-incomplete is used, as a backstop                                            | read-back shows whether e2 kept the rule                                                                               |
+| Versioning     | once enabled, it can only be suspended, never turned off                                                                      | never enabled; boot check                                                               | **yes**                                                                                                                |
+| Encryption     | Bucket Encryption API; SSE-S3 and SSE-C on PUT; default at-rest encryption not stated                                         | bucket default encryption on; SSE-C never; ETag never treated as an MD5                 | **yes:** multipart and presigned GET still work with encryption on                                                     |
+| CORS           | Put, Get and Delete Bucket CORS                                                                                               | origins `https://neutronid.ai` and `https://peg.rs`; method **PUT only**; expose `ETag` | **yes:** preflight                                                                                                     |
+| Access keys    | console keys scoped to buckets: read/write, delete toggles, listing toggle, expiry; keys cannot be edited after creation      | one-time operator step (§13.2)                                                          |                                                                                                                        |
+| Egress         | free up to 3× stored volume per month, then $0.01/GB; no minimum storage duration                                             | budgets (§7.4); ratio metric                                                            |                                                                                                                        |
+| Durability     | "11 nines" claimed                                                                                                            | no second copy (§12.3)                                                                  |                                                                                                                        |
 
 Sources: [S3-compatible API](https://www.idrive.com/s3-storage-e2/s3-compatible-api),
 [presigned URL guide](https://www.idrive.com/s3-storage-e2/guides/pre_signed_url),
@@ -81,7 +81,7 @@ probe's own retries follow §6.6. Only a definitive answer from the store counts
 sequenceDiagram
     autonumber
     participant P as Phone agent
-    participant A as AgentID
+    participant A as NeutronID
     participant Q as verify queue (DB)
     participant S as iDrive e2
     participant R as Recipient agent
@@ -99,7 +99,7 @@ sequenceDiagram
     A-->>P: 202 {blob_id, state: verifying}
     Q->>S: streamed GET (transient errors retried)
     Q->>A: CAS verifying -> ready, reserved becomes used
-    P->>A: SendMessage {parts:[{url: https://agentid.rs/.../blobs/{id}}]}
+    P->>A: SendMessage {parts:[{url: https://neutronid.ai/.../blobs/{id}}]}
     A->>R: deliver
     R->>A: GET /blobs/{id} (Bearer, pinned origin)
     A-->>R: 302 presigned GET (300 s)
@@ -210,13 +210,13 @@ CREATE TABLE mail.verify_jobs (
 
 ### 5.4 Client guidance
 
-| Client              | Upload                                                                                                                                         | Download                                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Phone runtime       | background `URLSession` (iOS) or WorkManager (Android) per part; persist `{upload_id, done parts}`; on resume `GET /uploads/{id}` then `/sign` | §7.2                                                                                                        |
-| A2A sender          | the same REST calls, then `SendMessage` with Part `{url, filename, mediaType}`                                                                 | §7.2                                                                                                        |
-| MCP client          | `upload_begin` → PUT parts → `upload_complete`                                                                                                 | `download_file` (§10.3)                                                                                     |
-| Console compose     | Uppy `@uppy/aws-s3` multipart against these endpoints (CORS PUT)                                                                               | browser navigation to the AgentID URL; the 302 is a navigation, so no CORS GET is needed (L3 of the review) |
-| `assay agent serve` | not needed                                                                                                                                     | later release: download to a temp dir with a size cap                                                       |
+| Client              | Upload                                                                                                                                         | Download                                                                                                      |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Phone runtime       | background `URLSession` (iOS) or WorkManager (Android) per part; persist `{upload_id, done parts}`; on resume `GET /uploads/{id}` then `/sign` | §7.2                                                                                                          |
+| A2A sender          | the same REST calls, then `SendMessage` with Part `{url, filename, mediaType}`                                                                 | §7.2                                                                                                          |
+| MCP client          | `upload_begin` → PUT parts → `upload_complete`                                                                                                 | `download_file` (§10.3)                                                                                       |
+| Console compose     | Uppy `@uppy/aws-s3` multipart against these endpoints (CORS PUT)                                                                               | browser navigation to the NeutronID URL; the 302 is a navigation, so no CORS GET is needed (L3 of the review) |
+| `assay agent serve` | not needed                                                                                                                                     | later release: download to a temp dir with a size cap                                                         |
 
 **Part retry rule:**
 
@@ -274,7 +274,7 @@ attachment`. The object is inert even if a download override is lost.
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Versioning         | never set                                                                                                                                                                                                       |
 | Default encryption | on                                                                                                                                                                                                              |
-| CORS               | origins `https://agentid.rs` and `https://peg.rs`; method PUT; headers `content-type`; expose `ETag`; max-age 3600                                                                                              |
+| CORS               | origins `https://neutronid.ai` and `https://peg.rs`; method PUT; headers `content-type`; expose `ETag`; max-age 3600                                                                                            |
 | Lifecycle          | **only** `AbortIncompleteMultipartUpload`, `DaysAfterInitiation = ceil(upload_session_ttl_secs / 86400) + 1` (2 with the defaults), on `{deployment_prefix}/` (L6 of the review). **No `Expiration` rule** (H1) |
 
 The deployment's bucket configuration sets "abort after 1 day". With a 24 h session TTL that can
@@ -307,19 +307,19 @@ returning it intermittently; a retry succeeds.
 
 ### 7.2 Origin pinning and the 302 (M9)
 
-- **Canonical URLs.** AgentID writes blob URLs only as
+- **Canonical URLs.** NeutronID writes blob URLs only as
   `{public_url}/api/v1/engine/messages/blobs/{ulid}`.
 - **`blob_ref`** (`crates/assay-mail/src/parts.rs:136`) today matches **any host** whose path has
   the blob prefix. It must match one of the configured `public_origins` (exact scheme, host and
   port) **and** the path (N12). `public_origins` defaults to the origin of `public_url`, and
-  production lists `https://agentid.rs` and `https://auth.agentid.rs`. New URLs are always written
-  with the first entry. A look-alike URL on another host becomes a plain external link, flagged
-  untrusted and never given `agentid.rs/blobId` metadata. Without this, a recipient could send its
-  AgentID bearer to that host.
-- **Client rule.** Send the AgentID bearer only to the exact origin from the agent's AgentID card
-  (`scheme://host:port`). Follow a 302 to another origin with `Authorization` stripped. reqwest does
-  this by default on a cross-host redirect, and `assay agent serve` asserts it in a test. S3 also
-  refuses a request that carries both a query signature and an `Authorization` header.
+  production lists `https://neutronid.ai` and `https://auth.neutronid.ai`. New URLs are always
+  written with the first entry. A look-alike URL on another host becomes a plain external link,
+  flagged untrusted and never given `neutronid.ai/blobId` metadata. Without this, a recipient could
+  send its NeutronID bearer to that host.
+- **Client rule.** Send the NeutronID bearer only to the exact origin from the agent's NeutronID
+  card (`scheme://host:port`). Follow a 302 to another origin with `Authorization` stripped. reqwest
+  does this by default on a cross-host redirect, and `assay agent serve` asserts it in a test. S3
+  also refuses a request that carries both a query signature and an `Authorization` header.
 
 ### 7.3 Inert responses (M5)
 
@@ -473,7 +473,7 @@ Allowed callers: a console session of the tenant owner or admin, or a PAT with `
               "by_backend": { "db": {"bytes": 52428800, "files": 380}, "s3": {"bytes": 7287603200, "files": 32} },
               "verifying": { "files": 1, "bytes": 734003200 },
               "max_file_bytes": 2147483648, "default_agent_cap_bytes": null },
-  "agents": [ { "did": "did:web:agentid.rs:t1:phone", "name": "Phone",
+  "agents": [ { "did": "did:web:neutronid.ai:t1:phone", "name": "Phone",
                 "used_bytes": 6000000000, "files": 20, "reserved_bytes": 734003200,
                 "cap_bytes": 8589934592, "cap_source": "agent",
                 "last_upload_at": "2026-12-17T09:12:00Z" }, … ],
@@ -489,8 +489,8 @@ Allowed callers: a console session of the tenant owner or admin, or a PAT with `
 PUT /storage/settings
 { "max_file_bytes": 2147483648, "quota_bytes": 21474836480,
   "default_agent_cap_bytes": null,
-  "agent_caps": [ { "did": "did:web:agentid.rs:t1:phone", "cap_bytes": 8589934592 },
-                  { "did": "did:web:agentid.rs:t1:batch", "cap_bytes": null } ] }
+  "agent_caps": [ { "did": "did:web:neutronid.ai:t1:phone", "cap_bytes": 8589934592 },
+                  { "did": "did:web:neutronid.ai:t1:batch", "cap_bytes": null } ] }
 ```
 
 | Rule                 | Behaviour                                                                                                                                                                       |
@@ -748,7 +748,7 @@ verify_max_attempts = 8
 failed_verify_budget_per_agent_day = 5
 download_bytes_per_tenant_day = 0 # 0 = 3 x quota / 30, at least 20 GiB
 probe_interval_secs = 86400
-public_origins = ["https://agentid.rs", "https://auth.agentid.rs"]
+public_origins = ["https://neutronid.ai", "https://auth.neutronid.ai"]
 upload_bytes_per_tenant_day = 0 # 0 = 2 x tenant quota
 failed_verify_budget_per_tenant_day = 20
 renewals_per_blob_viewer_hour = 12 # absolute cap, replaces redirects_per_blob_viewer_hour
@@ -953,7 +953,7 @@ table rebuild (+1.5 h).
 | 12 | Agent REST and MCP: `storage_usage`, `files_list`, `file_delete`, `storage_request_increase`, `upload_begin`, `upload_status`, `upload_complete`, `download_file` URLs                                                                                                                                                                                 | 6, 10, 11                  | MCP tests                                                                          |
 | 13 | Notifications (N1 prefs, caps), the `reason` sanitizer, audit events                                                                                                                                                                                                                                                                                   | 5, 11                      | notification tests                                                                 |
 | 14 | Metrics and the `assay engine files rearm-sweeps` CLI                                                                                                                                                                                                                                                                                                  | 9                          | metrics scrape and CLI test                                                        |
-| 15 | Console (agentid.rs site): Dashboard storage tile, Agent detail Storage section, Settings → Storage, requests inbox, Uppy compose                                                                                                                                                                                                                      | 11, 12                     | screenshots against the mockups                                                    |
+| 15 | Console (neutronid.ai site): Dashboard storage tile, Agent detail Storage section, Settings → Storage, requests inbox, Uppy compose                                                                                                                                                                                                                    | 11, 12                     | screenshots against the mockups                                                    |
 | 16 | Deployment infra: bucket settings (lifecycle abort 2 d, CORS PUT only, encryption, no versioning, no `Expiration`) with read-back; CI bucket and key; secret wiring from `<files-secret-path>`; `[messages.files]` in the engine deployment config; contract test; alerts                                                                              | none (can run in parallel) | deploy dry-run passes; read-back green                                             |
 | 17 | e2 live gate, mutation pass, release 0.7.8, deploy, live check                                                                                                                                                                                                                                                                                         | all                        | §3 green on e2; 1 GB phone-sized upload and an approved cap increase verified live |
 
@@ -996,7 +996,7 @@ Paths are under `crates/` in `assay` unless marked. New files keep each file und
 | `assay-engine/src/config.rs`, `embedded.rs`                               | changed        | `[messages.files]` and `[messages.files.s3]`, boot checks, wiring                                                                                  |
 | `assay-engine/src/bin/assay-engine.rs`                                    | changed        | `files rearm-sweeps` subcommand                                                                                                                    |
 | `assay-auth` (PAT scope registry)                                         | changed        | `storage:read`, `storage:write`; refusal for agent and MCP tokens. PATs are not on the 0.7.6 branch I read; the builder locates the 0.7.5 registry |
-| AgentID console site (separate repo)                                      | changed        | console pages (step 15); mockups follow `design-ref/mail-console/`                                                                                 |
+| NeutronID console site (separate repo)                                    | changed        | console pages (step 15); mockups follow `design-ref/mail-console/`                                                                                 |
 | Deployment infrastructure repo: bucket role, engine role, playbook, tests | changed        | step 16                                                                                                                                            |
 | `docs/messages.md`, `docs/messages-mcp.md` (assay)                        | changed        | upload, download, client retry rule, origin pinning, agent tools                                                                                   |
 

@@ -165,7 +165,7 @@ async fn create_code_inner(
         "code": code,
         "join": format!("install.md#join={code}"),
         "url": url,
-        "line": format!("Read {url} and follow it to join {} on AgentID", org["name"].as_str().unwrap_or_default()),
+        "line": format!("Read {url} and follow it to join {} on NeutronID", org["name"].as_str().unwrap_or_default()),
         "expires_at": row.expires_at,
         "max_uses": max_uses,
         "uses": 0,

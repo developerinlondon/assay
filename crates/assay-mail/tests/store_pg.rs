@@ -811,3 +811,35 @@ async fn owner_console_queries_and_wake_routing_work_on_postgres() {
 
     scratch.drop_db().await;
 }
+
+#[macro_use]
+#[path = "common/did_domain.rs"]
+mod did_domain;
+
+#[tokio::test]
+async fn stored_dids_move_to_the_new_domain_and_the_owner_keeps_their_org_pg() {
+    let Some(scratch) = scratch_pool().await else {
+        return;
+    };
+    let pool = scratch.pool.clone();
+    PgEngineSchema::new(pool.clone())
+        .migrate()
+        .await
+        .expect("engine schema");
+    assay_auth::schema::migrate_postgres(&pool)
+        .await
+        .expect("auth schema");
+    assay_mail::schema::migrate_postgres(&pool)
+        .await
+        .expect("mail schema");
+    assert_dids_move!(pool.clone(), |pool: sqlx::PgPool| async move {
+        assay_auth::schema::migrate_postgres(&pool)
+            .await
+            .expect("auth migrate");
+        assay_mail::schema::migrate_postgres(&pool)
+            .await
+            .expect("mail migrate");
+    });
+    drop(pool);
+    scratch.drop_db().await;
+}

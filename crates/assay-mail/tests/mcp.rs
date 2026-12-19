@@ -52,7 +52,7 @@ fn assert_challenge(reply: &common::Reply, error: Option<&str>) {
         expected.push_str(&format!("error=\"{e}\", "));
     }
     expected.push_str(&format!(
-        "scope=\"mail\", resource_metadata=\"{METADATA_URL}\""
+        "scope=\"messages\", resource_metadata=\"{METADATA_URL}\""
     ));
     assert_eq!(header, expected);
 }
@@ -138,6 +138,27 @@ async fn a_revoked_instance_is_refused_before_its_token_expires() {
         .rpc(&l.agent.token, Framing::Legacy, "tools/list", json!({}))
         .await;
     assert_challenge(&after, Some("invalid_token"));
+}
+
+#[tokio::test]
+async fn a_token_on_the_retired_did_domain_is_refused_even_when_stored() {
+    let l = lab().await;
+    let old = l
+        .agent
+        .did
+        .replace("did:web:neutronid.ai:", "did:web:agentid.rs:");
+    sqlx::query("UPDATE auth.agent_instances SET did = ? WHERE id = ?")
+        .bind(&old)
+        .bind(&l.agent.instance_id)
+        .execute(&l.world.pool)
+        .await
+        .unwrap();
+    let token = l.world.forge_mcp_token(&l.agent, |c| c.sub = old.clone());
+    let reply = l
+        .world
+        .rpc(&token, Framing::Legacy, "tools/list", json!({}))
+        .await;
+    assert_challenge(&reply, Some("invalid_token"));
 }
 
 #[tokio::test]
@@ -237,7 +258,7 @@ async fn a_tenant_pending_deletion_gets_no_mcp_access_or_new_tokens() {
         &l.world.auth,
         &common::mcp::client(),
         &l.agent.did,
-        &["mail".to_string()],
+        &["messages".to_string()],
     )
     .await;
     assert_eq!(
@@ -270,8 +291,18 @@ async fn claims_must_name_the_instance_the_subject_resolves_to() {
 }
 
 #[tokio::test]
-async fn a_token_without_the_mail_scope_is_forbidden() {
+async fn a_token_without_the_messages_scope_is_forbidden() {
     let l = lab().await;
+    for scope in ["other", "mail"] {
+        let token = l
+            .world
+            .forge_mcp_token(&l.agent, |c| c.scope = scope.to_string());
+        let reply = l
+            .world
+            .rpc(&token, Framing::Legacy, "tools/list", json!({}))
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "scope {scope}");
+    }
     let token = l
         .world
         .forge_mcp_token(&l.agent, |c| c.scope = "other".to_string());
@@ -460,7 +491,7 @@ async fn get_delete_and_foreign_origins_are_refused() {
         .mcp_http(
             "POST",
             Some(&l.agent.token),
-            &[("origin", "https://agentid.rs")],
+            &[("origin", "https://neutronid.ai")],
             Some(list),
         )
         .await;
@@ -477,7 +508,7 @@ async fn whoami_names_the_stamped_instance_from_the_token() {
     assert_eq!(me["kind"], "agent");
     assert_eq!(me["tenant_id"], "usr_a");
     assert_eq!(me["instance_id"], l.agent.instance_id.as_str());
-    assert_eq!(me["scopes"], json!(["mail"]));
+    assert_eq!(me["scopes"], json!(["messages"]));
     assert_eq!(me["persona"], json!({ "public": {}, "private": {} }));
 }
 
@@ -633,7 +664,7 @@ async fn a_cross_tenant_send_without_a_grant_is_denied_and_stores_nothing() {
         .tool(
             &l.agent.token,
             "send",
-            json!({ "to": "did:web:agentid.rs:usr_b:nobody", "body": "hi" }),
+            json!({ "to": "did:web:neutronid.ai:usr_b:nobody", "body": "hi" }),
         )
         .await;
     assert_eq!(tool_error(&ghost), tool_error(&denied));

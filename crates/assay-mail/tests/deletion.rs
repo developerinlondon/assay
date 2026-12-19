@@ -359,7 +359,7 @@ async fn a_purged_account_loses_its_side_of_every_message_it_sent_as_a_person() 
             assay_auth::zanzibar::SubjectRef::direct("user", "usr_b"),
         )
         .await;
-    let eve = "did:web:agentid.rs:usr_b:eve";
+    let eve = "did:web:neutronid.ai:usr_b:eve";
     let sent = l
         .world
         .send(

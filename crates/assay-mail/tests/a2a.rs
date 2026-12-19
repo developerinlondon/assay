@@ -1,4 +1,4 @@
-//! A2A v1.0 JSON-RPC face: conformance of the methods AgentID serves, and
+//! A2A v1.0 JSON-RPC face: conformance of the methods NeutronID serves, and
 //! the same authorisation rules REST and MCP enforce.
 
 mod common;
@@ -43,6 +43,25 @@ async fn lab() -> Lab {
 
 fn task(reply: &common::Reply) -> &Value {
     &reply.body["result"]["task"]
+}
+
+#[tokio::test]
+async fn a_token_on_the_retired_did_domain_is_refused_on_the_a2a_endpoint() {
+    let l = lab().await;
+    let old = l
+        .paul
+        .replace("did:web:neutronid.ai:", "did:web:agentid.rs:");
+    sqlx::query("UPDATE auth.agent_instances SET did = ? WHERE did = ?")
+        .bind(&old)
+        .bind(&l.paul)
+        .execute(&l.world.pool)
+        .await
+        .unwrap();
+    let r = l
+        .world
+        .a2a_send(Who::Token(&old), &l.ada, "m-legacy", "hi")
+        .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{:?}", r.body);
 }
 
 #[tokio::test]
@@ -161,13 +180,16 @@ async fn send_message_returns_a_task_and_parts_round_trip_byte_for_byte() {
         raw
     );
     assert_eq!(
-        parts[2]["metadata"]["agentid.rs/sha256"],
+        parts[2]["metadata"]["neutronid.ai/sha256"],
         assay_mail::parts::hex_sha256(&raw)
     );
     let msg = &got.body["result"]["history"][0];
     assert_eq!(msg["role"], "ROLE_USER");
     assert_eq!(msg["messageId"], "m-1");
-    assert_eq!(msg["metadata"]["agentid.rs/sender"]["did"], l.paul.as_str());
+    assert_eq!(
+        msg["metadata"]["neutronid.ai/sender"]["did"],
+        l.paul.as_str()
+    );
 
     let read = l
         .world
@@ -204,7 +226,7 @@ async fn message_id_is_the_idempotency_key() {
 #[tokio::test]
 async fn unknown_revoked_and_ungranted_recipients_get_one_identical_refusal() {
     let l = lab().await;
-    let ghost = "did:web:agentid.rs:usr_z:nobody000000";
+    let ghost = "did:web:neutronid.ai:usr_z:nobody000000";
     let ungranted = l
         .world
         .a2a_send(Who::Token(&l.paul), &l.eve, "x1", "hi")
@@ -242,14 +264,14 @@ async fn reserved_metadata_from_the_client_is_dropped() {
             json!({
                 "messageId": "spoof",
                 "role": "ROLE_USER",
-                "parts": [{ "text": "hi", "metadata": { "agentid.rs/sender": "did:web:evil" } }],
-                "metadata": { "agentid.rs/sender": { "did": l.owner } },
+                "parts": [{ "text": "hi", "metadata": { "neutronid.ai/sender": "did:web:evil" } }],
+                "metadata": { "neutronid.ai/sender": { "did": l.owner } },
             }),
         )
         .await;
     let history = &task(&sent)["history"][0];
     assert_eq!(
-        history["metadata"]["agentid.rs/sender"]["did"],
+        history["metadata"]["neutronid.ai/sender"]["did"],
         l.paul.as_str()
     );
     assert!(history["parts"][0].get("metadata").is_none());
@@ -434,7 +456,7 @@ async fn ack_outcome_rejected_and_reason_reach_the_task() {
         .await;
     assert_eq!(got.body["result"]["status"]["state"], "TASK_STATE_REJECTED");
     assert_eq!(
-        got.body["result"]["metadata"]["agentid.rs/reason"],
+        got.body["result"]["metadata"]["neutronid.ai/reason"],
         "out of scope"
     );
     let bad = l
@@ -815,7 +837,7 @@ async fn reads_draw_on_their_own_rate_window() {
 #[tokio::test]
 async fn bad_parts_are_refused_before_the_recipient_is_looked_up() {
     let l = lab().await;
-    let ghost = "did:web:agentid.rs:usr_z:nobody000000";
+    let ghost = "did:web:neutronid.ai:usr_z:nobody000000";
     let bad =
         json!({ "messageId": "b", "role": "ROLE_USER", "parts": [{ "text": "a", "data": 1 }] });
     let real = l
@@ -852,7 +874,7 @@ async fn a_foreign_browser_origin_is_refused() {
             Who::Session("usr_a"),
             "POST",
             &path,
-            &[("a2a-version", "1.0"), ("origin", "https://agentid.rs")],
+            &[("a2a-version", "1.0"), ("origin", "https://neutronid.ai")],
             Some(body),
         )
         .await;

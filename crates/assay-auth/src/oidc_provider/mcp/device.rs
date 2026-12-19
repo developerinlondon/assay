@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::consent::{AgentConsentForm, ConsentView, owner_label, page, render, session_with_csrf};
 use super::grant::{ConnectableAgent, issue_tokens, resolve_scopes, token_error};
-use super::pages::{Icon, Tone, document, icon, status_card};
+use super::pages::{Icon, Tone, document_at, icon, status_card};
 use super::store::{DEVICE_APPROVED, DEVICE_CONSUMED, DEVICE_DENIED, DEVICE_PENDING, DeviceGrant};
 use super::{
     DEVICE_CODE_GRANT, McpProvider, PeerIp, audit, client_ip, lookup_client, lookup_client_for,
@@ -202,7 +202,7 @@ fn entry_page(issuer: &str, owner: Option<&str>, message: Option<&str>) -> Respo
         clock = icon(Icon::Clock),
         shield = icon(Icon::Shield),
     );
-    page(document("Connect a device", owner, false, &body))
+    page(document_at("Connect a device", issuer, owner, false, &body))
 }
 
 async fn live_session(ctx: &AuthCtx, headers: &HeaderMap) -> Option<crate::store::Session> {
@@ -324,7 +324,7 @@ fn device_consent(issuer: &str, mcp: &McpProvider, d: &DeviceConsent<'_>) -> Str
     })
 }
 
-fn done_page(owner: Option<&str>, approved: bool) -> Response {
+fn done_page(issuer: &str, owner: Option<&str>, approved: bool) -> Response {
     let card = if approved {
         status_card(
             Tone::Green,
@@ -344,7 +344,7 @@ fn done_page(owner: Option<&str>, approved: bool) -> Response {
             "",
         )
     };
-    page(document("Device", owner, false, &card))
+    page(document_at("Device", issuer, owner, false, &card))
 }
 
 /// `POST {issuer}/device` — the owner's decision on a pending device code.
@@ -387,8 +387,8 @@ pub async fn device_post(
     )
     .await
     {
-        Ok(Decided::Denied) => done_page(owner.as_deref(), false),
-        Ok(Decided::Approved(_)) => done_page(owner.as_deref(), true),
+        Ok(Decided::Denied) => done_page(&provider.issuer, owner.as_deref(), false),
+        Ok(Decided::Approved(_)) => done_page(&provider.issuer, owner.as_deref(), true),
         Err((status, msg)) => error_html(status, &msg),
     }
 }

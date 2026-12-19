@@ -73,7 +73,7 @@ fn cors_layer(origins: &[String]) -> tower_http::cors::CorsLayer {
 }
 
 /// Messages REST, the per-DID A2A endpoint and the hosted MCP endpoint. Each
-/// authenticates every call as an AgentID principal inside its handlers, so
+/// authenticates every call as a NeutronID principal inside its handlers, so
 /// none is wrapped in the admin-bearer gate the other module routers use.
 /// `/mcp` answers 404 until `[auth.oidc_provider.mcp]` is configured.
 #[cfg(feature = "mail")]
@@ -156,13 +156,18 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
     // engine threads its full state in once and the auth handlers
     // pluck what they need.
     if state.auth.is_some() {
-        // OIDC spec endpoints — mounted at `/auth/...`. Discovery doc,
+        // OIDC spec endpoints — mounted at `auth.oidc_mount` (default `/auth`). Discovery doc,
         // JWKS, authorize/token/userinfo/revoke/introspect/logout,
         // federation upstream callbacks. Stable surface that downstream
         // OIDC clients depend on.
         let spec_router =
             assay_auth::oidc_spec_router::<EngineState<S>>().with_state(state.clone());
-        app = app.nest("/auth", spec_router);
+        let mount = state.engine_config.auth.oidc_mount();
+        app = if mount.is_empty() {
+            app.merge(spec_router)
+        } else {
+            app.nest(&mount, spec_router)
+        };
         #[cfg(feature = "auth-oidc-provider")]
         {
             app = app.merge(
@@ -194,7 +199,9 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         // independently gated so a public issuer does not need to expose
         // administrative HTML.
         if auth_ui_enabled {
-            app = app.merge(assay_dashboard::auth_public_router());
+            app = app.merge(assay_dashboard::auth_public_router_at(
+                &state.engine_config.auth.oidc_mount(),
+            ));
         }
         if operator_ui_enabled {
             app = app.merge(assay_dashboard::auth_console_router());

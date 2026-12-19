@@ -282,7 +282,7 @@ pub(super) async fn send_message(call: &Call<'_>, params: &Value) -> Result<Valu
         .ok_or_else(RpcError::internal)?;
     let mut rendered = render_task(ctx, &call.caller.did, &task, history, true).await?;
     if let Some(secret) = push_secret {
-        rendered["metadata"]["agentid.rs/pushWebhookSecret"] = secret;
+        rendered["metadata"]["neutronid.ai/pushWebhookSecret"] = secret;
     }
     Ok(json!({ "task": rendered }))
 }

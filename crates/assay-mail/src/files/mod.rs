@@ -304,15 +304,15 @@ mod tests {
     #[test]
     fn public_origins_must_start_with_the_written_base() {
         let mut c = FilesConfig::default();
-        assert!(c.check_base("https://agentid.rs").is_ok());
+        assert!(c.check_base("https://neutronid.ai").is_ok());
         c.public_origins = vec![
-            "https://agentid.rs".into(),
-            "https://auth.agentid.rs".into(),
+            "https://neutronid.ai".into(),
+            "https://auth.neutronid.ai".into(),
         ];
-        assert!(c.check_base("https://agentid.rs").is_ok());
-        assert!(c.check_base("https://auth.agentid.rs").is_err());
+        assert!(c.check_base("https://neutronid.ai").is_ok());
+        assert!(c.check_base("https://auth.neutronid.ai").is_err());
         c.public_origins = vec!["https://other.example".into()];
-        assert!(c.check_base("https://agentid.rs").is_err());
+        assert!(c.check_base("https://neutronid.ai").is_err());
     }
 
     #[test]

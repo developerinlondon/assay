@@ -890,6 +890,15 @@ async fn grant_refresh(
                 Some("refresh token was issued for a different resource".into()),
             );
         }
+        if let Some(m) = provider.mcp.as_ref()
+            && super::mcp::grant::resolve_scopes(&row.scopes.join(" "), m).is_err()
+        {
+            return token_err(
+                StatusCode::BAD_REQUEST,
+                "invalid_grant",
+                Some("refresh token carries a scope this resource no longer offers".into()),
+            );
+        }
         return super::mcp::grant::issue_tokens(ctx, client, &row.user_id, &row.scopes).await;
     }
     issue_token_pair(

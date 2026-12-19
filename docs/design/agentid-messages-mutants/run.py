@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutation check for the AgentID Messages security guards.
+"""Mutation check for the NeutronID Messages security guards.
 
 Each mutant edits one source file, runs the tests named for it, and must
 make them fail; the file is restored afterwards. Run from the repo root:

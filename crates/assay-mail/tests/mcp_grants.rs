@@ -27,9 +27,14 @@ async fn grant_tools_need_the_grants_scope_and_never_self_grant() {
     let (world, paul, agent) = owner_paul_and_claude().await;
 
     let no_scope = world.tool(&agent.token, "grants_list", json!({})).await;
-    assert_eq!(no_scope["isError"], true, "mail scope alone is not enough");
+    assert_eq!(
+        no_scope["isError"], true,
+        "a token without the grants scope refuses the grant tools"
+    );
 
-    let token = world.mint_mcp_token(&agent.did, &["mail", "grants"]).await;
+    let token = world
+        .mint_mcp_token(&agent.did, &["messages", "grants"])
+        .await;
     let described = world.tool(&token, "grants_describe", json!({})).await;
     assert!(
         ok(&described)["presets"]
@@ -82,7 +87,9 @@ async fn grants_list_says_when_it_stopped_short() {
     let world = World::with_mcp(MailLimits::default()).await;
     world.add_owner("usr_a", "nayeem").await;
     let agent = world.connect_mcp_agent("usr_a", "Claude").await;
-    let token = world.mint_mcp_token(&agent.did, &["mail", "grants"]).await;
+    let token = world
+        .mint_mcp_token(&agent.did, &["messages", "grants"])
+        .await;
     let z = world.auth.zanzibar.as_ref().unwrap();
     let object = assay_auth::zanzibar::ObjectRef::new("agentid_agent", &agent.did);
     for i in 0..1001 {

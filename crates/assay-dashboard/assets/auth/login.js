@@ -18,6 +18,10 @@
 (function () {
   'use strict';
 
+  // Substituted when the engine serves this file; the OIDC spec endpoints
+  // live under the configured mount, not necessarily `/auth`.
+  const OIDC_MOUNT = '__OIDC_MOUNT__';
+
   const params = new URLSearchParams(window.location.search);
   const returnTo = safeReturnTo(params.get('return_to'));
 
@@ -201,7 +205,7 @@
   // Cloudflare Access cookie (or any perimeter cookie) when this page
   // is loaded through such a gate. `credentials: 'omit'` would strip
   // those and the upstream call gets bounced to the CF Access login.
-  fetch('/auth/upstreams', { credentials: 'same-origin' })
+  fetch(OIDC_MOUNT + '/upstreams', { credentials: 'same-origin' })
     .then(function (r) {
       if (!r.ok) throw new Error('http ' + r.status);
       return r.json();
@@ -217,7 +221,7 @@
       upstreams.forEach(function (u) {
         const a = document.createElement('a');
         a.className = 'login-button';
-        a.href = '/auth/oidc/upstream/' + encodeURIComponent(u.slug)
+        a.href = OIDC_MOUNT + '/oidc/upstream/' + encodeURIComponent(u.slug)
           + '/start?return_to=' + encodeURIComponent(relativeReturnTo);
         a.dataset.slug = u.slug;
         const brandClass = brandClassFor(u.slug, u.display_name);

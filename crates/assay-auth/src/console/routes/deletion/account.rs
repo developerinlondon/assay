@@ -202,7 +202,7 @@ async fn confirm_inner(
     notify::account_event(
         ctx,
         &user,
-        "Your AgentID account will be deleted",
+        "Your NeutronID account will be deleted",
         "Your account is scheduled for deletion in 7 days. Every session and token was revoked. Sign in and cancel the deletion before then to keep it.",
     )
     .await;

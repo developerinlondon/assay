@@ -526,6 +526,44 @@ async fn a_token_without_a_key_claim_dies_on_a_later_revocation() {
     assert_eq!(l.gate(&a, &unbound).await, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn a_token_on_the_retired_did_domain_is_refused_even_when_stored() {
+    #[derive(serde::Serialize)]
+    struct Claims {
+        sub: String,
+        iss: String,
+        aud: String,
+        iat: u64,
+        exp: u64,
+    }
+    let l = lab().await;
+    let a = l.agent(OWNER, "Ada", 1).await;
+    let old = a
+        .did
+        .replace("did:web:neutronid.ai:", "did:web:agentid.rs:");
+    l.exec(
+        "UPDATE auth.agent_instances SET did = ? WHERE id = ?",
+        &[&old, &a.id],
+    )
+    .await;
+    let jwt = l.ctx.jwt.as_ref().unwrap();
+    let t = now() as u64;
+    let token = jwt
+        .issue(&Claims {
+            sub: old,
+            iss: jwt.issuer(),
+            aud: jwt.audience().remove(0),
+            iat: t,
+            exp: t + 900,
+        })
+        .unwrap();
+    assert_eq!(l.gate(&a, &token).await, StatusCode::UNAUTHORIZED);
+    for path in ["/api/whoami", "/api/agent-self"] {
+        let r = l.call("GET", path, Auth::Bearer(&token), None).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}: {:?}", r.body);
+    }
+}
+
 const BROKER: &str = "http://10.0.0.5:8790";
 
 /// A service with a description, a private broker endpoint and

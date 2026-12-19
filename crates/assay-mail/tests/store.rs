@@ -342,8 +342,8 @@ async fn v2_backfills_parts_tasks_and_refs_for_v1_messages_once() {
 async fn a_send_naming_a_blob_that_is_not_ready_or_not_the_senders_stores_nothing() {
     let w = World::new().await;
     let m = message(
-        "did:web:agentid.rs:usr_a:paul00000001",
-        "did:web:agentid.rs:usr_a:ada000000002",
+        "did:web:neutronid.ai:usr_a:paul00000001",
+        "did:web:neutronid.ai:usr_a:ada000000002",
         None,
     );
     let mut part = assay_mail::parts::Part::text("see file", "text/plain");
@@ -385,4 +385,31 @@ async fn confirming_a_marker_never_replaces_a_newer_one() {
     s.put_marker("p", "pending:b", 4.0).await.unwrap();
     assert!(!s.confirm_marker("p", "a", 5.0).await.unwrap());
     assert_eq!(s.marker("p").await.unwrap().as_deref(), Some("pending:b"));
+}
+
+#[macro_use]
+#[path = "common/did_domain.rs"]
+mod did_domain;
+
+#[tokio::test]
+async fn stored_dids_move_to_the_new_domain_and_the_owner_keeps_their_org() {
+    let w = World::new().await;
+    assert_dids_move!(w.pool.clone(), |pool: sqlx::SqlitePool| async move {
+        assay_auth::schema::migrate_sqlite(&pool)
+            .await
+            .expect("auth migrate");
+        assay_mail::schema::migrate_sqlite(&pool)
+            .await
+            .expect("mail migrate");
+    });
+    let agent = w
+        .auth
+        .agent_identity
+        .as_ref()
+        .expect("identity store")
+        .get_instance_by_did("did:web:neutronid.ai:usr_o:bot")
+        .await
+        .expect("lookup")
+        .expect("the agent answers to its new DID");
+    assert_eq!(agent.id, "ai_o");
 }

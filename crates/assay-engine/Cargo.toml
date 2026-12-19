@@ -87,7 +87,7 @@ vault-bitwarden-compat = ["assay-vault?/vault-bitwarden-compat"]
 vault-hashicorp-compat = ["assay-vault?/vault-hashicorp-compat"]
 vault-sealing-hsm = ["assay-vault?/vault-sealing-hsm"]
 
-# Mail module: durable store-and-forward mail between AgentID principals.
+# Mail module: durable store-and-forward mail between NeutronID principals.
 # Mounted at /api/v1/engine/mail when the runtime `mail` module row is on.
 mail = ["dep:assay-mail", "dep:assay-sigv4", "dep:reqwest"]
 

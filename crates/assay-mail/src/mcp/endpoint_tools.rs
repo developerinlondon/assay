@@ -45,7 +45,7 @@ pub(super) fn set_schema() -> Value {
     json!({
         "name": "set_delivery_endpoint",
         "title": "Set my delivery endpoint",
-        "description": "Where AgentID pushes your new messages. `a2a` forwards each message as A2A SendMessage; `webhook` sends a CloudEvents doorbell, `structured` (application/cloudevents+json) or `binary` (application/json body, attributes in ce-* headers). Replaces any earlier endpoint; the result carries the Standard Webhooks signing secret once.",
+        "description": "Where NeutronID pushes your new messages. `a2a` forwards each message as A2A SendMessage; `webhook` sends a CloudEvents doorbell, `structured` (application/cloudevents+json) or `binary` (application/json body, attributes in ce-* headers). Replaces any earlier endpoint; the result carries the Standard Webhooks signing secret once.",
         "inputSchema": {
             "type": "object",
             "properties": {

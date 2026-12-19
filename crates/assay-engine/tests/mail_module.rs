@@ -182,7 +182,7 @@ async fn the_mcp_endpoint_challenges_with_the_resource_metadata_url() {
 enabled = true
 
 [auth.oidc_provider.mcp]
-resource = "https://agentid.rs/mcp"
+resource = "https://neutronid.ai/mcp"
 "#,
     );
     let client = reqwest::Client::new();
@@ -197,7 +197,7 @@ resource = "https://agentid.rs/mcp"
     assert_eq!(anonymous.status(), 401);
     assert_eq!(
         anonymous.headers()["www-authenticate"],
-        "Bearer scope=\"messages mail\", resource_metadata=\"https://agentid.rs/.well-known/oauth-protected-resource/mcp\""
+        "Bearer scope=\"messages\", resource_metadata=\"https://neutronid.ai/.well-known/oauth-protected-resource/mcp\""
     );
 
     let metadata: serde_json::Value = client
@@ -208,7 +208,55 @@ resource = "https://agentid.rs/mcp"
         .json()
         .await
         .unwrap();
-    assert_eq!(metadata["resource"], "https://agentid.rs/mcp");
+    assert_eq!(metadata["resource"], "https://neutronid.ai/mcp");
+}
+
+/// The whole router (dashboard, mail, MCP, vault, bitwarden) with the OIDC
+/// spec endpoints at the host root: an overlapping route panics at boot, so
+/// reaching readiness is the assertion.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_boots_with_the_oidc_spec_at_the_root_mount() {
+    let engine = Engine::spawn_with(
+        r#"auto_enable_modules = ["mail"]
+
+[auth.oidc_provider]
+enabled = true
+
+[auth.oidc_provider.mcp]
+resource = "https://neutronid.ai/mcp"
+"#,
+        r#"public_url = "https://auth.example.com"
+oidc_mount = """#,
+    );
+    let client = reqwest::Client::new();
+    engine.wait_ready(&client).await;
+
+    let discovery: serde_json::Value = client
+        .get(engine.url("/.well-known/openid-configuration"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(discovery["issuer"], "https://auth.example.com");
+    assert_eq!(
+        discovery["token_endpoint"],
+        "https://auth.example.com/token"
+    );
+    let old = client
+        .get(engine.url("/auth/.well-known/openid-configuration"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old.status(), 404, "the /auth mount must be gone");
+    let mcp = client
+        .post(engine.url("/mcp"))
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mcp.status(), 401, "MCP still routed beside the root mount");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -246,7 +294,7 @@ async fn preflight(
 async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may() {
     let engine = Engine::spawn_with(
         r#"auto_enable_modules = ["mail"]"#,
-        r#"cors_allowed_origins = ["https://agentid.rs"]"#,
+        r#"cors_allowed_origins = ["https://neutronid.ai"]"#,
     );
     let client = reqwest::Client::new();
     engine.wait_ready(&client).await;
@@ -260,7 +308,7 @@ async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may()
     let auth = preflight(
         &client,
         &engine.url("/api/v1/engine/auth/groups/g1"),
-        "https://agentid.rs",
+        "https://neutronid.ai",
         "PATCH",
         "content-type,x-agentid-tenant",
     )
@@ -268,7 +316,7 @@ async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may()
     assert!(auth.status().is_success(), "{}", auth.status());
     assert_eq!(
         allow(&auth, "access-control-allow-origin"),
-        "https://agentid.rs"
+        "https://neutronid.ai"
     );
     assert_eq!(allow(&auth, "access-control-allow-credentials"), "true");
     assert!(allow(&auth, "access-control-allow-methods").contains("patch"));
@@ -277,7 +325,7 @@ async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may()
     let messages = preflight(
         &client,
         &engine.url("/api/v1/engine/messages/owner/unread"),
-        "https://agentid.rs",
+        "https://neutronid.ai",
         "GET",
         "x-agentid-tenant",
     )
@@ -285,7 +333,7 @@ async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may()
     assert!(messages.status().is_success(), "{}", messages.status());
     assert_eq!(
         allow(&messages, "access-control-allow-origin"),
-        "https://agentid.rs"
+        "https://neutronid.ai"
     );
 
     for url in [
@@ -301,13 +349,13 @@ async fn the_console_origin_may_call_auth_and_messages_and_no_other_origin_may()
 
     let get = client
         .get(engine.url("/api/v1/engine/messages/inbox"))
-        .header("origin", "https://agentid.rs")
+        .header("origin", "https://neutronid.ai")
         .send()
         .await
         .unwrap();
     assert_eq!(
         allow(&get, "access-control-allow-origin"),
-        "https://agentid.rs"
+        "https://neutronid.ai"
     );
     assert_eq!(allow(&get, "access-control-allow-credentials"), "true");
 }

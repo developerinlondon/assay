@@ -261,7 +261,7 @@ impl World {
         .execute(&self.pool)
         .await
         .expect("insert user");
-        format!("did:web:agentid.rs:{user_id}:{slug}")
+        format!("did:web:neutronid.ai:{user_id}:{slug}")
     }
 
     /// An active agent instance in `tenant`. Returns its DID.
@@ -291,7 +291,7 @@ impl World {
             })
             .await
             .expect("blueprint");
-        let did = format!("did:web:agentid.rs:{tenant}:{slug}");
+        let did = format!("did:web:neutronid.ai:{tenant}:{slug}");
         store
             .create_instance(&AgentInstance {
                 id: format!("inst_{tenant}_{slug}"),

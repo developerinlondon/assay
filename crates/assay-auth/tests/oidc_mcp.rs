@@ -558,7 +558,7 @@ async fn code_flow_stamps_engine_agent_and_binds_token_to_resource() {
     assert!(
         claims
             .sub
-            .starts_with(&format!("did:web:agentid.rs:{}:", h.user_id))
+            .starts_with(&format!("did:web:neutronid.ai:{}:", h.user_id))
     );
     assert!(verify_mcp_access_token(jwt, "https://other.example/mcp", access).is_err());
     assert!(
@@ -575,6 +575,28 @@ async fn code_flow_stamps_engine_agent_and_binds_token_to_resource() {
     assert_eq!(inst.custody, "engine");
     assert_eq!(inst.display_name, "Mailer");
     assert_eq!(inst.id, claims.instance_id);
+}
+
+#[tokio::test]
+async fn refresh_refuses_a_stored_scope_the_resource_no_longer_offers() {
+    let h = harness().await;
+    let id = h.register_client().await;
+    let first = h.code_flow(&id).await;
+    let r1 = first["refresh_token"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE auth.oidc_refresh_tokens SET scopes = ?")
+        .bind(r#"["mail","offline_access"]"#)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let refused = h
+        .token(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &r1),
+            ("client_id", &id),
+        ])
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.json()["error"], "invalid_grant");
 }
 
 #[tokio::test]
@@ -799,7 +821,7 @@ async fn device_flow_issues_the_same_agent_token() {
         tok.json()["access_token"].as_str().unwrap(),
     )
     .unwrap();
-    assert!(claims.sub.starts_with("did:web:agentid.rs:"));
+    assert!(claims.sub.starts_with("did:web:neutronid.ai:"));
     store.record_poll(&hash, 0.0, 5).await.unwrap();
     assert_eq!(
         h.token(&poll).await.json()["error"],

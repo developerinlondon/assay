@@ -52,11 +52,21 @@ pub fn console_router() -> Router<()> {
 /// Browser-facing authentication assets. This excludes every operator
 /// console route and is safe to mount on a public auth origin.
 pub fn public_router() -> Router<()> {
+    public_router_at("/auth")
+}
+
+/// [`public_router`] for an engine whose OIDC spec endpoints are mounted
+/// at `oidc_mount` (`""` is the host root) rather than `/auth`.
+pub fn public_router_at(oidc_mount: &str) -> Router<()> {
+    let login_js_body = AUTH_LOGIN_JS.replace("__OIDC_MOUNT__", oidc_mount);
     Router::new()
         .route("/auth/landing", get(landing_index))
         .route("/auth/login", get(login_index))
         .route("/auth/login/", get(login_index))
-        .route("/auth/login.js", get(login_js))
+        .route(
+            "/auth/login.js",
+            get(move || async move { asset("application/javascript", login_js_body) }),
+        )
         .route("/auth/login.css", get(login_css))
         .route("/auth/signup", get(signup_index))
         .route("/auth/signup/", get(signup_index))
@@ -71,7 +81,7 @@ pub fn public_router() -> Router<()> {
 
 const NO_CACHE: &str = "no-cache, no-store, must-revalidate";
 
-fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
+fn asset<B: IntoResponse>(content_type: &'static str, body: B) -> impl IntoResponse {
     (
         StatusCode::OK,
         [
@@ -277,7 +287,7 @@ fn signup_link(return_to: Option<&str>) -> String {
         None => "/auth/signup".to_string(),
     };
     format!(
-        r#"<p class="login-subtitle" id="signup-prompt">New to AgentID? You'll need an invite code from an existing member. <a class="login-link" id="signup-link" href="{}">Create an account</a></p>"#,
+        r#"<p class="login-subtitle" id="signup-prompt">New to NeutronID? You'll need an invite code from an existing member. <a class="login-link" id="signup-link" href="{}">Create an account</a></p>"#,
         html_attr(&href)
     )
 }
@@ -311,10 +321,6 @@ async fn login_index(
         ],
         body,
     )
-}
-
-async fn login_js() -> impl IntoResponse {
-    asset("application/javascript", AUTH_LOGIN_JS)
 }
 
 async fn login_css() -> impl IntoResponse {
@@ -431,18 +437,18 @@ mod tests {
     const DEVICE_LOCAL: &str = "/auth/device?user_code=ABCD-EFGH";
     const DEVICE_LOCAL_ENC: &str = "%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
     const DEVICE_BACK_ENC: &str =
-        "https%3A%2F%2Fauth.agentid.rs%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
+        "https%3A%2F%2Fauth.neutronid.ai%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
 
     #[tokio::test]
     async fn login_page_create_account_link_keeps_return_to() {
         let page = get_page(
             &format!("/auth/login?return_to={DEVICE_BACK_ENC}"),
-            "auth.agentid.rs",
+            "auth.neutronid.ai",
         )
         .await;
         assert!(
             page.contains(
-                "New to AgentID? You'll need an invite code from an existing member. <a class=\"login-link\" id=\"signup-link\""
+                "New to NeutronID? You'll need an invite code from an existing member. <a class=\"login-link\" id=\"signup-link\""
             ),
             "{page}"
         );
@@ -453,7 +459,7 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("__SIGNUP_LINK__"));
-        let bare = get_page("/auth/login", "auth.agentid.rs").await;
+        let bare = get_page("/auth/login", "auth.neutronid.ai").await;
         assert!(bare.contains(r#"href="/auth/signup""#), "{bare}");
     }
 
@@ -461,46 +467,56 @@ mod tests {
     async fn signup_page_carries_only_a_same_site_return_to() {
         let ok = get_page(
             &format!("/auth/signup?return_to={DEVICE_BACK_ENC}"),
-            "auth.agentid.rs",
+            "auth.neutronid.ai",
         )
         .await;
         assert!(
             ok.contains(&format!(r#"data-return-to="{DEVICE_LOCAL}""#)),
             "{ok}"
         );
-        assert!(ok.contains("Create your AgentID account"));
+        assert!(ok.contains("Create your NeutronID account"));
         assert!(ok.contains("Org name"));
-        assert!(ok.contains("AgentID is invite-only. Ask an existing member for an invite code."));
+        assert!(
+            ok.contains("NeutronID is invite-only. Ask an existing member for an invite code.")
+        );
         assert!(!ok.contains("Workspace name") && !ok.contains("tenant"));
         for evil in [
             "https%3A%2F%2Fevil.example%2Fx",
             "%2F%2Fevil.example%2Fx",
-            "https%3A%2F%2Fauth.agentid.rs.evil.example%2Fx",
-            "https%3A%2F%2Fauth.agentid.rs%40evil.example%2Fx",
+            "https%3A%2F%2Fauth.neutronid.ai.evil.example%2Fx",
+            "https%3A%2F%2Fauth.neutronid.ai%40evil.example%2Fx",
             "javascript%3Aalert(1)",
             "%2F%5Cevil.example",
             "%2F.%2F%2Fevil.example%2Fx",
             "%2F%2e%2F%2Fevil.example%2Fx",
             "%2Fx%2F..%2F%2Fevil.example%2Fx",
-            "https%3A%2F%2Fauth.agentid.rs%2F%2Fevil.example%2Fx",
+            "https%3A%2F%2Fauth.neutronid.ai%2F%2Fevil.example%2Fx",
         ] {
-            let page = get_page(&format!("/auth/signup?return_to={evil}"), "auth.agentid.rs").await;
+            let page = get_page(
+                &format!("/auth/signup?return_to={evil}"),
+                "auth.neutronid.ai",
+            )
+            .await;
             assert!(page.contains(r#"data-return-to="""#), "{evil}: {page}");
-            let login = get_page(&format!("/auth/login?return_to={evil}"), "auth.agentid.rs").await;
+            let login = get_page(
+                &format!("/auth/login?return_to={evil}"),
+                "auth.neutronid.ai",
+            )
+            .await;
             assert!(login.contains(r#"href="/auth/signup""#), "{evil}: {login}");
         }
     }
 
     #[test]
     fn same_site_return_to_keeps_clean_paths_and_drops_the_origin() {
-        let host = Some("auth.agentid.rs");
+        let host = Some("auth.neutronid.ai");
         for (raw, want) in [
             ("/auth/device?user_code=A-B", "/auth/device?user_code=A-B"),
             ("/dir/", "/dir/"),
             ("/", "/"),
             ("/a?next=http://x.example/y", "/a?next=http://x.example/y"),
-            ("https://auth.agentid.rs", "/"),
-            ("https://AUTH.agentid.rs/p#f", "/p#f"),
+            ("https://auth.neutronid.ai", "/"),
+            ("https://AUTH.neutronid.ai/p#f", "/p#f"),
         ] {
             assert_eq!(
                 super::same_site_return_to(raw, host).as_deref(),
@@ -514,7 +530,7 @@ mod tests {
             "/x/..//e.example/x",
             "/a/./b",
             "/a//b",
-            "https://auth.agentid.rs//e.example/x",
+            "https://auth.neutronid.ai//e.example/x",
         ] {
             assert_eq!(super::same_site_return_to(raw, host), None, "{raw}");
         }
@@ -583,6 +599,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(console.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn login_script_points_upstream_links_at_the_oidc_mount() {
+        async fn script(mount: Option<&str>) -> String {
+            let router = match mount {
+                Some(m) => super::public_router_at(m),
+                None => public_router(),
+            };
+            let reply = router
+                .oneshot(Request::get("/auth/login.js").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let body = to_bytes(reply.into_body(), 256 * 1024).await.unwrap();
+            String::from_utf8(body.to_vec()).unwrap()
+        }
+        assert!(script(None).await.contains("const OIDC_MOUNT = '/auth';"));
+        let root = script(Some("")).await;
+        assert!(root.contains("const OIDC_MOUNT = '';"));
+        assert!(!root.contains("__OIDC_MOUNT__"));
     }
 
     #[test]

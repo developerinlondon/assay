@@ -148,7 +148,7 @@ async fn settings_writes_need_a_session_or_a_storage_write_pat() {
         StatusCode::UNPROCESSABLE_ENTITY
     );
     let foreign =
-        json!({ "agent_caps": [{ "did": "did:web:agentid.rs:usr_b:x", "cap_bytes": 1 }] });
+        json!({ "agent_caps": [{ "did": "did:web:neutronid.ai:usr_b:x", "cap_bytes": 1 }] });
     assert_eq!(
         l.world
             .call(
@@ -300,7 +300,7 @@ async fn a_referenced_file_needs_force_and_then_reads_as_removed() {
     l.world
         .allow(&l.batch, World::agent_subject(&l.phone))
         .await;
-    let url = format!("https://agentid.rs{BASE}/blobs/{id}");
+    let url = format!("https://neutronid.ai{BASE}/blobs/{id}");
     let sent = l
         .world
         .send(
@@ -692,7 +692,7 @@ async fn a_storage_read_token_sees_no_mail_metadata() {
     l.world
         .allow(&l.batch, World::agent_subject(&l.phone))
         .await;
-    let url = format!("https://agentid.rs{BASE}/blobs/{id}");
+    let url = format!("https://neutronid.ai{BASE}/blobs/{id}");
     l.world
         .send(
             Who::Token(&l.phone),
@@ -769,7 +769,7 @@ async fn a_storage_write_token_deletes_without_seeing_message_ids() {
     l.world
         .allow(&l.batch, World::agent_subject(&l.phone))
         .await;
-    let url = format!("https://agentid.rs{BASE}/blobs/{id}");
+    let url = format!("https://neutronid.ai{BASE}/blobs/{id}");
     let sent = l
         .world
         .send(

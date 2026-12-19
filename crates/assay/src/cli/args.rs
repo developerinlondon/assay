@@ -121,7 +121,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         command: Box<AgentCommands>,
     },
-    /// Manage AgentID agent blueprints, instances and subscriptions
+    /// Manage NeutronID agent blueprints, instances and subscriptions
     AgentId {
         #[command(flatten)]
         global: CliEngineOpts,
@@ -355,7 +355,7 @@ pub(crate) enum NamespaceCommands {
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum AgentCommands {
-    /// Enrol a desktop agent with AgentID: `keygen`, then `finish`, then `token`.
+    /// Enrol a desktop agent with NeutronID: `keygen`, then `finish`, then `token`.
     ///
     /// This does not issue re-enrol codes: a re-enrol code needs a signed-in
     /// owner and an instance created with `keep_existing_keys=false`.
@@ -368,22 +368,26 @@ pub(crate) enum AgentCommands {
         /// Display name (`keygen`, `finish`).
         #[arg(long)]
         name: Option<String>,
-        /// The agent's DID, `did:web:agentid.rs:<tenant>:<slug>` (`finish`, `token`).
+        /// The agent's DID, `did:web:neutronid.ai:<tenant>:<slug>` (`finish`, `token`).
         #[arg(long)]
         did: Option<String>,
         #[arg(
             long,
             env = "AGENTID_ENGINE",
-            default_value = "https://auth.agentid.rs"
+            default_value = "https://auth.neutronid.ai"
         )]
         agentid_engine: String,
-        #[arg(long, env = "AGENTID_PUBLISHER", default_value = "https://agentid.rs")]
+        #[arg(
+            long,
+            env = "AGENTID_PUBLISHER",
+            default_value = "https://neutronid.ai"
+        )]
         publisher_url: String,
         /// Where key files are kept.
         #[arg(long, env = "AGENTID_KEY_DIR")]
         key_dir: Option<String>,
     },
-    /// Get a fresh Kasm workspace through AgentID: discover the service from its
+    /// Get a fresh Kasm workspace through NeutronID: discover the service from its
     /// DID, open a time-limited session, list, inspect or release it.
     Kasm {
         /// discover | open | list | status | release
@@ -404,7 +408,7 @@ pub(crate) enum AgentCommands {
         #[arg(
             long,
             env = "AGENTID_POLICY",
-            default_value = "~/.config/agentid/policy.json"
+            default_value = "~/.config/neutronid/policy.json"
         )]
         policy: String,
         #[arg(long, default_value = "chrome")]
@@ -418,23 +422,23 @@ pub(crate) enum AgentCommands {
         #[arg(
             long,
             env = "AGENTID_KEY_DIR",
-            default_value = "~/.config/agentid/keys"
+            default_value = "~/.config/neutronid/keys"
         )]
         key_dir: String,
         /// Broker URL; found from the engine and the card when not given.
         #[arg(long, env = "AGENTID_KASM_ENDPOINT")]
         endpoint: Option<String>,
-        /// AgentID engine that exchanges the caller's key for a token.
+        /// NeutronID engine that exchanges the caller's key for a token.
         #[arg(
             long,
             env = "AGENTID_ENGINE_URL",
-            default_value = "https://auth.agentid.rs"
+            default_value = "https://auth.neutronid.ai"
         )]
         agentid_engine: String,
         #[arg(
             long,
             env = "AGENTID_PUBLISHER_URL",
-            default_value = "https://agentid.rs"
+            default_value = "https://neutronid.ai"
         )]
         publisher_url: String,
     },
@@ -447,7 +451,7 @@ pub(crate) enum AgentCommands {
         #[arg(
             long,
             env = "AGENTID_POLICY",
-            default_value = "~/.config/agentid/policy.json"
+            default_value = "~/.config/neutronid/policy.json"
         )]
         policy: String,
         /// Allow a policy that revokes every message_send grant in the tenant.
@@ -457,9 +461,9 @@ pub(crate) enum AgentCommands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Receive AgentID messages as a signed A2A endpoint and answer each with a command.
+    /// Receive NeutronID messages as a signed A2A endpoint and answer each with a command.
     ///
-    /// Register the listen URL as the agent's `a2a` delivery endpoint; AgentID
+    /// Register the listen URL as the agent's `a2a` delivery endpoint; NeutronID
     /// forwards every message here. The command gets the message as JSON on
     /// stdin; its stdout becomes the reply and the message is acked. A
     /// non-zero exit acks the message as failed.

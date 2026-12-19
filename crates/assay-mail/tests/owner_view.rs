@@ -137,7 +137,7 @@ async fn nobody_else_sees_an_agents_mail_through_the_owner_view() {
 async fn a_human_sender_is_checked_as_a_user_subject() {
     let l = lab().await;
     let body = json!({ "to_did": l.ada, "body": "hello from b" });
-    let human_did = "did:web:agentid.rs:usr_b:eve";
+    let human_did = "did:web:neutronid.ai:usr_b:eve";
     l.world
         .allow(&l.ada, SubjectRef::direct("agentid_agent", human_did))
         .await;
@@ -240,18 +240,18 @@ async fn an_admin_reads_agent_mail_in_the_tenant_but_a_member_does_not() {
 #[tokio::test]
 async fn tuples_naming_a_human_by_did_are_rewritten_once_to_user_subjects() {
     let l = lab().await;
-    let human = SubjectRef::direct("agentid_agent", "did:web:agentid.rs:usr_b:eve");
+    let human = SubjectRef::direct("agentid_agent", "did:web:neutronid.ai:usr_b:eve");
     l.world.allow(&l.ada, human.clone()).await;
     l.world
         .allow(
             &l.ada,
-            SubjectRef::direct("agentid_agent", "did:web:agentid.rs:usr_zz:nobody"),
+            SubjectRef::direct("agentid_agent", "did:web:neutronid.ai:usr_zz:nobody"),
         )
         .await;
     l.world
         .allow(
             &l.ada,
-            SubjectRef::direct("agentid_agent", "did:web:agentid.rs:usr_b:impostor"),
+            SubjectRef::direct("agentid_agent", "did:web:neutronid.ai:usr_b:impostor"),
         )
         .await;
     let body = json!({ "to_did": l.ada, "body": "after the upgrade" });
@@ -293,7 +293,7 @@ async fn tuples_naming_a_human_by_did_are_rewritten_once_to_user_subjects() {
     assert!(
         !subjects
             .iter()
-            .any(|(_, id)| id == "did:web:agentid.rs:usr_b:eve")
+            .any(|(_, id)| id == "did:web:neutronid.ai:usr_b:eve")
     );
 }
 
@@ -366,7 +366,7 @@ async fn the_owner_shortcut_needs_the_owner_role_not_the_founder_id() {
         .world
         .send(
             Who::Token(&l.ada),
-            json!({ "to_did": "did:web:agentid.rs:usr_a:nayeem", "body": "hi" }),
+            json!({ "to_did": "did:web:neutronid.ai:usr_a:nayeem", "body": "hi" }),
         )
         .await;
     assert_eq!(

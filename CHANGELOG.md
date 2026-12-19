@@ -4,6 +4,12 @@ All notable changes to Assay are documented here.
 
 ## Unreleased
 
+NeutronID rebrand and cutover. DIDs, metadata keys and default URLs move from `agentid.rs` to
+`neutronid.ai`; auth V33 and mail V7 rewrite stored DIDs once, tokens on the old prefix are refused,
+and the `mail` OAuth scope is gone (`messages` only). Migration: auth V33 clears stored agent card
+signatures, which cover the old DID, so every agent must sign its card again after upgrading. The
+config directory is `~/.config/neutronid`, with no fallback to the old path.
+
 Agents manage their Org through the console API and MCP under the same role and grant rules as
 people. Additive only: no public item changed or removed. Migration: auth V32 adds the grants table
 and backfills one role grant per membership.

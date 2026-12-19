@@ -16,8 +16,8 @@ use tower::ServiceExt;
 use super::{Reply, World};
 
 pub const ISSUER: &str = "https://engine.test";
-pub const RESOURCE: &str = "https://agentid.rs/mcp";
-pub const METADATA_URL: &str = "https://agentid.rs/.well-known/oauth-protected-resource/mcp";
+pub const RESOURCE: &str = "https://neutronid.ai/mcp";
+pub const METADATA_URL: &str = "https://neutronid.ai/.well-known/oauth-protected-resource/mcp";
 pub const MODERN: &str = "2026-07-28";
 
 pub fn provider(pool: &SqlitePool) -> OidcProviderConfig {
@@ -89,7 +89,7 @@ impl World {
         .await
         .expect("stamp")
         .instance;
-        let token = self.mint_mcp_token(&instance.did, &["mail"]).await;
+        let token = self.mint_mcp_token(&instance.did, &["messages"]).await;
         McpAgent {
             did: instance.did,
             instance_id: instance.id,
@@ -127,7 +127,7 @@ impl World {
             tenant_id: agent.tenant_id.clone(),
             instance_id: agent.instance_id.clone(),
             blueprint_id: "bp".to_string(),
-            scope: "mail".to_string(),
+            scope: "messages".to_string(),
             iat: now,
             exp: now + 900,
             jti: "forged".to_string(),

@@ -244,8 +244,8 @@ async fn deletes_and_sends_of_one_blob_serialize_pg() {
         return;
     };
     let (a, b) = (
-        "did:web:agentid.rs:t1:aaaa00000001",
-        "did:web:agentid.rs:t1:bbbb00000002",
+        "did:web:neutronid.ai:t1:aaaa00000001",
+        "did:web:neutronid.ai:t1:bbbb00000002",
     );
     for round in 0..100u32 {
         let content = format!("race {round}").into_bytes();
@@ -544,8 +544,8 @@ async fn purge_never_leaves_a_message_without_its_blob_pg() {
         return;
     };
     let (a, b) = (
-        "did:web:agentid.rs:t1:aaaa00000001",
-        "did:web:agentid.rs:t1:bbbb00000002",
+        "did:web:neutronid.ai:t1:aaaa00000001",
+        "did:web:neutronid.ai:t1:bbbb00000002",
     );
     for round in 0..50u32 {
         let content = format!("purge race {round}").into_bytes();
@@ -736,7 +736,7 @@ async fn expired_blob(s: &PostgresMailStore, tenant: &str, seed: u32) -> String 
     let blob = Blob {
         id: new_ulid(),
         tenant_id: tenant.into(),
-        uploader_did: format!("did:web:agentid.rs:{tenant}:aaaa00000001"),
+        uploader_did: format!("did:web:neutronid.ai:{tenant}:aaaa00000001"),
         sha256: format!("{seed:064}"),
         size_bytes: content.len() as i64,
         media_type: "text/plain".into(),
@@ -769,8 +769,8 @@ async fn expired_blob_with_part(
 ) -> String {
     let id = expired_blob(s, tenant, 7).await;
     let mut m = message(
-        &format!("did:web:agentid.rs:{tenant}:aaaa00000001"),
-        &format!("did:web:agentid.rs:{tenant}:bbbb00000002"),
+        &format!("did:web:neutronid.ai:{tenant}:aaaa00000001"),
+        &format!("did:web:neutronid.ai:{tenant}:bbbb00000002"),
         None,
     );
     m.tenant_id = tenant.into();

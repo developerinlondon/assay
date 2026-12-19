@@ -338,7 +338,7 @@ pub(super) async fn directory(
     flatten(directory_inner(&ctx, &auth, &keys, &headers).await)
 }
 
-/// The A2A endpoint AgentID serves for `did`.
+/// The A2A endpoint NeutronID serves for `did`.
 pub(crate) fn a2a_url(base: &str, did: &str) -> Option<String> {
     crate::principal::parse_did(did).map(|(tenant, slug)| format!("{base}/{tenant}/{slug}/a2a"))
 }

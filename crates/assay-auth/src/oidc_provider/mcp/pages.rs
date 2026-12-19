@@ -9,7 +9,6 @@ use axum::response::{Html, IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 use crate::oidc_provider::handlers::html_escape_simple as esc;
-use crate::store::AGENT_DID_DOMAIN;
 
 const CSS: &str = include_str!("pages.css");
 
@@ -87,25 +86,34 @@ pub fn icon(i: Icon) -> String {
     )
 }
 
+const BRAND: &str = "NeutronID";
+
 fn wordmark() -> String {
-    let (name, rest) = AGENT_DID_DOMAIN
-        .split_once('.')
-        .unwrap_or((AGENT_DID_DOMAIN, ""));
-    let tail = if rest.is_empty() {
-        String::new()
-    } else {
-        format!("<i>.{}</i>", esc(rest))
-    };
-    format!(r#"<span class="wm">{}{tail}</span>"#, esc(name))
+    format!(r#"<span class="wm">{BRAND}</span>"#)
 }
 
 /// A full page: wordmark, the signed-in owner when known, then `body`.
+/// The switch-account link assumes the spec router is mounted at `/auth`;
+/// use [`document_at`] when the issuer is known.
 pub fn document(title: &str, owner: Option<&str>, wide: bool, body: &str) -> String {
+    document_at(title, "/auth", owner, wide, body)
+}
+
+/// [`document`] with the switch-account link under `issuer` (the spec
+/// router's mount, absolute or root-relative).
+pub fn document_at(
+    title: &str,
+    issuer: &str,
+    owner: Option<&str>,
+    wide: bool,
+    body: &str,
+) -> String {
     let who = owner
         .map(|o| {
             format!(
-                r#"<span class="who">Signed in as <b><!--email_off-->{}<!--/email_off--></b><br><a href="/auth/logout">Not you? Switch account</a></span>"#,
-                esc(o)
+                r#"<span class="who">Signed in as <b><!--email_off-->{}<!--/email_off--></b><br><a href="{}/logout">Not you? Switch account</a></span>"#,
+                esc(o),
+                esc(issuer)
             )
         })
         .unwrap_or_default();
@@ -195,13 +203,46 @@ mod tests {
 
     #[test]
     fn the_owner_email_is_shielded_from_edge_obfuscation() {
-        let page = document("t", Some("owner@example.com"), false, "");
+        let page = document_at(
+            "t",
+            "https://i.example",
+            Some("owner@example.com"),
+            false,
+            "",
+        );
         assert!(page.contains("<!--email_off-->owner@example.com<!--/email_off-->"));
     }
 
     #[test]
+    fn wordmark_is_the_brand_not_the_did_domain() {
+        let page = document("t", None, false, "");
+        assert!(page.contains(r#"<span class="wm">NeutronID</span>"#));
+        assert!(!page.contains("neutronid.ai"));
+    }
+
+    #[test]
+    fn switch_account_link_follows_the_issuer_mount() {
+        let root = document_at(
+            "t",
+            "https://auth.example.com",
+            Some("o@example.com"),
+            false,
+            "",
+        );
+        assert!(root.contains(r#"href="https://auth.example.com/logout""#));
+        let nested = document_at(
+            "t",
+            "https://a.example/auth",
+            Some("o@example.com"),
+            false,
+            "",
+        );
+        assert!(nested.contains(r#"href="https://a.example/auth/logout""#));
+    }
+
+    #[test]
     fn csp_pins_exactly_the_inline_stylesheet() {
-        let html = document("t", None, false, "");
+        let html = document_at("t", "https://i.example", None, false, "");
         let start = html.find("<style>").unwrap() + "<style>".len();
         let end = html.find("</style>").unwrap();
         let hash = data_encoding::BASE64.encode(&Sha256::digest(&html.as_bytes()[start..end]));
@@ -222,14 +263,14 @@ mod tests {
     #[test]
     fn short_did_keeps_only_the_slug() {
         assert_eq!(
-            short_did("did:web:agentid.rs:usr_x:pgxyu4h9994z"),
+            short_did("did:web:neutronid.ai:usr_x:pgxyu4h9994z"),
             "did:web:…:pgxyu4h9994z"
         );
     }
 
     #[test]
     fn document_escapes_owner_and_title() {
-        let html = document("<t>", Some("<o>"), false, "");
+        let html = document_at("<t>", "https://i.example", Some("<o>"), false, "");
         assert!(!html.contains("<t>") && !html.contains("<o>"));
         assert!(html.contains("&lt;o&gt;"));
     }

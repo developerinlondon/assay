@@ -1,4 +1,4 @@
-//! `assay agent apply`: converge a tenant's AgentID state to a policy file
+//! `assay agent apply`: converge a tenant's NeutronID state to a policy file
 //! (groups, message_send grants, agent profiles, delivery endpoints) through
 //! the engine's console API as the tenant owner. Owner credentials and
 //! `*_bao` values are read with `bao-kv`; an endpoint's `secret_file` receives
@@ -77,7 +77,7 @@ impl Policy {
         let slug = self.raw["agents"][name]
             .as_str()
             .ok_or_else(|| format!("policy has no agent {name}"))?;
-        Ok(format!("did:web:agentid.rs:{}:{slug}", self.tenant))
+        Ok(format!("did:web:neutronid.ai:{}:{slug}", self.tenant))
     }
 
     fn agent(&self, name: &str) -> Result<String, String> {
@@ -106,7 +106,7 @@ impl Policy {
     /// A tuple with an agent in another tenant: an engine authz tuple the
     /// tenant console cannot create, so apply neither adds nor removes it.
     fn is_foreign(&self, tuple: &(String, String, String)) -> bool {
-        let prefix = format!("{AGENT}:did:web:agentid.rs:");
+        let prefix = format!("{AGENT}:did:web:neutronid.ai:");
         [&tuple.0, &tuple.2].iter().any(|x| {
             x.strip_prefix(&prefix)
                 .is_some_and(|rest| rest.split(':').next() != Some(self.tenant.as_str()))
@@ -688,12 +688,12 @@ mod tests {
 
     #[test]
     fn credentials_go_only_over_https_or_loopback() {
-        assert!(require_safe_engine("https://auth.agentid.rs").is_ok());
+        assert!(require_safe_engine("https://auth.neutronid.ai").is_ok());
         assert!(require_safe_engine("http://127.0.0.1:8084").is_ok());
         assert!(require_safe_engine("http://192.0.2.10:8084").is_err());
         assert!(require_safe_engine("http://127.0.0.1.evil.test").is_err());
         assert!(require_safe_engine("http://localhost:80@evil.test/").is_err());
-        assert!(require_safe_engine("https://user:pw@auth.agentid.rs").is_err());
+        assert!(require_safe_engine("https://user:pw@auth.neutronid.ai").is_err());
     }
 
     #[test]
@@ -704,8 +704,8 @@ mod tests {
     #[test]
     fn grants_across_tenants_are_left_alone() {
         let p = policy();
-        let listed = json!({"grants": [{"object": "agentid_agent:did:web:agentid.rs:usr_OTHER:x",
-            "relation": "message_send", "subject": "agentid_agent:did:web:agentid.rs:usr_T:slugA"}]});
+        let listed = json!({"grants": [{"object": "agentid_agent:did:web:neutronid.ai:usr_OTHER:x",
+            "relation": "message_send", "subject": "agentid_agent:did:web:neutronid.ai:usr_T:slugA"}]});
         let (add, del) = plan_grants(&listed, &p, "o").unwrap();
         assert!(del.is_empty());
         assert_eq!(add.len(), 2);
@@ -720,13 +720,13 @@ mod tests {
                 "grants": [{"objects": ["a"], "subjects": [subject]}]}),
             )
         };
-        assert!(mk("did:web:agentid.rs:other:peg").is_err());
-        let ok = mk("did:web:agentid.rs:t:peg").unwrap();
+        assert!(mk("did:web:neutronid.ai:other:peg").is_err());
+        let ok = mk("did:web:neutronid.ai:t:peg").unwrap();
         assert!(
             ok.desired_grants()
                 .unwrap()
                 .iter()
-                .any(|t| t.2 == "agentid_agent:did:web:agentid.rs:t:peg")
+                .any(|t| t.2 == "agentid_agent:did:web:neutronid.ai:t:peg")
         );
     }
 
@@ -734,7 +734,7 @@ mod tests {
     fn grants_and_missing_group_are_planned_and_stale_ones_removed() {
         let p = policy();
         let listed = json!({"grants": [
-            {"object": "agentid_agent:did:web:agentid.rs:usr_T:slugA", "relation": "message_send", "subject": "agentid_agent:old"},
+            {"object": "agentid_agent:did:web:neutronid.ai:usr_T:slugA", "relation": "message_send", "subject": "agentid_agent:old"},
             {"object": "x", "relation": "other", "subject": "y"},
         ]});
         let (add, del) = plan_grants(&listed, &p, "o").unwrap();
@@ -744,7 +744,7 @@ mod tests {
         let (gadd, gdel) = plan_groups(&json!({"groups": []}), &p, "o").unwrap();
         assert_eq!(gadd.len(), 3);
         assert!(gdel.is_empty());
-        let have = json!({"groups": [{"slug": "lab", "members": ["agentid_agent:did:web:agentid.rs:usr_T:slugA", "agentid_agent:gone"]}]});
+        let have = json!({"groups": [{"slug": "lab", "members": ["agentid_agent:did:web:neutronid.ai:usr_T:slugA", "agentid_agent:gone"]}]});
         let (gadd, gdel) = plan_groups(&have, &p, "o").unwrap();
         assert_eq!((gadd.len(), gdel.len()), (1, 1));
     }

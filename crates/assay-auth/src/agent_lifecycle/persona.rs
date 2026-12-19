@@ -21,7 +21,7 @@ use crate::store::lifecycle::{
 };
 use crate::store::{AgentIdentityStore, AgentInstance};
 
-pub const PERSONA_EXTENSION_URI: &str = "https://agentid.rs/ext/persona/v1";
+pub const PERSONA_EXTENSION_URI: &str = "https://neutronid.ai/ext/persona/v1";
 pub const PRONOUNS: [&str; 4] = ["he/him", "she/her", "it/its", "they/them"];
 pub const MAX_ICON_BYTES: usize = 16 * 1024;
 const MAX_TEXT: usize = 64;

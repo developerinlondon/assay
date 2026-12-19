@@ -58,7 +58,7 @@ pub(super) async fn upload(ctx: &MailCtx, me: &Principal, args: Value) -> Outcom
 }
 
 /// S3 blobs never go inline: their content row is a zero-length
-/// placeholder. They answer with the AgentID URL and a presigned GET.
+/// placeholder. They answer with the NeutronID URL and a presigned GET.
 pub(super) async fn download(ctx: &MailCtx, me: &Principal, args: Value) -> Outcome {
     use crate::files::download::{Download, authorize};
     let a: DownloadArgs = parse(args)?;

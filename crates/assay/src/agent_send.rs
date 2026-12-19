@@ -146,10 +146,10 @@ mod tests {
     fn args() -> SendArgs {
         SendArgs {
             engine_url: String::new(),
-            publisher_url: "https://agentid.rs/".into(),
+            publisher_url: "https://neutronid.ai/".into(),
             did: String::new(),
             private_key: String::new(),
-            to_did: "did:web:agentid.rs:usr_a:abc".into(),
+            to_did: "did:web:neutronid.ai:usr_a:abc".into(),
             text: "hi".into(),
             task_id: None,
             context_id: None,
@@ -162,10 +162,10 @@ mod tests {
     #[test]
     fn the_endpoint_comes_from_the_recipient_did() {
         assert_eq!(
-            a2a_url("https://agentid.rs/", "did:web:agentid.rs:usr_a:abc").unwrap(),
-            "https://agentid.rs/usr_a/abc/a2a"
+            a2a_url("https://neutronid.ai/", "did:web:neutronid.ai:usr_a:abc").unwrap(),
+            "https://neutronid.ai/usr_a/abc/a2a"
         );
-        assert!(a2a_url("https://x", "did:web:agentid.rs").is_err());
+        assert!(a2a_url("https://x", "did:web:neutronid.ai").is_err());
         assert!(a2a_url("https://x", "colossus").is_err());
     }
 

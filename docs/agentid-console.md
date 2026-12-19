@@ -1,4 +1,4 @@
-# AgentID tenant console API
+# NeutronID tenant console API
 
 Tenant-scoped routes for an owner's console, mounted under `/api/v1/engine/auth` (owner mail view
 under `/api/v1/engine/messages`). Every route acts in one tenant and never reads or writes another.

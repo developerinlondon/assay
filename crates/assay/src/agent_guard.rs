@@ -38,14 +38,14 @@ impl Kind {
     }
 }
 
-/// Only the engine may set `agentid.rs/taskState` on a forwarded message; the
+/// Only the engine may set `neutronid.ai/taskState` on a forwarded message; the
 /// serve loop reads the state from the inbox listing otherwise. Do not remove
 /// that lookup because this branch looks unused today.
 pub fn classify(message: &Value) -> Kind {
     if message["role"] != "ROLE_AGENT" {
         return Kind::Request;
     }
-    match message["metadata"]["agentid.rs/taskState"].as_str() {
+    match message["metadata"]["neutronid.ai/taskState"].as_str() {
         Some("input_required") | Some("TASK_STATE_INPUT_REQUIRED") => Kind::Question,
         _ => Kind::Response,
     }
@@ -81,7 +81,7 @@ mod tests {
     fn msg(role: &str, state: Option<&str>) -> Value {
         let mut m = json!({ "role": role, "metadata": {} });
         if let Some(s) = state {
-            m["metadata"]["agentid.rs/taskState"] = json!(s);
+            m["metadata"]["neutronid.ai/taskState"] = json!(s);
         }
         m
     }

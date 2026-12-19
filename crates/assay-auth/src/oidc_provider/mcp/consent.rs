@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use subtle::ConstantTimeEq;
 
 use super::grant::{AgentChoice, BindError, ConnectableAgent, resolve_scopes};
-use super::pages::{Icon, document, icon, identicon, short_did};
+use super::pages::{Icon, document_at, icon, identicon, short_did};
 use super::{audit, lookup_client, mcp};
 use crate::ctx::AuthCtx;
 use crate::oidc_provider::OidcProviderConfig;
@@ -197,9 +197,9 @@ fn permissions(scopes: &[String]) -> String {
         .iter()
         .map(|s| {
             let (ic, title, desc) = match s.as_str() {
-                "mail" => (
+                "messages" => (
                     Icon::Mail,
-                    "Read and send mail",
+                    "Read and send messages",
                     "List, read, search and send messages as the agent you choose below.",
                 ),
                 "grants" => (
@@ -272,8 +272,8 @@ fn transfer_option(a: &ConnectableAgent, unconfirmed: bool) -> String {
         String::new()
     };
     format!(
-        r#"<div class="xrow">{opt}<div class="xwarn" role="alert"><p>{warn}<span><b>This transfers custody.</b> AgentID takes over {name} and revokes every key it holds today. Anything signing in as {name} with an old key stops working. Its DID, profile and grants stay the same. This cannot be undone.</span></p>{error}
-<label class="ck"><input type="checkbox" name="confirm_transfer" value="{id}"><span>I understand. Transfer {name} to AgentID.</span></label></div></div>"#,
+        r#"<div class="xrow">{opt}<div class="xwarn" role="alert"><p>{warn}<span><b>This transfers custody.</b> NeutronID takes over {name} and revokes every key it holds today. Anything signing in as {name} with an old key stops working. Its DID, profile and grants stay the same. This cannot be undone.</span></p>{error}
+<label class="ck"><input type="checkbox" name="confirm_transfer" value="{id}"><span>I understand. Transfer {name} to NeutronID.</span></label></div></div>"#,
         opt = agent_option(a, unconfirmed, false),
         warn = icon(Icon::Warn),
         id = esc(&a.instance.id),
@@ -317,7 +317,7 @@ fn picker(view: &ConsentView<'_>) -> String {
         new_checked = if picked.is_none() { " checked" } else { "" },
         plus = icon(Icon::Plus),
         managed = group(
-            "Managed by AgentID",
+            "Managed by NeutronID",
             "Connects directly. Nothing changes for the agent.",
             &managed,
             "list"
@@ -325,9 +325,9 @@ fn picker(view: &ConsentView<'_>) -> String {
         keyed = group(
             "Agents that hold their own keys",
             if view.user_code.is_some() {
-                "Moving one to AgentID needs the browser sign-in flow."
+                "Moving one to NeutronID needs the browser sign-in flow."
             } else {
-                "Connecting one moves its keys to AgentID."
+                "Connecting one moves its keys to NeutronID."
             },
             &keyed,
             "keyed"
@@ -353,7 +353,7 @@ pub fn render(view: &ConsentView<'_>) -> String {
 <form method="post" action="{action}" autocomplete="off"><input type="hidden" name="csrf_token" value="{csrf}">{hidden}
 {perms}{picker}
 <div class="actions"><div class="btns"><button class="btn btn-p" type="submit" name="decision" value="allow">{check}Approve and connect</button><button class="btn" type="submit" name="decision" value="deny">Deny</button></div>
-<p class="after">{info}<span><b>You can disconnect this any time</b> by revoking the agent in your AgentID console.</span></p></div></form></div>
+<p class="after">{info}<span><b>You can disconnect this any time</b> by revoking the agent in your NeutronID console.</span></p></div></form></div>
 <p class="issuer">Issued by {issuer}</p>"#,
         header = header(view),
         facts = facts(view),
@@ -365,8 +365,9 @@ pub fn render(view: &ConsentView<'_>) -> String {
         info = icon(Icon::Info),
         issuer = esc(view.issuer),
     );
-    document(
+    document_at(
         &format!("Connect {}", view.client.name),
+        view.issuer,
         view.owner,
         true,
         &body,
@@ -686,8 +687,8 @@ mod tests {
             form_action: "https://i.example/authorize/agent",
             client: &c,
             redirect_uri: Some("https://evil.example/cb"),
-            scopes: &["mail".to_string()],
-            resource: "https://agentid.rs/mcp",
+            scopes: &["messages".to_string()],
+            resource: "https://neutronid.ai/mcp",
             resource_name: None,
             csrf_token: "tok",
             hidden: &[],
@@ -761,7 +762,7 @@ mod tests {
             client: &c,
             redirect_uri: None,
             scopes: &[],
-            resource: "https://agentid.rs/mcp",
+            resource: "https://neutronid.ai/mcp",
             resource_name: None,
             csrf_token: "tok",
             hidden: &[],

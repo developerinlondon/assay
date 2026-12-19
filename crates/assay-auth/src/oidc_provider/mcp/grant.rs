@@ -105,7 +105,7 @@ impl std::fmt::Display for BindError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unconfirmed { .. } => f.write_str(
-                "connecting this agent moves its key to AgentID and revokes the keys it holds \
+                "connecting this agent moves its key to NeutronID and revokes the keys it holds \
                  today; tick the confirmation to continue",
             ),
             Self::Refused(m) => f.write_str(m),
@@ -552,6 +552,9 @@ pub fn verify_mcp_access_token(
     if claims.token_use != TOKEN_USE_ACCESS || !is_agent_subject(&claims.sub) {
         return Err("not an MCP access token");
     }
+    if crate::store::is_legacy_did(&claims.sub) {
+        return Err("agent DID is from the retired domain");
+    }
     Ok(claims)
 }
 
@@ -630,7 +633,7 @@ mod tests {
 
     fn provider() -> McpProvider {
         McpProvider::new(
-            McpConfig::new("https://agentid.rs/mcp"),
+            McpConfig::new("https://neutronid.ai/mcp"),
             Arc::new(crate::oidc_provider::mcp::tests::NoStore),
         )
     }
@@ -639,7 +642,7 @@ mod tests {
     fn storage_scopes_are_never_minted_into_mcp_tokens() {
         let mut p = provider();
         p.config.scopes.push("storage:write".into());
-        assert!(resolve_scopes("mail storage:read", &p).is_err());
+        assert!(resolve_scopes("messages storage:read", &p).is_err());
         assert!(resolve_scopes("storage:write", &p).is_err());
         let all = resolve_scopes("", &p).unwrap();
         assert!(all.iter().all(|s| !s.starts_with("storage:")), "{all:?}");
@@ -648,13 +651,19 @@ mod tests {
     #[test]
     fn scopes_drop_identity_and_default_to_resource_scopes() {
         let p = provider();
-        assert_eq!(resolve_scopes("", &p).unwrap(), vec!["mail"]);
-        assert_eq!(resolve_scopes("openid profile", &p).unwrap(), vec!["mail"]);
+        assert_eq!(resolve_scopes("", &p).unwrap(), vec!["messages"]);
+        assert_eq!(
+            resolve_scopes("openid profile", &p).unwrap(),
+            vec!["messages"]
+        );
         assert_eq!(
             resolve_scopes("offline_access", &p).unwrap(),
-            vec!["mail", "offline_access"]
+            vec!["messages", "offline_access"]
         );
-        assert_eq!(resolve_scopes("mail mail", &p).unwrap(), vec!["mail"]);
+        assert_eq!(
+            resolve_scopes("messages messages", &p).unwrap(),
+            vec!["messages"]
+        );
         assert!(resolve_scopes("admin", &p).is_err());
     }
 
@@ -666,7 +675,7 @@ mod tests {
             tenant_id: "usr_t".into(),
             slug: "s".into(),
             display_name: "A".into(),
-            did: "did:web:agentid.rs:usr_t:s".into(),
+            did: "did:web:neutronid.ai:usr_t:s".into(),
             public_key: String::new(),
             status: "active".into(),
             card_signature: None,
@@ -698,8 +707,8 @@ mod tests {
 
     fn jwt() -> crate::jwt::JwtConfig {
         let cfg = crate::jwt::JwtConfig::new(
-            "https://auth.agentid.rs/auth".to_string(),
-            vec!["https://auth.agentid.rs/auth".to_string()],
+            "https://auth.neutronid.ai/auth".to_string(),
+            vec!["https://auth.neutronid.ai/auth".to_string()],
         );
         cfg.set_active(
             crate::jwt::generate_ephemeral_ed25519("k").unwrap(),
@@ -711,14 +720,14 @@ mod tests {
     fn claims(aud: &str, sub: &str, token_use: &str) -> McpAccessClaims {
         let now = now_secs() as i64;
         McpAccessClaims {
-            iss: "https://auth.agentid.rs/auth".to_string(),
+            iss: "https://auth.neutronid.ai/auth".to_string(),
             sub: sub.to_string(),
             aud: aud.to_string(),
             client_id: "c".to_string(),
             tenant_id: "usr_a".to_string(),
             instance_id: "inst_a".to_string(),
             blueprint_id: "bp".to_string(),
-            scope: "mail".to_string(),
+            scope: "messages".to_string(),
             iat: now,
             exp: now + 900,
             jti: "j".to_string(),
@@ -729,26 +738,26 @@ mod tests {
     #[test]
     fn verifier_accepts_only_tokens_for_this_resource() {
         let j = jwt();
-        let did = "did:web:agentid.rs:usr_a:abc";
+        let did = "did:web:neutronid.ai:usr_a:abc";
         let good = j
-            .issue(&claims("https://agentid.rs/mcp", did, "access"))
+            .issue(&claims("https://neutronid.ai/mcp", did, "access"))
             .unwrap();
-        assert!(verify_mcp_access_token(&j, "https://agentid.rs/mcp", &good).is_ok());
+        assert!(verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &good).is_ok());
 
         let other_aud = j
             .issue(&claims("https://other.example/mcp", did, "access"))
             .unwrap();
         assert_eq!(
-            verify_mcp_access_token(&j, "https://agentid.rs/mcp", &other_aud),
+            verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &other_aud),
             Err("token audience is not this resource")
         );
         let user_sub = j
-            .issue(&claims("https://agentid.rs/mcp", "usr_a", "access"))
+            .issue(&claims("https://neutronid.ai/mcp", "usr_a", "access"))
             .unwrap();
-        assert!(verify_mcp_access_token(&j, "https://agentid.rs/mcp", &user_sub).is_err());
+        assert!(verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &user_sub).is_err());
         let id_use = j
-            .issue(&claims("https://agentid.rs/mcp", did, "id"))
+            .issue(&claims("https://neutronid.ai/mcp", did, "id"))
             .unwrap();
-        assert!(verify_mcp_access_token(&j, "https://agentid.rs/mcp", &id_use).is_err());
+        assert!(verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &id_use).is_err());
     }
 }

@@ -156,7 +156,7 @@ async fn the_mcp_token_needs_the_messages_or_mail_scope() {
     l.world
         .allow(&l.target, World::agent_subject(&l.sender.did))
         .await;
-    for scope in ["messages", "mail"] {
+    for scope in ["messages"] {
         let token = l.world.mint_mcp_token(&l.sender.did, &[scope]).await;
         let r = l.world.tool(&token, "whoami", json!({})).await;
         assert_eq!(r["isError"], false, "{scope}");

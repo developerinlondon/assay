@@ -19,7 +19,7 @@ pub const VERSION_NOT_SUPPORTED: i64 = -32009;
 
 const ERROR_INFO: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 const A2A_DOMAIN: &str = "a2a-protocol.org";
-const AGENTID_DOMAIN: &str = "agentid.rs";
+const AGENTID_DOMAIN: &str = "neutronid.ai";
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -92,7 +92,7 @@ impl RpcError {
         Self::new(INTERNAL_ERROR, "INTERNAL", "internal error")
     }
 
-    /// AgentID refusals, outside A2A's reserved range.
+    /// NeutronID refusals, outside A2A's reserved range.
     pub fn refused(reason: &'static str, message: impl Into<String>) -> Self {
         Self::new(REFUSED, reason, message)
     }

@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn agent_flow_does_not_require_openid() {
         let mut r = req();
-        r.scope = "mail".to_string();
+        r.scope = "messages".to_string();
         let c = confidential_client();
         assert!(matches!(
             validate(&r, &c),

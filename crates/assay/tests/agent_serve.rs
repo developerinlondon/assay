@@ -56,7 +56,7 @@ fn config(engine_url: &str, command: &[&str]) -> ServeConfig {
     ServeConfig {
         secret: SECRET.to_string(),
         engine_url: engine_url.to_string(),
-        did: "did:web:agentid.rs:usr_a:agent0000001".to_string(),
+        did: "did:web:neutronid.ai:usr_a:agent0000001".to_string(),
         private_key: assay::agentid::keygen().private_key,
         command: command.iter().map(|s| s.to_string()).collect(),
         concurrency: 1,
@@ -75,7 +75,7 @@ fn send_message(id: &str) -> Value {
         "params": { "message": {
             "messageId": id, "taskId": "T1", "contextId": "C1", "role": "ROLE_USER",
             "parts": [{ "text": "what is 2+2?" }],
-            "metadata": { "agentid.rs/messageId": id, "agentid.rs/sender": { "did": "did:web:x" } },
+            "metadata": { "neutronid.ai/messageId": id, "neutronid.ai/sender": { "did": "did:web:x" } },
         } },
     })
 }

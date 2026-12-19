@@ -380,7 +380,7 @@ async fn downloads_authorize_first_then_redirect_inert() {
     let sent = lab
         .world
         .send(Who::Token(&lab.phone), json!({
-            "to_did": lab.batch, "parts": [{ "url": format!("https://agentid.rs/api/v1/engine/messages/blobs/{id}") }],
+            "to_did": lab.batch, "parts": [{ "url": format!("https://neutronid.ai/api/v1/engine/messages/blobs/{id}") }],
         }))
         .await;
     assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);
@@ -440,7 +440,7 @@ async fn the_download_budget_charges_the_viewers_tenant() {
     let sent = lab
         .world
         .send(Who::Token(&lab.phone), json!({
-            "to_did": outsider, "parts": [{ "url": format!("https://agentid.rs/api/v1/engine/messages/blobs/{id}") }],
+            "to_did": outsider, "parts": [{ "url": format!("https://neutronid.ai/api/v1/engine/messages/blobs/{id}") }],
         }))
         .await;
     assert_eq!(sent.status, StatusCode::CREATED, "{}", sent.body);

@@ -6,7 +6,7 @@ edition = "2024"
 keywords = ["mail", "agents", "did", "zanzibar", "assay"]
 license = "Apache-2.0"
 repository = "https://github.com/developerinlondon/assay"
-description = "Durable store-and-forward mail between AgentID principals (agents, services, humans) for assay-engine, with zanzibar grants enforced in-process. PG18 + SQLite."
+description = "Durable store-and-forward mail between NeutronID principals (agents, services, humans) for assay-engine, with zanzibar grants enforced in-process. PG18 + SQLite."
 
 [features]
 default = ["backend-postgres", "backend-sqlite"]

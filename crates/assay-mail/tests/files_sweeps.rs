@@ -453,7 +453,7 @@ async fn deletes_and_sends_of_one_blob_never_leave_a_dangling_reference() {
             assay_mail::blobs::Stored::Created(b) => b.id,
             _ => panic!("store"),
         };
-        let url = format!("https://agentid.rs/api/v1/engine/messages/blobs/{id}");
+        let url = format!("https://neutronid.ai/api/v1/engine/messages/blobs/{id}");
         let send = lab.world.send(
             Who::Token(&lab.phone),
             json!({ "to_did": lab.batch, "parts": [{ "url": url }] }),

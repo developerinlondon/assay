@@ -8,7 +8,7 @@ use serde_json::json;
 use super::OrgChoice;
 use crate::oidc_provider::handlers::html_escape_simple as esc;
 use crate::oidc_provider::mcp::pages::{
-    Icon, Tone, document, icon, identicon, respond, short_did, status_card,
+    Icon, Tone, document_at, icon, identicon, respond, short_did, status_card,
 };
 
 pub(super) struct View<'a> {
@@ -89,8 +89,9 @@ fn no_orgs(v: &View<'_>) -> Response {
     );
     respond(
         StatusCode::FORBIDDEN,
-        document(
+        document_at(
             &format!("Sign in to {}", v.client_name),
+            v.issuer,
             v.owner,
             false,
             &card,
@@ -139,8 +140,9 @@ pub(super) fn html(v: &View<'_>) -> Response {
     );
     respond(
         StatusCode::OK,
-        document(
+        document_at(
             &format!("Sign in to {}", v.client_name),
+            v.issuer,
             v.owner,
             true,
             &body,

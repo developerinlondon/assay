@@ -57,7 +57,7 @@ pub fn doorbell(ctx: &MailCtx, job_id: &str, recipient: &str, stored: Option<&St
 }
 
 /// A2A `SendMessage` forwarding a stored message to the recipient's own
-/// server. Its `messageId` is the AgentID message id, unique across
+/// server. Its `messageId` is the NeutronID message id, unique across
 /// senders, so the recipient dedupes on one key and replies by it.
 pub fn forward(job_id: &str, stored: &Stored) -> Value {
     let mut message = render::message(stored);
@@ -83,10 +83,10 @@ pub fn forward_test(job_id: &str, recipient: &str) -> Value {
             "message": {
                 "messageId": job_id,
                 "role": "ROLE_USER",
-                "parts": [{ "text": "AgentID endpoint test" }],
+                "parts": [{ "text": "NeutronID endpoint test" }],
                 "metadata": {
-                    "agentid.rs/kind": "endpoint_test",
-                    "agentid.rs/recipient": recipient,
+                    "neutronid.ai/kind": "endpoint_test",
+                    "neutronid.ai/recipient": recipient,
                 },
             },
             "configuration": { "returnImmediately": true },

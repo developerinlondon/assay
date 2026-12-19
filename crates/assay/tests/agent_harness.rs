@@ -76,7 +76,7 @@ fn cfg(engine: &str, harness: Harness, store: &BindingStore, command: &[&str]) -
     ServeConfig {
         secret: SECRET.to_string(),
         engine_url: engine.to_string(),
-        did: "did:web:agentid.rs:usr_a:agent0000001".to_string(),
+        did: "did:web:neutronid.ai:usr_a:agent0000001".to_string(),
         private_key: assay::agentid::keygen().private_key,
         command: command.iter().map(|s| s.to_string()).collect(),
         concurrency: 1,
@@ -101,10 +101,10 @@ async fn deliver_as(
     role: &str,
     task_state: Option<&str>,
 ) {
-    let mut metadata = json!({ "agentid.rs/messageId": id,
-                               "agentid.rs/sender": { "did": "did:web:agentid.rs:usr_a:colossus" } });
+    let mut metadata = json!({ "neutronid.ai/messageId": id,
+                               "neutronid.ai/sender": { "did": "did:web:neutronid.ai:usr_a:colossus" } });
     if let Some(state) = task_state {
-        metadata["agentid.rs/taskState"] = json!(state);
+        metadata["neutronid.ai/taskState"] = json!(state);
     }
     let body = json!({
         "jsonrpc": "2.0", "id": "j", "method": "SendMessage",
@@ -159,9 +159,9 @@ async fn send_with_bind_records_the_thread_and_names_task_and_context() {
     let out = send(SendArgs {
         engine_url: url.clone(),
         publisher_url: url.clone(),
-        did: "did:web:agentid.rs:usr_a:eda".into(),
+        did: "did:web:neutronid.ai:usr_a:eda".into(),
         private_key: assay::agentid::keygen().private_key,
-        to_did: "did:web:agentid.rs:usr_a:colossus".into(),
+        to_did: "did:web:neutronid.ai:usr_a:colossus".into(),
         text: "hello".into(),
         task_id: Some("T-PARENT".into()),
         context_id: None,
@@ -218,8 +218,8 @@ async fn openbot_reply_in_a_bound_conversation_wakes_that_threads_wait() {
     let payload: Value = serde_json::from_str(bound["payload"].as_str().unwrap()).unwrap();
     assert_eq!(payload["contextId"], CTX);
     assert_eq!(payload["taskId"], "T-IN");
-    assert_eq!(payload["agent"], "did:web:agentid.rs:usr_a:colossus");
-    assert_eq!(payload["why"], "AgentID message M1");
+    assert_eq!(payload["agent"], "did:web:neutronid.ai:usr_a:colossus");
+    assert_eq!(payload["why"], "NeutronID message M1");
     assert!(
         payload["request"]
             .as_str()
@@ -639,7 +639,7 @@ async fn a_binding_made_for_another_peer_is_not_used() {
             "codex",
             "sess-theirs",
             assay::agentid::now_secs(),
-            Some("did:web:agentid.rs:usr_a:someone-else"),
+            Some("did:web:neutronid.ai:usr_a:someone-else"),
         )
         .unwrap();
     let harness = Harness::from_spec("codex", &[("program".into(), codex)]).unwrap();
@@ -749,9 +749,9 @@ fn send_args_in_task(engine: &str, state: &std::path::Path) -> SendArgs {
     SendArgs {
         engine_url: engine.into(),
         publisher_url: engine.into(),
-        did: "did:web:agentid.rs:usr_a:eda".into(),
+        did: "did:web:neutronid.ai:usr_a:eda".into(),
         private_key: assay::agentid::keygen().private_key,
-        to_did: "did:web:agentid.rs:usr_a:colossus".into(),
+        to_did: "did:web:neutronid.ai:usr_a:colossus".into(),
         text: "done".into(),
         task_id: Some("T-IN".into()),
         context_id: None,

@@ -76,14 +76,14 @@ pub async fn record_sign_in(
         .collect::<Vec<_>>()
         .join(" on ");
     let body = format!(
-        "Your AgentID account signed in with {method}{}.\n\nIf this was not you, sign out every session under Account in the AgentID console.",
+        "Your NeutronID account signed in with {method}{}.\n\nIf this was not you, sign out every session under Account in the NeutronID console.",
         if from.is_empty() {
             String::new()
         } else {
             format!(" from {from}")
         }
     );
-    super::notify::user_event(ctx, user_id, "new_sign_in", "AgentID: new sign-in", &body).await;
+    super::notify::user_event(ctx, user_id, "new_sign_in", "NeutronID: new sign-in", &body).await;
 }
 
 #[cfg(test)]

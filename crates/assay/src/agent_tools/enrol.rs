@@ -1,5 +1,5 @@
 //! `assay agent enrol`: enrol a desktop agent (Claude Desktop, Codex app, ...)
-//! with AgentID. The private key is generated on, and never leaves, the
+//! with NeutronID. The private key is generated on, and never leaves, the
 //! desktop. `keygen` writes a pending key file and prints the public key for
 //! the tenant owner to register; `finish` checks the published DID document,
 //! signs the agent card and proves a token exchange; `token` prints a fresh
@@ -50,7 +50,7 @@ impl Env {
 }
 
 pub fn default_key_dir() -> PathBuf {
-    expand_home("~/.config/agentid/keys")
+    expand_home("~/.config/neutronid/keys")
 }
 
 fn write_private(path: &Path, doc: &Value) -> Result<(), String> {
@@ -93,11 +93,11 @@ pub fn run_keygen(env: &Env, name: &str) -> Result<Value, String> {
     Ok(json!({"name": name, "public_key": pair.public_key, "key_file": path}))
 }
 
-/// The tenant and slug of `did:web:agentid.rs:<tenant>:<slug>`.
+/// The tenant and slug of `did:web:neutronid.ai:<tenant>:<slug>`.
 fn parse_did(did: &str) -> Result<(String, String), String> {
     match did.split(':').collect::<Vec<_>>().as_slice() {
-        ["did", "web", "agentid.rs", tenant, slug] => Ok((tenant.to_string(), slug.to_string())),
-        _ => Err("expected did:web:agentid.rs:<tenant>:<slug>".into()),
+        ["did", "web", "neutronid.ai", tenant, slug] => Ok((tenant.to_string(), slug.to_string())),
+        _ => Err("expected did:web:neutronid.ai:<tenant>:<slug>".into()),
     }
 }
 
@@ -197,14 +197,14 @@ mod tests {
         assert!(run_keygen(&env(&dir), "wolverine").is_err());
         assert!(run_keygen(&env(&dir), "../x").is_err());
         let e = env(&dir);
-        assert!(e.key_for("did:web:agentid.rs:t:../x").is_err());
-        assert!(e.key_for("did:web:agentid.rs:t:s1").is_ok());
+        assert!(e.key_for("did:web:neutronid.ai:t:../x").is_err());
+        assert!(e.key_for("did:web:neutronid.ai:t:s1").is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn did_and_document_checks() {
-        assert!(parse_did("did:web:agentid.rs:t:s").is_ok());
+        assert!(parse_did("did:web:neutronid.ai:t:s").is_ok());
         assert!(parse_did("did:web:other.test:t:s").is_err());
         let doc = json!({"id": "d", "verificationMethod": [{"publicKeyJwk": {"x": "KEY"}}]});
         assert!(document_carries(&doc, "d", "KEY"));
@@ -221,7 +221,7 @@ mod tests {
         let mut key = load(&file).unwrap();
         key["public_key"] = json!("AAAA");
         std::fs::write(&file, key.to_string()).unwrap();
-        let err = run_finish(&e, "bad", "did:web:agentid.rs:t:s")
+        let err = run_finish(&e, "bad", "did:web:neutronid.ai:t:s")
             .await
             .unwrap_err();
         assert!(err.contains("does not match the seed"), "{err}");

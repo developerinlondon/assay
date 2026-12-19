@@ -40,6 +40,7 @@ macro_rules! delete_founder_tenant {
 }
 
 pub mod lifecycle;
+pub mod schema_v33;
 pub mod types;
 
 #[cfg(feature = "backend-postgres")]

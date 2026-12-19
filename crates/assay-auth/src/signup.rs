@@ -188,9 +188,9 @@ pub fn render_invite(mail: &InviteMail<'_>) -> RenderedInvite {
         .map(|n| format!("Their note:\n{n}\n\n"))
         .unwrap_or_default();
     let text = format!(
-        "{inviter} invited you to AgentID.\n\n{note_text}\
+        "{inviter} invited you to NeutronID.\n\n{note_text}\
          Your invite code: {code}\n{expiry}\n\n\
-         Create your AgentID Org:\n{url}\n\n\
+         Create your NeutronID Org:\n{url}\n\n\
          What you get: your own Org and account, each with its own DID; \
          agents you register under your Org; Peg, already subscribed.\n\n\
          You received this because {inviter} entered your address. If you did not \
@@ -219,14 +219,14 @@ pub fn render_invite(mail: &InviteMail<'_>) -> RenderedInvite {
          <div class=\"card\" style=\"max-width:520px;margin:0 auto;padding:28px;\
          background:#fff;border-radius:12px\">\
          <div style=\"font-size:20px;font-weight:700\">agentid<span style=\"opacity:.6\">.rs</span></div>\
-         <p style=\"font-size:16px\"><b>{inviter}</b> invited you to AgentID.</p>{note_html}\
+         <p style=\"font-size:16px\"><b>{inviter}</b> invited you to NeutronID.</p>{note_html}\
          <div class=\"code\" style=\"text-align:center;padding:18px;margin:18px 0;border-radius:10px;\
          background:#f1f2fb\"><div style=\"font-size:12px;opacity:.7\">Your invite code</div>\
          <div style=\"font:700 22px ui-monospace,Menlo,monospace;letter-spacing:.06em;margin:6px 0\">{code}</div>\
          <div style=\"font-size:12px;opacity:.7\">{expiry}</div></div>\
          <p style=\"text-align:center\"><a href=\"{url}\" style=\"display:inline-block;padding:12px 22px;\
          background:#4f46e5;color:#fff;border-radius:8px;text-decoration:none;font-weight:600\">\
-         Create your AgentID Org</a></p>\
+         Create your NeutronID Org</a></p>\
          <p style=\"text-align:center;font-size:12px;opacity:.7\">{url_text}</p>\
          <h3 style=\"font-size:14px\">What you get</h3>\
          <ul style=\"padding-left:18px;font-size:14px;line-height:1.6\">\
@@ -243,7 +243,7 @@ pub fn render_invite(mail: &InviteMail<'_>) -> RenderedInvite {
         url_text = escape(mail.signup_url),
     );
     RenderedInvite {
-        subject: format!("{} invited you to create your AgentID Org", mail.inviter),
+        subject: format!("{} invited you to create your NeutronID Org", mail.inviter),
         text,
         html,
     }
@@ -259,7 +259,7 @@ mod tests {
             inviter,
             org: "Org",
             code: "INV-7QK2-M9XD-4TFA",
-            signup_url: "https://agentid.rs/signup?code=INV-7QK2-M9XD-4TFA",
+            signup_url: "https://neutronid.ai/signup?code=INV-7QK2-M9XD-4TFA",
             note,
             expires_at: Some(1_798_675_200.0),
         }
@@ -268,11 +268,11 @@ mod tests {
     #[test]
     fn the_email_carries_inviter_code_link_note_and_expiry() {
         let r = render_invite(&mail("Nayeem", Some("Say hi when you are in.")));
-        assert_eq!(r.subject, "Nayeem invited you to create your AgentID Org");
+        assert_eq!(r.subject, "Nayeem invited you to create your NeutronID Org");
         for part in [&r.text, &r.html] {
             assert!(part.contains("Nayeem"));
             assert!(part.contains("INV-7QK2-M9XD-4TFA"));
-            assert!(part.contains("https://agentid.rs/signup?code=INV-7QK2-M9XD-4TFA"));
+            assert!(part.contains("https://neutronid.ai/signup?code=INV-7QK2-M9XD-4TFA"));
             assert!(part.contains("Say hi when you are in."));
             assert!(part.contains("Expires 31 Dec 2026"), "{part}");
         }

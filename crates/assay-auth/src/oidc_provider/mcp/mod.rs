@@ -42,7 +42,7 @@ pub const OFFLINE_ACCESS: &str = "offline_access";
 
 #[derive(Clone, Debug)]
 pub struct McpConfig {
-    /// Canonical URI of the protected MCP resource, e.g. `https://agentid.rs/mcp`.
+    /// Canonical URI of the protected MCP resource, e.g. `https://neutronid.ai/mcp`.
     pub resource: String,
     pub resource_name: Option<String>,
     pub scopes: Vec<String>,
@@ -68,7 +68,7 @@ impl McpConfig {
         Self {
             resource: resource.into(),
             resource_name: None,
-            scopes: vec!["mail".to_string()],
+            scopes: vec!["messages".to_string()],
             access_token_ttl_secs: 900,
             dcr_enabled: true,
             cimd_enabled: true,
@@ -411,29 +411,35 @@ mod tests {
     #[test]
     fn canonical_resource_normalises_case_and_bare_origin_slash() {
         assert_eq!(
-            canonical_resource("HTTPS://AgentID.rs/mcp").as_deref(),
-            Some("https://agentid.rs/mcp")
+            canonical_resource("HTTPS://NeutronID.ai/mcp").as_deref(),
+            Some("https://neutronid.ai/mcp")
         );
         assert_eq!(
-            canonical_resource("https://agentid.rs/").as_deref(),
-            Some("https://agentid.rs")
+            canonical_resource("https://neutronid.ai/").as_deref(),
+            Some("https://neutronid.ai")
         );
-        assert_eq!(canonical_resource("https://agentid.rs/mcp#x"), None);
-        assert_eq!(canonical_resource("agentid.rs/mcp"), None);
+        assert_eq!(canonical_resource("https://neutronid.ai/mcp#x"), None);
+        assert_eq!(canonical_resource("neutronid.ai/mcp"), None);
     }
 
     #[test]
     fn resource_match_rejects_other_paths_and_hosts() {
-        let p = McpProvider::new(McpConfig::new("https://agentid.rs/mcp"), Arc::new(NoStore));
-        assert!(p.is_resource("https://AGENTID.rs/mcp"));
-        assert!(!p.is_resource("https://agentid.rs/mcp/"));
-        assert!(!p.is_resource("https://agentid.rs/other"));
+        let p = McpProvider::new(
+            McpConfig::new("https://neutronid.ai/mcp"),
+            Arc::new(NoStore),
+        );
+        assert!(p.is_resource("https://NEUTRONID.ai/mcp"));
+        assert!(!p.is_resource("https://neutronid.ai/mcp/"));
+        assert!(!p.is_resource("https://neutronid.ai/other"));
         assert!(!p.is_resource("https://evil.example/mcp"));
     }
 
     #[test]
     fn client_key_trusts_only_the_configured_header_and_groups_ipv6_by_64() {
-        let mut p = McpProvider::new(McpConfig::new("https://agentid.rs/mcp"), Arc::new(NoStore));
+        let mut p = McpProvider::new(
+            McpConfig::new("https://neutronid.ai/mcp"),
+            Arc::new(NoStore),
+        );
         let mut h = HeaderMap::new();
         h.insert("cf-connecting-ip", "2001:db8:1:2:aaaa::1".parse().unwrap());
         h.insert("x-forwarded-for", "9.9.9.9".parse().unwrap());
@@ -453,7 +459,10 @@ mod tests {
 
     #[test]
     fn forwarded_list_uses_the_entry_the_trusted_proxy_appended() {
-        let mut p = McpProvider::new(McpConfig::new("https://agentid.rs/mcp"), Arc::new(NoStore));
+        let mut p = McpProvider::new(
+            McpConfig::new("https://neutronid.ai/mcp"),
+            Arc::new(NoStore),
+        );
         p.config.client_ip_header = Some("x-forwarded-for".to_string());
         p.config.trusted_proxies = vec!["10.0.0.1/32".to_string()];
         let mut h = HeaderMap::new();
@@ -464,7 +473,10 @@ mod tests {
 
     #[test]
     fn a_forged_earlier_header_line_is_ignored() {
-        let mut p = McpProvider::new(McpConfig::new("https://agentid.rs/mcp"), Arc::new(NoStore));
+        let mut p = McpProvider::new(
+            McpConfig::new("https://neutronid.ai/mcp"),
+            Arc::new(NoStore),
+        );
         p.config.client_ip_header = Some("x-forwarded-for".to_string());
         p.config.trusted_proxies = vec!["10.0.0.1/32".to_string()];
         let peer = PeerIp(Some("10.0.0.1".parse().unwrap()));
@@ -478,7 +490,10 @@ mod tests {
 
     #[test]
     fn ipv4_mapped_peers_key_by_their_ipv4_address() {
-        let p = McpProvider::new(McpConfig::new("https://agentid.rs/mcp"), Arc::new(NoStore));
+        let p = McpProvider::new(
+            McpConfig::new("https://neutronid.ai/mcp"),
+            Arc::new(NoStore),
+        );
         let h = HeaderMap::new();
         let a = PeerIp(Some("::ffff:198.51.100.1".parse().unwrap()));
         let b = PeerIp(Some("::ffff:198.51.100.2".parse().unwrap()));

@@ -664,7 +664,7 @@ mod smtp_tests {
                 inviter: "Nayeem",
                 org: "Org",
                 code: "INV-7QK2-M9XD-4TFA",
-                signup_url: "https://agentid.rs/signup?code=INV-7QK2-M9XD-4TFA",
+                signup_url: "https://neutronid.ai/signup?code=INV-7QK2-M9XD-4TFA",
                 note: None,
                 expires_at: None,
             })
@@ -672,7 +672,7 @@ mod smtp_tests {
         let formatted = String::from_utf8(message.formatted()).unwrap();
         assert!(formatted.contains("From: \"Example Auth\" <noreply@example.com>"));
         assert!(formatted.contains("To: sam@example.com"));
-        assert!(formatted.contains("Subject: Nayeem invited you to create your AgentID Org"));
+        assert!(formatted.contains("Subject: Nayeem invited you to create your NeutronID Org"));
         assert!(formatted.contains("multipart/alternative"));
     }
 

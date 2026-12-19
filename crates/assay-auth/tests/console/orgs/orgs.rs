@@ -90,7 +90,7 @@ async fn creator_owns_each_of_several_orgs(pg: bool) {
     let a = r.body["id"].as_str().unwrap().to_string();
     assert!(a.starts_with("org_"), "{a}");
     assert_eq!(r.body["role"], "owner");
-    assert_eq!(r.body["did"], format!("did:web:agentid.rs:{a}"));
+    assert_eq!(r.body["did"], format!("did:web:neutronid.ai:{a}"));
     assert_eq!(r.body["member_count"], 1);
     let caps = r.body["capabilities"].as_array().unwrap();
     for cap in ["org.rename", "org.delete", "agent.add", "human.invite"] {
@@ -536,7 +536,7 @@ async fn migrating_a_pre_orgs_database_twice_backfills_founders_once(pg: bool) {
     assert_eq!(
         l.texts("SELECT did FROM auth.tenants WHERE tenant_id = ?", &[OWNER])
             .await,
-        [format!("did:web:agentid.rs:{OWNER}")]
+        [format!("did:web:neutronid.ai:{OWNER}")]
     );
     assert_eq!(
         l.texts("SELECT CAST(COUNT(*) AS TEXT) FROM auth.tenants", &[])
@@ -592,12 +592,12 @@ async fn an_agent_lives_under_an_org_and_the_org_did_resolves() {
     assert_eq!(inst.status, StatusCode::CREATED, "{:?}", inst.body);
     let did = inst.body["did"].as_str().unwrap();
     assert!(
-        did.starts_with(&format!("did:web:agentid.rs:{org}:")),
+        did.starts_with(&format!("did:web:neutronid.ai:{org}:")),
         "{did}"
     );
     assert_eq!(find(&orgs(&l, OWNER, None).await, &org)["agent_count"], 1);
 
-    let did = format!("did:web:agentid.rs:{org}");
+    let did = format!("did:web:neutronid.ai:{org}");
     assert_eq!(super::org_screens::did_document(&l, &did).await["id"], did);
 }
 
@@ -626,7 +626,7 @@ async fn naming_the_personal_org_takes_its_owner_and_records_its_did() {
     assert_eq!(row.get::<String, _>("name"), "Harbour Co");
     assert_eq!(
         row.get::<Option<String>, _>("did"),
-        Some(format!("did:web:agentid.rs:{OWNER}"))
+        Some(format!("did:web:neutronid.ai:{OWNER}"))
     );
 
     join_org(&l, OWNER, OWNER, THIRD, "member").await;

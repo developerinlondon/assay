@@ -152,8 +152,8 @@ async fn an_uploaded_file_reaches_the_recipient_intact_and_inert() {
         )
         .await;
     let part = &read.body["parts"][1];
-    assert_eq!(part["metadata"]["agentid.rs/sha256"], blob["sha256"]);
-    assert_eq!(part["metadata"]["agentid.rs/size"], html.len());
+    assert_eq!(part["metadata"]["neutronid.ai/sha256"], blob["sha256"]);
+    assert_eq!(part["metadata"]["neutronid.ai/size"], html.len());
     assert_eq!(
         l.download(&l.eve, id).await.status,
         StatusCode::NOT_FOUND,
@@ -378,8 +378,8 @@ async fn a_part_url_on_another_origin_is_never_treated_as_our_file() {
         .await;
     let part = &read.body["parts"][0];
     assert_eq!(part["url"], lookalike.as_str());
-    assert_eq!(part["metadata"]["agentid.rs/trust"], "external_link");
-    assert!(part["metadata"].get("agentid.rs/blobId").is_none());
+    assert_eq!(part["metadata"]["neutronid.ai/trust"], "external_link");
+    assert!(part["metadata"].get("neutronid.ai/blobId").is_none());
     assert_eq!(
         l.download(&l.ada, id).await.status,
         StatusCode::NOT_FOUND,

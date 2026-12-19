@@ -15,7 +15,7 @@ use crate::ctx::AuthCtx;
 use crate::gate::{CallerSource, extract_caller};
 use crate::state::AdminApiKeys;
 use crate::store::lifecycle::EventQuery;
-use crate::store::{AgentIdentityStore, AgentInstance};
+use crate::store::{AgentIdentityStore, AgentInstance, is_legacy_did};
 
 pub(super) async fn owned_instance(
     store: &dyn AgentIdentityStore,
@@ -179,7 +179,7 @@ pub(super) async fn caller_tenant(
     if let Some(token) = crate::gate::bearer_token(headers)
         && let Some(jwt) = ctx.jwt.as_ref()
         && let Ok(data) = jwt.verify::<AgentTokenClaims>(token)
-        && is_agent_did(&data.claims.sub)
+        && (is_agent_did(&data.claims.sub) || is_legacy_did(&data.claims.sub))
     {
         return live_agent(ctx, &data.claims)
             .await?
@@ -302,7 +302,7 @@ pub async fn bearer_identity(
     let Ok(data) = jwt.verify::<AgentTokenClaims>(token) else {
         return Some(Err(unauthorized()));
     };
-    if !is_agent_did(&data.claims.sub) {
+    if !is_agent_did(&data.claims.sub) && !is_legacy_did(&data.claims.sub) {
         return Some(Ok(BearerIdentity::User(data.claims.sub)));
     }
     Some(agent_whoami(ctx, &data.claims).await)

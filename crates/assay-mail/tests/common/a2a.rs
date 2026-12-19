@@ -6,7 +6,7 @@ use super::{Reply, Who, World};
 
 pub fn path_for(did: &str) -> String {
     let rest = did
-        .strip_prefix("did:web:agentid.rs:")
+        .strip_prefix("did:web:neutronid.ai:")
         .expect("agentid DID");
     let (tenant, slug) = rest.split_once(':').expect("tenant:slug");
     format!("/{tenant}/{slug}/a2a")

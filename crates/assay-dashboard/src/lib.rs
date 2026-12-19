@@ -14,7 +14,7 @@ pub mod whitelabel;
 
 pub use auth_router::{
     console_router as auth_console_router, public_router as auth_public_router,
-    router as auth_router,
+    public_router_at as auth_public_router_at, router as auth_router,
 };
 pub use ctx::DashboardCtx;
 pub use engine_router::router as engine_router;

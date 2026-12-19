@@ -232,7 +232,7 @@ fn signup_link(ctx: &AuthCtx, code: &str) -> String {
     let base = ctx
         .signup_url
         .as_deref()
-        .unwrap_or("https://agentid.rs/signup");
+        .unwrap_or("https://neutronid.ai/signup");
     let sep = if base.contains('?') { '&' } else { '?' };
     format!("{base}{sep}code={code}")
 }

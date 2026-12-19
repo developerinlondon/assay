@@ -21,7 +21,7 @@ pub fn admin_actor(headers: &HeaderMap) -> String {
     )
 }
 
-/// Tenants a tuple names: the tenant segment of any AgentID DID, a tenant
+/// Tenants a tuple names: the tenant segment of any NeutronID DID, a tenant
 /// prefix of a group id, or a user subject.
 pub fn tuple_tenants(
     object_type: &str,
@@ -31,7 +31,7 @@ pub fn tuple_tenants(
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (kind, id) in [(object_type, object_id), (subject_type, subject_id)] {
-        let tenant = if let Some(rest) = id.strip_prefix("did:web:agentid.rs:") {
+        let tenant = if let Some(rest) = id.strip_prefix("did:web:neutronid.ai:") {
             rest.split(':').next().map(str::to_string)
         } else if kind == "user" {
             Some(id.to_string())

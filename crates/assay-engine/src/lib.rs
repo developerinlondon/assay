@@ -438,7 +438,7 @@ async fn ensure_agentid_namespaces(
         .await
         .map_err(|e| anyhow::anyhow!("agentid zanzibar namespaces: {e}"))?;
     if !defined.is_empty() {
-        tracing::info!(?defined, "defined missing AgentID zanzibar namespaces");
+        tracing::info!(?defined, "defined missing NeutronID zanzibar namespaces");
     }
     Ok(())
 }
@@ -459,6 +459,10 @@ async fn build_auth_ctx_pg(
     let users = PostgresUserStore::new(pool.clone()).into_dyn();
     let sessions = PostgresSessionStore::new(pool.clone()).into_dyn();
     cfg.auth.login.validate()?;
+    #[cfg(feature = "auth-oidc-provider")]
+    if cfg.auth.oidc_provider.enabled {
+        validate_oidc_mount(cfg)?;
+    }
     let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions).with_login_guard(
         cfg.auth.login.to_guard(
             cfg.auth
@@ -615,6 +619,10 @@ async fn build_auth_ctx_sqlite(
     let users = SqliteUserStore::new(pool.clone()).into_dyn();
     let sessions = SqliteSessionStore::new(pool.clone()).into_dyn();
     cfg.auth.login.validate()?;
+    #[cfg(feature = "auth-oidc-provider")]
+    if cfg.auth.oidc_provider.enabled {
+        validate_oidc_mount(cfg)?;
+    }
     let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions).with_login_guard(
         cfg.auth.login.to_guard(
             cfg.auth
@@ -899,12 +907,41 @@ fn jwt_audience(cfg: &EngineConfig) -> Vec<String> {
     }
 }
 
+/// The mount must be plain path characters, and the issuer the OIDC
+/// provider advertises must sit exactly at that mount, or discovery would
+/// point at routes that do not exist.
+fn validate_oidc_mount(cfg: &EngineConfig) -> anyhow::Result<()> {
+    if let Some(m) = cfg.auth.oidc_mount.as_deref() {
+        let plain = m
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-'));
+        let trimmed = m.trim_matches('/');
+        if !plain || (!trimmed.is_empty() && trimmed.split('/').any(str::is_empty)) {
+            anyhow::bail!("auth.oidc_mount {m:?} may hold only letters, digits, '_', '-' and '/'");
+        }
+    }
+    let issuer = oidc_issuer(cfg);
+    let path = url::Url::parse(&issuer)
+        .map_err(|e| anyhow::anyhow!("oidc issuer {issuer:?}: {e}"))?
+        .path()
+        .trim_end_matches('/')
+        .to_string();
+    if path != cfg.auth.oidc_mount() {
+        anyhow::bail!(
+            "oidc issuer {issuer:?} has path {path:?} but auth.oidc_mount serves the spec \
+             endpoints at {:?}; set auth.oidc_mount to match or drop the explicit issuer",
+            cfg.auth.oidc_mount()
+        );
+    }
+    Ok(())
+}
+
 fn effective_issuer(cfg: &EngineConfig) -> String {
     if let Some(issuer) = &cfg.auth.issuer {
         return issuer.clone();
     }
     let base = auth_public_url(cfg).trim_end_matches('/');
-    format!("{base}/auth")
+    format!("{base}{}", cfg.auth.oidc_mount())
 }
 
 fn auth_public_url(cfg: &EngineConfig) -> &str {
@@ -958,7 +995,7 @@ fn with_signup(
         .signup
         .url
         .clone()
-        .unwrap_or_else(|| "https://agentid.rs/signup".to_string());
+        .unwrap_or_else(|| "https://neutronid.ai/signup".to_string());
     let services = cfg
         .auth
         .signup
@@ -1173,6 +1210,48 @@ data_dir = ":memory:"
             parse_auth_public_url(&cfg).unwrap().as_str(),
             "https://auth.example.com/"
         );
+    }
+
+    #[test]
+    fn oidc_mount_defaults_to_auth_and_empty_serves_the_bare_origin() {
+        let mut cfg = config(
+            "https://engine.example.com",
+            Some("https://auth.example.com"),
+        );
+        assert_eq!(cfg.auth.oidc_mount(), "/auth");
+        assert_eq!(effective_issuer(&cfg), "https://auth.example.com/auth");
+
+        for root in ["", "/"] {
+            cfg.auth.oidc_mount = Some(root.to_string());
+            assert_eq!(cfg.auth.oidc_mount(), "");
+            assert_eq!(effective_issuer(&cfg), "https://auth.example.com");
+            assert_eq!(oidc_public_url(&cfg).unwrap().path(), "/");
+        }
+
+        cfg.auth.oidc_mount = Some("oidc/".to_string());
+        assert_eq!(cfg.auth.oidc_mount(), "/oidc");
+        assert_eq!(effective_issuer(&cfg), "https://auth.example.com/oidc");
+    }
+
+    #[test]
+    fn oidc_mount_and_issuer_must_agree() {
+        let mut cfg = config(
+            "https://engine.example.com",
+            Some("https://auth.example.com"),
+        );
+        assert!(validate_oidc_mount(&cfg).is_ok());
+        cfg.auth.oidc_mount = Some(String::new());
+        assert!(validate_oidc_mount(&cfg).is_ok());
+        cfg.auth.issuer = Some("https://auth.example.com/auth".to_string());
+        assert!(
+            validate_oidc_mount(&cfg).is_err(),
+            "issuer path /auth, mount root"
+        );
+        cfg.auth.issuer = None;
+        for bad in ["/a b", "/../x", "/a?b", "/a//b", "/é"] {
+            cfg.auth.oidc_mount = Some(bad.to_string());
+            assert!(validate_oidc_mount(&cfg).is_err(), "{bad}");
+        }
     }
 
     #[test]

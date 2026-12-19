@@ -23,7 +23,7 @@ const SEED: [&str; 3] = [
     "INSERT INTO auth.agent_blueprints (id, tenant_id, display_name, harness, transport, created_at, updated_at)
      VALUES ('bp_1', 'usr_a', 'b', 'h', 'mcp', 0, 0)",
     "INSERT INTO auth.agent_instances (id, blueprint_id, tenant_id, slug, display_name, did, public_key, created_at)
-     VALUES ('inst_1', 'bp_1', 'usr_a', 's1', 'a', 'did:web:agentid.rs:usr_a:s1', 'k', 0)",
+     VALUES ('inst_1', 'bp_1', 'usr_a', 's1', 'a', 'did:web:neutronid.ai:usr_a:s1', 'k', 0)",
 ];
 
 fn audit_row(id: &str, at: f64, outcome: &str, key: Option<&str>) -> AuditRecord {
@@ -534,7 +534,7 @@ async fn erasure(s: &dyn ConsoleStore) {
     );
     let erasure = Erasure {
         user_id: "usr_gone".into(),
-        did: "did:web:agentid.rs:usr_gone:me".into(),
+        did: "did:web:neutronid.ai:usr_gone:me".into(),
         pseudonym: "erased:p1".into(),
     };
     let mut marker = audit_row("e_mark", 20.0, "ok", None);
@@ -727,7 +727,7 @@ const BACKFILL_SEED: [&str; 5] = [
     "INSERT INTO auth.agent_blueprints (id, tenant_id, display_name, harness, transport, created_at, updated_at)
      VALUES ('bp_bf', 'usr_bf', 'b', 'h', 'mcp', 0, 0)",
     "INSERT INTO auth.agent_instances (id, blueprint_id, tenant_id, slug, display_name, did, public_key, created_at)
-     VALUES ('inst_bf', 'bp_bf', 'usr_bf', 'bf', 'a', 'did:web:agentid.rs:usr_bf:bf', 'k', 0)",
+     VALUES ('inst_bf', 'bp_bf', 'usr_bf', 'bf', 'a', 'did:web:neutronid.ai:usr_bf:bf', 'k', 0)",
     "INSERT INTO auth.agent_keys (instance_id, key_id, tenant_id, public_key, status, created_at)
      VALUES ('inst_bf', 'key-1', 'usr_bf', 'k', 'active', 0)",
     "DELETE FROM engine.migrations WHERE module = 'auth.enrolled_by_backfill'",

@@ -1,4 +1,4 @@
-//! `assay agent kasm`: get a fresh Kasm workspace through AgentID. The service
+//! `assay agent kasm`: get a fresh Kasm workspace through NeutronID. The service
 //! is found from its DID; each call proves the caller with its instance key (a
 //! machine token plus an audience signature naming the service DID).
 
@@ -247,10 +247,10 @@ mod tests {
     #[test]
     fn did_splits_into_tenant_and_slug() {
         assert_eq!(
-            tenant_slug("did:web:agentid.rs:usr_T:svc").unwrap().1,
+            tenant_slug("did:web:neutronid.ai:usr_T:svc").unwrap().1,
             "svc"
         );
-        assert!(tenant_slug("did:web:agentid.rs:only").is_err());
+        assert!(tenant_slug("did:web:neutronid.ai:only").is_err());
     }
 
     #[test]

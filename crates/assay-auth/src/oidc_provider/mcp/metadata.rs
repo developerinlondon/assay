@@ -155,24 +155,24 @@ mod tests {
 
     fn provider() -> McpProvider {
         McpProvider::new(
-            McpConfig::new("https://agentid.rs/mcp"),
+            McpConfig::new("https://neutronid.ai/mcp"),
             Arc::new(crate::oidc_provider::mcp::tests::NoStore),
         )
     }
 
     #[test]
     fn as_metadata_advertises_what_is_implemented() {
-        let doc = authorization_server_metadata("https://auth.agentid.rs/auth", &provider());
-        assert_eq!(doc["issuer"], "https://auth.agentid.rs/auth");
+        let doc = authorization_server_metadata("https://auth.neutronid.ai/auth", &provider());
+        assert_eq!(doc["issuer"], "https://auth.neutronid.ai/auth");
         assert_eq!(doc["code_challenge_methods_supported"], json!(["S256"]));
         assert_eq!(doc["client_id_metadata_document_supported"], json!(true));
         assert_eq!(
             doc["registration_endpoint"],
-            "https://auth.agentid.rs/auth/register"
+            "https://auth.neutronid.ai/auth/register"
         );
         assert_eq!(
             doc["device_authorization_endpoint"],
-            "https://auth.agentid.rs/auth/device_authorization"
+            "https://auth.neutronid.ai/auth/device_authorization"
         );
         assert_eq!(
             doc["authorization_response_iss_parameter_supported"],
@@ -202,11 +202,11 @@ mod tests {
 
     #[test]
     fn protected_resource_metadata_names_resource_and_issuer() {
-        let doc = protected_resource_metadata("https://auth.agentid.rs/auth", &provider());
-        assert_eq!(doc["resource"], "https://agentid.rs/mcp");
+        let doc = protected_resource_metadata("https://auth.neutronid.ai/auth", &provider());
+        assert_eq!(doc["resource"], "https://neutronid.ai/mcp");
         assert_eq!(
             doc["authorization_servers"],
-            json!(["https://auth.agentid.rs/auth"])
+            json!(["https://auth.neutronid.ai/auth"])
         );
         assert!(
             !doc["scopes_supported"]
@@ -219,8 +219,8 @@ mod tests {
     #[test]
     fn www_authenticate_points_at_path_inserted_metadata() {
         assert_eq!(
-            www_authenticate("https://agentid.rs/mcp", None, Some("mail")),
-            "Bearer scope=\"mail\", resource_metadata=\"https://agentid.rs/.well-known/oauth-protected-resource/mcp\""
+            www_authenticate("https://neutronid.ai/mcp", None, Some("messages")),
+            "Bearer scope=\"messages\", resource_metadata=\"https://neutronid.ai/.well-known/oauth-protected-resource/mcp\""
         );
     }
 }

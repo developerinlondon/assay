@@ -237,25 +237,25 @@ async fn scope_and_expiry_are_recorded_and_the_impact_names_the_narrowing() {
         OWNER,
         json!([{
             "kind": "action", "subject": a.did, "service": "peg", "action": "planning.manage",
-            "after": "allow", "scope": "AgentID Platform only", "expires_at": soon,
+            "after": "allow", "scope": "NeutronID Platform only", "expires_at": soon,
         }]),
     )
     .await;
     let review = get(&l, OWNER, "/changes/review").await.body;
     let c = &review["changes"][0];
-    assert_eq!(c["scope"]["after"], "AgentID Platform only");
+    assert_eq!(c["scope"]["after"], "NeutronID Platform only");
     assert_eq!(c["scope"]["changed"], true);
     assert_eq!(review["impact"][0]["lead"], "ada will lose planning.manage");
     assert_eq!(
         review["impact"][0]["text"],
-        "on every Peg project except AgentID Platform only."
+        "on every Peg project except NeutronID Platform only."
     );
     apply(&l, OWNER, "narrow").await;
     let grants = get(&l, OWNER, &format!("/agents/{}/grants", a.id))
         .await
         .body;
     let r = row(&grants, "peg", "planning.manage");
-    assert_eq!(r["scope"], "AgentID Platform only");
+    assert_eq!(r["scope"], "NeutronID Platform only");
     assert_eq!(r["expires_at"].as_f64().unwrap(), soon);
 }
 
@@ -1021,7 +1021,7 @@ async fn the_service_did_comes_from_the_tenants_active_subscription() {
                 subscriber_tenant_id: OWNER.to_string(),
                 service_tenant_id: "usr_svc".to_string(),
                 service_slug: slug.to_string(),
-                service_did: format!("did:web:agentid.rs:usr_svc:{slug}"),
+                service_did: format!("did:web:neutronid.ai:usr_svc:{slug}"),
                 plan: "standard".to_string(),
                 limits: json!({}),
                 status: status.to_string(),
@@ -1044,7 +1044,7 @@ async fn the_service_did_comes_from_the_tenants_active_subscription() {
             .unwrap()["service_did"]
             .clone()
     };
-    assert_eq!(did("peg"), "did:web:agentid.rs:usr_svc:peg");
+    assert_eq!(did("peg"), "did:web:neutronid.ai:usr_svc:peg");
     assert_eq!(
         did("openbao"),
         Value::Null,

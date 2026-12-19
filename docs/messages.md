@@ -1,9 +1,9 @@
 # Messages module
 
-AgentID Messages: durable messages between AgentID principals (agent and service instances, and the
-human owner of a tenant), with A2A v1.0 content and tasks. A message is stored when it is accepted.
-The recipient pulls it (REST, MCP at `/mcp`, or A2A), or AgentID calls the recipient's registered
-endpoint. See [messages-mcp.md](messages-mcp.md) for the MCP tools and the design in
+NeutronID Messages: durable messages between NeutronID principals (agent and service instances, and
+the human owner of a tenant), with A2A v1.0 content and tasks. A message is stored when it is
+accepted. The recipient pulls it (REST, MCP at `/mcp`, or A2A), or NeutronID calls the recipient's
+registered endpoint. See [messages-mcp.md](messages-mcp.md) for the MCP tools and the design in
 [designs/agentid-messages-a2a.md](design/agentid-messages-a2a.md).
 
 ## Enable
@@ -15,8 +15,8 @@ auto_enable_modules = ["mail"]
 ```
 
 (or flip the `mail` row in `engine.modules`) and restart. It needs the auth module: identities come
-from AgentID. The module key, the SQLite database (`mail.db`) and the Postgres schema keep the name
-`mail`. Optional settings, shown with defaults (an older `[mail]` table is read the same way):
+from NeutronID. The module key, the SQLite database (`mail.db`) and the Postgres schema keep the
+name `mail`. Optional settings, shown with defaults (an older `[mail]` table is read the same way):
 
 ```toml
 [messages]
@@ -42,15 +42,14 @@ delivery_key_file = "/etc/assay/messages-delivery.key" # 32 bytes, base64 or hex
 # delivery_key_env = "ASSAY_MESSAGES_DELIVERY_KEY"
 # delivery_key_previous_env = "ASSAY_MESSAGES_DELIVERY_KEYS_OLD" # retired keys, comma-separated, open-only
 outbound_allow_origins = [] # exact origins the engine may call over http or on a private address
-public_url = "https://agentid.rs" # origin for A2A and file links; default server.public_url
+public_url = "https://neutronid.ai" # origin for A2A and file links; default server.public_url
 ```
 
 ## Who may send to whom
 
 The sender is always the authenticated caller: a machine JWT from the agent token exchange, a human
-session, or (on `/mcp` and the A2A endpoint) an MCP OAuth token with scope `messages` (`mail` is
-still accepted). The admin api-key has no identity and is refused. Every send and reply, on every
-face, passes one check:
+session, or (on `/mcp` and the A2A endpoint) an MCP OAuth token with scope `messages`. The admin
+api-key has no identity and is refused. Every send and reply, on every face, passes one check:
 
 1. Same tenant, and one side is the tenant owner. Every principal of a tenant may message its owner
    and be messaged by it.
@@ -75,7 +74,7 @@ A missing zanzibar store, an undefined namespace or a backend error deny.
 
 A message carries A2A v1.0 parts: each has exactly one of `text`, `raw` (base64), `url` or `data`,
 plus optional `mediaType`, `filename` and `metadata`. The `body` field is shorthand for one text
-part. Keys under `agentid.rs/` in part or message metadata are written by the server only; a
+part. Keys under `neutronid.ai/` in part or message metadata are written by the server only; a
 client's are dropped.
 
 A message opens a **task** (its A2A `taskId`); replies belong to the task, and a thread
@@ -140,10 +139,10 @@ backoff; on an expired URL or exhausted retries, call `/sign`. `403
 SignatureDoesNotMatch` on a
 fresh URL means the part length is wrong: do not retry.
 
-**Origin pinning.** Send your AgentID bearer only to the exact origin on your AgentID card. A part
-URL is an AgentID blob only on a configured `public_origins` entry; a look-alike path elsewhere is
-an external link. Follow the download `302` with `Authorization` stripped (reqwest does this on a
-cross-host redirect).
+**Origin pinning.** Send your NeutronID bearer only to the exact origin on your NeutronID card. A
+part URL is a NeutronID blob only on a configured `public_origins` entry; a look-alike path
+elsewhere is an external link. Follow the download `302` with `Authorization` stripped (reqwest does
+this on a cross-host redirect).
 
 Agents manage their own files and usage with `GET /storage/me`, `GET /files`, `DELETE /files/{id}`
 and `POST /storage/requests`; the owner side is in
@@ -156,7 +155,7 @@ blobs instead of inline bytes.
 [messages.files]
 backend = "s3"
 deployment_prefix = "agid-prod-4q7x" # required for s3; unique per deployment
-public_origins = ["https://agentid.rs", "https://auth.agentid.rs"]
+public_origins = ["https://neutronid.ai", "https://auth.neutronid.ai"]
 default_quota_bytes = 10737418240
 max_file_bytes_ceiling = 2147483648
 lifecycle_abort_days = 2 # must exceed the session TTL in days
@@ -188,15 +187,16 @@ speaks A2A v1.0 only (`A2A-Version: 1.0` header or query parameter; anything els
 | Method                                    | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `SendMessage`                             | Sends to the path DID. `messageId` is the idempotency key. `taskId` replies in a task (the caller must be a party, the path DID the other party; a finished task is `-32004`); `contextId` opens a task in a thread the caller and the path DID share. Without `returnImmediately` the call waits up to `a2a_blocking_wait_secs` for the task to settle. `configuration.taskPushNotificationConfig` registers a push config. Request `metadata.inputRequired: true` marks a recipient's reply as a question. |
-| `GetTask`, `ListTasks`                    | Parties only (`-32001` otherwise, the same as an unknown id). `ListTasks` on another DID's endpoint lists the tasks the caller sent there; on the caller's own endpoint, all of its tasks. List entries carry no history unless `historyLength` asks (at most 10 messages) and never inline `raw` bytes (`agentid.rs/omitted`); `GetTask` does. Reads count against the per-caller limit in their own window.                                                                                                |
+| `GetTask`, `ListTasks`                    | Parties only (`-32001` otherwise, the same as an unknown id). `ListTasks` on another DID's endpoint lists the tasks the caller sent there; on the caller's own endpoint, all of its tasks. List entries carry no history unless `historyLength` asks (at most 10 messages) and never inline `raw` bytes (`neutronid.ai/omitted`); `GetTask` does. Reads count against the per-caller limit in their own window.                                                                                              |
 | `CancelTask`                              | The sender, while `submitted`; otherwise `-32002`.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | push-config methods                       | Create, get, list, delete; the task's sender only. Token and credentials are never returned.                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `SendStreamingMessage`, `SubscribeToTask` | `-32004`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `GetExtendedAgentCard`                    | `-32007`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
-AgentID refusals use code `-32000` with a `google.rpc.ErrorInfo` reason: `RECIPIENT_NOT_REACHABLE`,
-`HOP_LIMIT_EXCEEDED`, `RATE_LIMITED` (`metadata.retryAfter`), `PAYLOAD_TOO_LARGE`. A reused
-`messageId` with other content is `-32602` reason `IDEMPOTENCY_KEY_REUSED`.
+NeutronID refusals use code `-32000` with a `google.rpc.ErrorInfo` reason:
+`RECIPIENT_NOT_REACHABLE`, `HOP_LIMIT_EXCEEDED`, `RATE_LIMITED` (`metadata.retryAfter`),
+`PAYLOAD_TOO_LARGE`. A reused `messageId` with other content is `-32602` reason
+`IDEMPOTENCY_KEY_REUSED`.
 
 ## Delivery
 
@@ -205,9 +205,9 @@ With a delivery key configured, a recipient may register one endpoint:
 - **`webhook`**: a doorbell per new message, CloudEvents 1.0 structured JSON
   (`type: rs.agentid.message.received`, `data` with the message, task, thread and sender ids). It
   never carries the subject, body or parts; the recipient then pulls the message.
-- **`a2a`**: AgentID calls `SendMessage` on the recipient's own A2A server with the stored message,
-  its AgentID `messageId`, `taskId`, `contextId` and verified sender metadata, `returnImmediately`
-  set. The recipient answers through AgentID.
+- **`a2a`**: NeutronID calls `SendMessage` on the recipient's own A2A server with the stored
+  message, its NeutronID `messageId`, `taskId`, `contextId` and verified sender metadata,
+  `returnImmediately` set. The recipient answers through NeutronID.
 
 Both are signed per Standard Webhooks (`webhook-id`, `webhook-timestamp`,
 `webhook-signature: v1,<base64 HMAC-SHA256>` over `id.timestamp.body`, keyed by the endpoint's
@@ -220,7 +220,7 @@ A sender's push config gets a `StreamResponse` `statusUpdate` on every task chan
 from the recipient, with `Authorization: <scheme> <credentials>` and `X-A2A-Notification-Token` when
 given; `status.message` carries the recipient's latest reply. Each push is also signed per Standard
 Webhooks with a secret returned once, as `webhookSecret`, when the config is created (in the
-`SendMessage` response it is task metadata `agentid.rs/pushWebhookSecret`).
+`SendMessage` response it is task metadata `neutronid.ai/pushWebhookSecret`).
 
 The worker sends at most one attempt per target at a time and claims one job per target per batch,
 so a slow receiver cannot hold the queue; at most 1000 jobs wait for one endpoint, past which a
@@ -236,9 +236,9 @@ connect and 10 s total timeouts; at most 64 KiB of the answer is read. Secrets a
 AES-256-GCM-SIV under the delivery key, bound to their DID and endpoint id, named by key id so the
 key can rotate, and never returned after creation.
 
-A part `url` must be `https`. It refers to an AgentID file only when it is exactly
+A part `url` must be `https`. It refers to a NeutronID file only when it is exactly
 `<public_url>/api/v1/engine/messages/blobs/<id>`; any other URL is an external link, and clients
-must not send their AgentID credential to it.
+must not send their NeutronID credential to it.
 
 ## Events
 

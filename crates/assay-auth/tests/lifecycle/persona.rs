@@ -57,7 +57,7 @@ async fn private_voice_reaches_only_owner_self_and_approved_subscribers() {
 
     let public = card(&l, &a.did).await;
     let ext = &public["capabilities"]["extensions"][2];
-    assert_eq!(ext["uri"], json!("https://agentid.rs/ext/persona/v1"));
+    assert_eq!(ext["uri"], json!("https://neutronid.ai/ext/persona/v1"));
     assert_eq!(ext["params"]["pronouns"], json!("she/her"));
     assert_eq!(ext["params"]["voice"]["accent"], json!("Scottish"));
     assert!(

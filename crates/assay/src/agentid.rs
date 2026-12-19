@@ -1,4 +1,4 @@
-//! AgentID client: blueprints, stamped instances, signed cards, machine
+//! NeutronID client: blueprints, stamped instances, signed cards, machine
 //! tokens, and subscriptions against assay-auth's identity surface.
 //! Backs the `agentid` Lua builtin and the `assay agentid` CLI. Private
 //! keys never leave the machine: keygen and signing happen here.
@@ -495,8 +495,8 @@ mod tests {
     #[test]
     fn statement_formats_match_server_contract() {
         assert_eq!(
-            token_statement("did:web:agentid.rs:usr_x:abc", 42),
-            "agentid-token-exchange/v1\ndid:web:agentid.rs:usr_x:abc\n42"
+            token_statement("did:web:neutronid.ai:usr_x:abc", 42),
+            "agentid-token-exchange/v1\ndid:web:neutronid.ai:usr_x:abc\n42"
         );
         assert_eq!(
             canonical_json(&json!({ "b": [1, true, null], "a": { "d": "x", "c": "\u{1}" } })),
@@ -508,7 +508,7 @@ mod tests {
     fn keygen_signs_verifiable_statements() {
         let kp = fixed_keypair();
         assert_eq!(kp.public_key.len(), 43);
-        let statement = token_statement("did:web:agentid.rs:usr_x:abc", now_secs() + 60);
+        let statement = token_statement("did:web:neutronid.ai:usr_x:abc", now_secs() + 60);
         let sig = sign_statement(&kp.private_key, &statement).unwrap();
         assert!(verify(&kp.public_key, &statement, &sig));
         assert!(!verify(
@@ -551,7 +551,7 @@ mod tests {
             .mount(&server)
             .await;
         let kp = fixed_keypair();
-        let did = "did:web:agentid.rs:usr_x:abc";
+        let did = "did:web:neutronid.ai:usr_x:abc";
         let client = AgentIdClient::new(server.uri());
         let out = client.exchange_token(did, &kp.private_key).await.unwrap();
         assert_eq!(out["access_token"], "jwt-1");
@@ -572,7 +572,7 @@ mod tests {
     async fn sign_card_signs_canonical_card_with_its_kid() {
         let server = MockServer::start().await;
         let kp = fixed_keypair();
-        let did = "did:web:agentid.rs:usr_x:abc";
+        let did = "did:web:neutronid.ai:usr_x:abc";
         let card = json!({ "name": "Paul", "skills": [], "signatures": [{ "protected": "old" }] });
         let doc = json!({
             "assertionMethod": [

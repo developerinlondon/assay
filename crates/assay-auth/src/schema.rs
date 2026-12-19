@@ -115,7 +115,8 @@ pub const MODULE_NAME: &str = "auth";
 /// V30: Org-bound authorizations, see [`crate::oidc_provider::schema_v30`].
 /// V31: upstream link details, see [`crate::console::signin::schema_v31`].
 /// V32: authz grants, see [`crate::authz::schema`].
-pub const MIGRATION_VERSION: i32 = crate::authz::schema::AUTHZ_GRANTS_VERSION;
+/// V33: DIDs move to the new domain, see [`crate::store::schema_v33`].
+pub const MIGRATION_VERSION: i32 = crate::store::schema_v33::DID_DOMAIN_VERSION;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1427,6 +1428,18 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     }
     crate::console::orgs::schema::backfill_postgres(&mut tx).await?;
     crate::authz::schema::migrate_postgres(&mut tx).await?;
+    let did_moved: i64 = sqlx::query_scalar(&crate::store::schema_v33::applied_query())
+        .fetch_one(&mut *tx)
+        .await
+        .context("auth pg migrate: V33 applied")?;
+    if did_moved == 0 {
+        for stmt in crate::store::schema_v33::statements() {
+            sqlx::query(&stmt)
+                .execute(&mut *tx)
+                .await
+                .with_context(|| format!("auth pg migrate: {stmt}"))?;
+        }
+    }
     sqlx::query(
         "INSERT INTO engine.migrations (module, version) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
@@ -1564,6 +1577,18 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     }
     crate::console::orgs::schema::migrate_sqlite(pool).await?;
     crate::authz::schema::migrate_sqlite(pool).await?;
+    let did_moved: i64 = sqlx::query_scalar(&crate::store::schema_v33::applied_query())
+        .fetch_one(pool)
+        .await
+        .context("auth sqlite migrate: V33 applied")?;
+    if did_moved == 0 {
+        for stmt in crate::store::schema_v33::statements() {
+            sqlx::query(&stmt)
+                .execute(pool)
+                .await
+                .with_context(|| format!("auth sqlite migrate: {stmt}"))?;
+        }
+    }
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)

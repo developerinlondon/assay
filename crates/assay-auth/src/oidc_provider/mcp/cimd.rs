@@ -396,7 +396,7 @@ mod tests {
     use super::*;
 
     fn scopes() -> Vec<String> {
-        vec!["mail".to_string()]
+        vec!["messages".to_string()]
     }
 
     #[test]

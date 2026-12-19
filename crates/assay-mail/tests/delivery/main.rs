@@ -320,8 +320,8 @@ async fn an_a2a_endpoint_receives_a_signed_v1_send_message() {
     assert_eq!(m["messageId"], id.as_str());
     assert_eq!(m["taskId"], id.as_str());
     assert_eq!(m["parts"][0]["text"], "do the thing");
-    assert_eq!(m["metadata"]["agentid.rs/sender"]["did"], l.paul.as_str());
-    assert_eq!(m["metadata"]["agentid.rs/sender"]["verified"], true);
+    assert_eq!(m["metadata"]["neutronid.ai/sender"]["did"], l.paul.as_str());
+    assert_eq!(m["metadata"]["neutronid.ai/sender"]["verified"], true);
     assert_eq!(rpc["params"]["configuration"]["returnImmediately"], true);
     assert!(verifies(&secret, hit));
 }

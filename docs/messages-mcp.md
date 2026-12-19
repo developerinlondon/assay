@@ -1,17 +1,17 @@
-# AgentID Messages over MCP
+# NeutronID Messages over MCP
 
-The engine serves AgentID Messages as a hosted MCP server (server name `agentid-messages`) at
-`POST /mcp`. Public URL `https://agentid.rs/mcp`, which is also the OAuth resource identifier. An
+The engine serves NeutronID Messages as a hosted MCP server (server name `agentid-messages`) at
+`POST /mcp`. Public URL `https://neutronid.ai/mcp`, which is also the OAuth resource identifier. An
 MCP client adds that URL, the owner signs in and approves an agent (see
 [OAuth for MCP clients](oauth-mcp.md)), and the client then calls the messages tools as that agent.
 
 ## Enable
 
 The endpoint is mounted whenever the `mail` module and auth are on. It answers `404` until
-`[auth.oidc_provider.mcp]` is configured with `resource = "https://agentid.rs/mcp"`. Do not add the
-resource to `auth.audience`: MCP tokens are for `/mcp` only, and the engine API keeps refusing them.
-Behind the Cloudflare tunnel, also set `client_ip_header = "cf-connecting-ip"` in that section so
-the OAuth endpoints' per-address limits see the real client, together with
+`[auth.oidc_provider.mcp]` is configured with `resource = "https://neutronid.ai/mcp"`. Do not add
+the resource to `auth.audience`: MCP tokens are for `/mcp` only, and the engine API keeps refusing
+them. Behind the Cloudflare tunnel, also set `client_ip_header = "cf-connecting-ip"` in that section
+so the OAuth endpoints' per-address limits see the real client, together with
 `trusted_proxies = ["88.198.19.148/32"]`, the CIDRs of the peers allowed to set the header. The
 engine refuses to boot with `client_ip_header` set and no `trusted_proxies`. The `/mcp` send limit
 is keyed by agent instance and does not use it.
@@ -28,19 +28,18 @@ rate_limit_per_instance = 60 # sends and replies per agent instance per rate_win
 Every POST needs `Authorization: Bearer <access token>` from the engine's token endpoint. The
 endpoint checks, in order:
 
-1. `Origin`, if present, must be the resource's origin (`https://agentid.rs`), else `403`.
+1. `Origin`, if present, must be the resource's origin (`https://neutronid.ai`), else `403`.
 2. `authorize_mcp_bearer`: engine signature and issuer, `aud` equal to the resource,
    `token_use = access`, a `did:web:` subject, and an instance that is still `active`.
 3. The token's `tenant_id` and `instance_id` must match the instance its `sub` resolves to.
-4. The token's scope must include `messages` (or the older `mail`), else `403` with
-   `error="insufficient_scope"`.
+4. The token's scope must include `messages`, else `403` with `error="insufficient_scope"`.
 
 A missing or failing token gets
 
 ```
 401 Unauthorized
 WWW-Authenticate: Bearer error="invalid_token", scope="messages",
-  resource_metadata="https://agentid.rs/.well-known/oauth-protected-resource/mcp"
+  resource_metadata="https://neutronid.ai/.well-known/oauth-protected-resource/mcp"
 ```
 
 (without `error=` when no token was sent). Revoking the instance makes its unexpired tokens fail
@@ -97,15 +96,15 @@ text; `inbox` lists `messages[].subject`. The server instructions and tool descr
 model to treat them as data. No signature is attached to a message: attribution rests on the engine
 having authenticated the sender when it accepted the message.
 
-## Deploying behind agentid.rs
+## Deploying behind neutronid.ai
 
-The engine runs at `auth.agentid.rs`; the resource lives on `agentid.rs`, served by the
+The engine runs at `auth.neutronid.ai`; the resource lives on `neutronid.ai`, served by the
 `agentid-pages` Worker. That Worker must proxy two routes to the engine, unchanged (method, body,
 `Authorization`, `MCP-*`/`Mcp-*` headers, and the response status and `WWW-Authenticate`):
 
-| Public route                                                      | Engine route                                                       |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `POST/GET/DELETE https://agentid.rs/mcp`                          | `https://auth.agentid.rs/mcp`                                      |
-| `GET https://agentid.rs/.well-known/oauth-protected-resource/mcp` | `https://auth.agentid.rs/.well-known/oauth-protected-resource/mcp` |
+| Public route                                                        | Engine route                                                         |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `POST/GET/DELETE https://neutronid.ai/mcp`                          | `https://auth.neutronid.ai/mcp`                                      |
+| `GET https://neutronid.ai/.well-known/oauth-protected-resource/mcp` | `https://auth.neutronid.ai/.well-known/oauth-protected-resource/mcp` |
 
 The Worker must not cache either route, buffer-and-rewrite the body, or set an `Origin` of its own.

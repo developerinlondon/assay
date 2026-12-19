@@ -809,7 +809,7 @@ fn agent_card(instance: &AgentInstance, blueprint: &Blueprint) -> Value {
 
 use crate::agent_lifecycle::card::{agent_card_for, signed_agent_card};
 
-/// The A2A JSON-RPC endpoint AgentID serves for this DID.
+/// The A2A JSON-RPC endpoint NeutronID serves for this DID.
 pub(crate) fn a2a_url(instance: &AgentInstance) -> String {
     format!(
         "https://{AGENT_DID_DOMAIN}/{}/{}/a2a",
@@ -1894,7 +1894,7 @@ mod tests {
         assert!(seen.len() > 95);
         assert_eq!(
             agent_did("usr_a", "k7x2q9m4t8zz"),
-            "did:web:agentid.rs:usr_a:k7x2q9m4t8zz"
+            "did:web:neutronid.ai:usr_a:k7x2q9m4t8zz"
         );
     }
 
@@ -2041,7 +2041,7 @@ mod tests {
         assert_eq!(found.did, inst.did);
         assert!(
             store
-                .get_instance_by_did("did:web:agentid.rs:usr_a:nope00000000")
+                .get_instance_by_did("did:web:neutronid.ai:usr_a:nope00000000")
                 .await
                 .expect("lookup missing")
                 .is_none()
@@ -2186,7 +2186,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.status(), StatusCode::FORBIDDEN);
 
-        let unknown = "did:web:agentid.rs:usr_a:zzzzzzzzzzzz";
+        let unknown = "did:web:neutronid.ai:usr_a:zzzzzzzzzzzz";
         let (statement, sig) = signed_statement(&signing, unknown, now + 120);
         let err = exchange_machine_token(&store, &jwt, unknown, &statement, &sig, now)
             .await
@@ -2369,7 +2369,7 @@ mod tests {
         );
         assert_eq!(
             bundle["instance"]["did"],
-            json!("did:web:agentid.rs:usr_a:abc123def456")
+            json!("did:web:neutronid.ai:usr_a:abc123def456")
         );
 
         let reader = FakeReader {
@@ -2416,19 +2416,19 @@ mod tests {
     fn did_document_shape() {
         let inst = instance("inst_a", "bpt_a", "usr_a", "abc123def456");
         let doc = did_document(&inst);
-        assert_eq!(doc["id"], json!("did:web:agentid.rs:usr_a:abc123def456"));
+        assert_eq!(doc["id"], json!("did:web:neutronid.ai:usr_a:abc123def456"));
         let jwk = &doc["assertionMethod"][0]["publicKeyJwk"];
         assert_eq!(jwk["kty"], json!("OKP"));
         assert_eq!(jwk["crv"], json!("Ed25519"));
         assert_eq!(jwk["x"], json!(inst.public_key));
         assert_eq!(
             doc["service"][0]["serviceEndpoint"],
-            json!("https://agentid.rs/usr_a/abc123def456/did.json")
+            json!("https://neutronid.ai/usr_a/abc123def456/did.json")
         );
         assert_eq!(doc["service"][1]["type"], json!("A2AAgentCard"));
         assert_eq!(
             doc["service"][1]["serviceEndpoint"],
-            json!("https://agentid.rs/usr_a/abc123def456/agent-card.json")
+            json!("https://neutronid.ai/usr_a/abc123def456/agent-card.json")
         );
     }
 
@@ -2443,20 +2443,20 @@ mod tests {
             did_slug: None,
         };
         let human = human_did_document(&user);
-        assert_eq!(human["id"], json!("did:web:agentid.rs:usr_a:alice"));
+        assert_eq!(human["id"], json!("did:web:neutronid.ai:usr_a:alice"));
         assert_eq!(
             human["service"][0]["serviceEndpoint"],
-            json!("https://agentid.rs/usr_a/alice")
+            json!("https://neutronid.ai/usr_a/alice")
         );
         let tenant = tenant_did_document(&user);
-        assert_eq!(tenant["id"], json!("did:web:agentid.rs:usr_a"));
+        assert_eq!(tenant["id"], json!("did:web:neutronid.ai:usr_a"));
         assert_eq!(
             tenant["controller"],
-            json!("did:web:agentid.rs:usr_a:alice")
+            json!("did:web:neutronid.ai:usr_a:alice")
         );
         assert_eq!(
             tenant["service"][0]["agentDidNamespace"],
-            json!("did:web:agentid.rs:usr_a:")
+            json!("did:web:neutronid.ai:usr_a:")
         );
     }
 
@@ -2467,7 +2467,7 @@ mod tests {
         let doc = resolve_did_document(&store, "usr_a", "abc123def456")
             .await
             .expect("active agent resolves");
-        assert_eq!(doc["id"], json!("did:web:agentid.rs:usr_a:abc123def456"));
+        assert_eq!(doc["id"], json!("did:web:neutronid.ai:usr_a:abc123def456"));
 
         store
             .update_instance("usr_a", "inst_a", None, Some("revoked"), None)
@@ -2503,7 +2503,7 @@ mod tests {
         assert_eq!(
             card["supportedInterfaces"],
             json!([{
-                "url": "https://agentid.rs/usr_a/abc123def456/a2a",
+                "url": "https://neutronid.ai/usr_a/abc123def456/a2a",
                 "protocolBinding": "JSONRPC",
                 "protocolVersion": "1.0",
             }])
@@ -2513,10 +2513,10 @@ mod tests {
         assert!(card["capabilities"].get("transport").is_none());
         assert!(card.get("extensions").is_none());
         let did_ext = &card["capabilities"]["extensions"][1];
-        assert_eq!(did_ext["uri"], json!("https://agentid.rs/ext/did/v1"));
+        assert_eq!(did_ext["uri"], json!("https://neutronid.ai/ext/did/v1"));
         assert_eq!(
             did_ext["params"]["did"],
-            json!("did:web:agentid.rs:usr_a:abc123def456")
+            json!("did:web:neutronid.ai:usr_a:abc123def456")
         );
         assert_eq!(did_ext["params"]["transport"], json!("mcp"));
         assert!(card.get("iconUrl").is_none());
@@ -2622,7 +2622,7 @@ mod tests {
     async fn store_with_service() -> (crate::store::SqliteAgentIdentityStore, AgentInstance) {
         let store = bundle_fixture().await;
         let mut svc = instance("inst_svc", "bpt_a", "usr_b", "peg000000001");
-        svc.did = "did:web:agentid.rs:usr_b:peg000000001".to_string();
+        svc.did = "did:web:neutronid.ai:usr_b:peg000000001".to_string();
         store.create_instance(&svc).await.expect("service instance");
         use crate::store::lifecycle::AgentLifecycleStore;
         let kind = crate::store::lifecycle::ProfileUpdate {
@@ -2690,7 +2690,7 @@ mod tests {
         assert_eq!(sub.status, "active");
         assert_eq!(sub.plan, "team");
         assert_eq!(sub.limits, json!({ "seats": 5 }));
-        assert_eq!(sub.service_did, "did:web:agentid.rs:usr_b:peg000000001");
+        assert_eq!(sub.service_did, "did:web:neutronid.ai:usr_b:peg000000001");
         assert_eq!(sub.billing_ref.as_deref(), Some("cus_1"));
 
         let dup = install_subscription(
@@ -2711,7 +2711,7 @@ mod tests {
 
         assert!(entitlement_authorized(&svc.did, true, &svc));
         assert!(!entitlement_authorized(
-            "did:web:agentid.rs:usr_b:other000001",
+            "did:web:neutronid.ai:usr_b:other000001",
             true,
             &svc
         ));

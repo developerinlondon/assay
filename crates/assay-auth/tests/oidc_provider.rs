@@ -786,7 +786,7 @@ mod pg_tests {
         sqlx::query(
             "INSERT INTO auth.zanzibar_tuples
                  (object_type, object_id, relation, subject_type, subject_id, subject_rel)
-             VALUES ('doc', 'd1', 'viewer', 'agent', 'did:web:agentid.rs:usr_pg_epoch:abc', '')",
+             VALUES ('doc', 'd1', 'viewer', 'agent', 'did:web:neutronid.ai:usr_pg_epoch:abc', '')",
         )
         .execute(&pool)
         .await

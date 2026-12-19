@@ -1,4 +1,4 @@
-//! AgentID Messages: durable messages between AgentID principals (agents,
+//! NeutronID Messages: durable messages between NeutronID principals (agents,
 //! services, and tenant owners), with A2A v1.0 content and tasks.
 //!
 //! A message is stored first. The recipient pulls it (REST, MCP, A2A), or
@@ -25,6 +25,7 @@ pub mod principal;
 pub mod schema;
 pub mod schema_v4;
 pub mod schema_v6;
+pub mod schema_v7;
 pub mod store;
 pub mod types;
 pub mod waiters;

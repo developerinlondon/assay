@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::agent_identity::{err, verify_instance_proof};
 use crate::ctx::AuthCtx;
-use crate::store::{AGENT_DID_DOMAIN, AgentInstance, AgentKey};
+use crate::store::{AGENT_DID_DOMAIN, AgentInstance, AgentKey, is_legacy_did};
 
 pub const ROTATION_PREFIX: &str = "agentid-key-rotation/v1";
 pub const REENROL_PREFIX: &str = "agentid-reenrol/v1";
@@ -137,6 +137,12 @@ pub async fn live_agent(
     ctx: &AuthCtx,
     claims: &AgentTokenClaims,
 ) -> Result<Option<LiveAgent>, Box<Response>> {
+    if is_legacy_did(&claims.sub) {
+        return Err(err(
+            StatusCode::UNAUTHORIZED,
+            "agent DID is from the retired domain; exchange a new token",
+        ));
+    }
     if !is_agent_did(&claims.sub) {
         return Ok(None);
     }
@@ -219,15 +225,15 @@ mod tests {
 
     #[test]
     fn agent_did_detection() {
-        assert!(is_agent_did("did:web:agentid.rs:usr_a:abc"));
+        assert!(is_agent_did("did:web:neutronid.ai:usr_a:abc"));
         assert!(!is_agent_did("usr_a"));
-        assert!(!is_agent_did("did:web:agentid.rsx:usr_a:abc"));
+        assert!(!is_agent_did("did:web:neutronid.aix:usr_a:abc"));
         assert!(!is_agent_did("did:web:other.example:usr_a:abc"));
     }
 
     #[test]
     fn rotation_statement_shape_and_expiry() {
-        let did = "did:web:agentid.rs:usr_a:abc";
+        let did = "did:web:neutronid.ai:usr_a:abc";
         let now = 1_000;
         let ok = format!("{ROTATION_PREFIX}\n{did}\nkey-1\nNEWKEY\n{}", now + 60);
         let parsed = parse_rotation(&ok, did, now).expect("valid");
@@ -235,7 +241,7 @@ mod tests {
         assert_eq!(parsed.new_public_key, "NEWKEY");
         assert_eq!(parsed.did, did);
         let other = format!(
-            "{ROTATION_PREFIX}\ndid:web:agentid.rs:usr_b:x\nkey-1\nK\n{}",
+            "{ROTATION_PREFIX}\ndid:web:neutronid.ai:usr_b:x\nkey-1\nK\n{}",
             now + 60
         );
         assert!(parse_rotation(&other, did, now).is_err());
@@ -251,7 +257,7 @@ mod tests {
 
     #[test]
     fn reenrol_statement_shape() {
-        let did = "did:web:agentid.rs:usr_a:abc";
+        let did = "did:web:neutronid.ai:usr_a:abc";
         let ok = format!("{REENROL_PREFIX}\n{did}\nPUB\n{}", 1_060);
         assert_eq!(parse_reenrol(&ok, did, 1_000).expect("valid"), "PUB");
         let wrong_prefix = format!("{ROTATION_PREFIX}\n{did}\nPUB\n{}", 1_060);

@@ -255,8 +255,8 @@ fn event_fields(message: &Value) -> Value {
     json!({
         "contextId": message["contextId"],
         "taskId": message["taskId"],
-        "messageId": meta["agentid.rs/messageId"],
-        "sender": meta["agentid.rs/sender"]["did"],
+        "messageId": meta["neutronid.ai/messageId"],
+        "sender": meta["neutronid.ai/sender"]["did"],
         "kind": crate::agent_guard::classify(message).name(),
     })
 }
@@ -287,7 +287,7 @@ async fn openbot_run(
     let mut payload = event_fields(message);
     payload["agent"] = payload["sender"].clone();
     payload["why"] = json!(format!(
-        "AgentID message {}",
+        "NeutronID message {}",
         payload["messageId"].as_str().unwrap_or_default()
     ));
     payload["request"] = json!(text_prompt(message));

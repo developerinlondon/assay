@@ -629,7 +629,7 @@ async fn a_code_for_a_key_held_agent_without_a_transfer_mints_nothing() {
             "code_challenge_method": "S256",
         }))
         .unwrap(),
-        vec!["mail".to_string()],
+        vec!["messages".to_string()],
     );
     code.code = "oac_forged".to_string();
     let provider = l.ctx.oidc_provider.as_ref().unwrap();

@@ -1,4 +1,4 @@
-# AgentID engine 0.7.12: persona, grants, governance, who an agent acts for
+# NeutronID engine 0.7.12: persona, grants, governance, who an agent acts for
 
 Renumbered several times: an auth hotfix shipped as 0.7.7, large files as 0.7.8, the upstream
 sign-in fix as 0.7.9, crash survival as 0.7.10 and the login-form error as 0.7.11, so this release
@@ -20,8 +20,8 @@ changes meaning, so 0.7.11 and 0.7.12 roll forward and back on the same database
 `capabilities{streaming, pushNotifications, extensions[]}`, `securitySchemes`,
 `securityRequirements`, default modes, skills with `description` and `tags`. Custom keys leave
 `capabilities` and the top-level `extensions` object. `did`, `kind`, `runtime` and `transport` move
-into the `https://agentid.rs/ext/did/v1` extension params; limits into
-`https://agentid.rs/ext/messages/v1`.
+into the `https://neutronid.ai/ext/did/v1` extension params; limits into
+`https://neutronid.ai/ext/messages/v1`.
 
 ### 1.2 JWS card signature
 
@@ -45,7 +45,7 @@ Card entry, public part only:
 
 ```json
 {
-  "uri": "https://agentid.rs/ext/persona/v1",
+  "uri": "https://neutronid.ai/ext/persona/v1",
   "required": false,
   "params": {
     "pronouns": "they/them",
@@ -396,7 +396,7 @@ unchanged.
 | `act_for`      | The agent's `enrolled_by`, set only when all three hold: that user added the key that signed the token exchange (`agent_keys.added_by` equals `enrolled_by`); the user owns the agent's tenant; the account is not pending deletion, purging or deleted. The bare user id (`usr_…`), equal to the `sub` the engine's OIDC provider issues that user. |
 | `tenant_owner` | An owner of the agent's tenant (`tenancy::owners`): the enroller when the enroller is an owner, otherwise the lexicographically first owner. Whenever `act_for` is set it equals `tenant_owner` and `enrolled_by`. With several owners the value can differ between agents, so a service must not key a tenant on it.                                |
 
-For the AgentID pages: `act_for` is the live owner who enrolled the agent, and only for a key that
+For the NeutronID pages: `act_for` is the live owner who enrolled the agent, and only for a key that
 owner added. A key someone else adds next to the enroller's keys mints without `act_for`.
 
 **Rule.** Any operation that revokes all of an agent's keys sets `enrolled_by` to its caller, under

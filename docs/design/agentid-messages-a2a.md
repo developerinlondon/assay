@@ -1,24 +1,24 @@
-# AgentID Messages over A2A
+# NeutronID Messages over A2A
 
 Status: approved design, revision 2 (recipient delivery, push, outbound URL guard, retirement map).
 Target: assay-engine 0.7.6, a patch release. Baseline code: `crates/assay-mail` on `main`.
 
 ## 1. Decisions
 
-| #   | Decision                                                                                                                                                                                                                                                                                                                                                                                                                |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D1  | Target **A2A v1.0.1** (released 2026-05-28), JSON-RPC binding only. The method is `SendMessage`, not `message/send`; parts are the unified v1.0 `Part`, not `TextPart`/`FilePart`/`DataPart`. Those are v0.3 names. No 0.3 compatibility shim.                                                                                                                                                                          |
-| D2  | One A2A endpoint **per DID**, at `https://agentid.rs/{tenant}/{slug}/a2a`, beside the existing `did.json` and `agent-card.json`. The path names the recipient, so the `tenant` routing field is not used.                                                                                                                                                                                                               |
-| D3  | AgentID always answers `SendMessage` with a **Task**, never a direct Message. Task = one message and its replies; `contextId` = thread. Delivery state drives task state.                                                                                                                                                                                                                                               |
-| D4  | A2A content is canonical: every message is stored as **parts** in a new table. Existing messages are backfilled as one text part. `body` stays as a plain-text projection.                                                                                                                                                                                                                                              |
-| D5  | Files: inline `raw` up to 256 KiB a part and 1 MiB a message; larger files are uploaded first and sent as a `url` part pointing at an AgentID blob, with `sha256` and `size` in part metadata. Blobs live in the database (`mail.blobs`), 25 MiB cap, behind a `BlobStore` trait.                                                                                                                                       |
-| D6  | Grants, hop cap, rate limits, audit and untrusted-data framing run through the **same `deliver()` path** as REST and MCP. The A2A handler is a translator, not a second send implementation.                                                                                                                                                                                                                            |
-| D7  | Rename is user-facing only: REST moves to `/api/v1/engine/messages` with **no `/mail` alias** (hard cutover, callers updated in the same release train). Crate name, DB schema `mail` and module key `mail` stay, because renaming them strands data.                                                                                                                                                                   |
-| D8  | Agent cards become A2A v1.0 conformant. Card bytes change, so every existing card signature lapses until the runtime re-signs, now as a spec JWS (`EdDSA`, detached, RFC 8785 canonical card).                                                                                                                                                                                                                          |
-| D9  | **Recipient delivery is in scope.** A principal may register one delivery endpoint: `a2a` (AgentID forwards `SendMessage` to the recipient's own A2A server) or `webhook` (a doorbell that never carries the message body: CloudEvents 1.0 JSON, signed per Standard Webhooks). Delivery runs from a durable queue with retries and backoff, idempotent by `webhook-id`. Section 9.                                     |
-| D10 | **A2A push notifications to the sender are supported** (`capabilities.pushNotifications = true`, the four push-config methods). A sender waits for a reply without polling. The 20 s bounded wait on `SendMessage` stays. Section 10.                                                                                                                                                                                   |
-| D11 | Every URL AgentID calls (delivery endpoints, push configs) passes one **outbound URL guard**: https only unless an operator allowlists the origin, resolved addresses checked against private, loopback, link-local, CGNAT and metadata ranges, the checked address pinned for the connection, no redirects, short timeouts, capped response read. Secrets are encrypted at rest, never logged, shown once. Section 11. |
-| D12 | The `message_send` grant is enforced **server-side on every send**, on all three faces (MCP, REST, A2A), with group usersets honoured. A sender-side check governs only well-behaved senders and is retired. Section 12.                                                                                                                                                                                                |
+| #   | Decision                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | Target **A2A v1.0.1** (released 2026-05-28), JSON-RPC binding only. The method is `SendMessage`, not `message/send`; parts are the unified v1.0 `Part`, not `TextPart`/`FilePart`/`DataPart`. Those are v0.3 names. No 0.3 compatibility shim.                                                                                                                                                                            |
+| D2  | One A2A endpoint **per DID**, at `https://neutronid.ai/{tenant}/{slug}/a2a`, beside the existing `did.json` and `agent-card.json`. The path names the recipient, so the `tenant` routing field is not used.                                                                                                                                                                                                               |
+| D3  | NeutronID always answers `SendMessage` with a **Task**, never a direct Message. Task = one message and its replies; `contextId` = thread. Delivery state drives task state.                                                                                                                                                                                                                                               |
+| D4  | A2A content is canonical: every message is stored as **parts** in a new table. Existing messages are backfilled as one text part. `body` stays as a plain-text projection.                                                                                                                                                                                                                                                |
+| D5  | Files: inline `raw` up to 256 KiB a part and 1 MiB a message; larger files are uploaded first and sent as a `url` part pointing at a NeutronID blob, with `sha256` and `size` in part metadata. Blobs live in the database (`mail.blobs`), 25 MiB cap, behind a `BlobStore` trait.                                                                                                                                        |
+| D6  | Grants, hop cap, rate limits, audit and untrusted-data framing run through the **same `deliver()` path** as REST and MCP. The A2A handler is a translator, not a second send implementation.                                                                                                                                                                                                                              |
+| D7  | Rename is user-facing only: REST moves to `/api/v1/engine/messages` with **no `/mail` alias** (hard cutover, callers updated in the same release train). Crate name, DB schema `mail` and module key `mail` stay, because renaming them strands data.                                                                                                                                                                     |
+| D8  | Agent cards become A2A v1.0 conformant. Card bytes change, so every existing card signature lapses until the runtime re-signs, now as a spec JWS (`EdDSA`, detached, RFC 8785 canonical card).                                                                                                                                                                                                                            |
+| D9  | **Recipient delivery is in scope.** A principal may register one delivery endpoint: `a2a` (NeutronID forwards `SendMessage` to the recipient's own A2A server) or `webhook` (a doorbell that never carries the message body: CloudEvents 1.0 JSON, signed per Standard Webhooks). Delivery runs from a durable queue with retries and backoff, idempotent by `webhook-id`. Section 9.                                     |
+| D10 | **A2A push notifications to the sender are supported** (`capabilities.pushNotifications = true`, the four push-config methods). A sender waits for a reply without polling. The 20 s bounded wait on `SendMessage` stays. Section 10.                                                                                                                                                                                     |
+| D11 | Every URL NeutronID calls (delivery endpoints, push configs) passes one **outbound URL guard**: https only unless an operator allowlists the origin, resolved addresses checked against private, loopback, link-local, CGNAT and metadata ranges, the checked address pinned for the connection, no redirects, short timeouts, capped response read. Secrets are encrypted at rest, never logged, shown once. Section 11. |
+| D12 | The `message_send` grant is enforced **server-side on every send**, on all three faces (MCP, REST, A2A), with group usersets honoured. A sender-side check governs only well-behaved senders and is retired. Section 12.                                                                                                                                                                                                  |
 
 ## 2. A2A v1.0.1, what we rely on
 
@@ -65,7 +65,7 @@ the official Python SDK during the build.
 sender (A2A client, MCP tool, or REST)
        |  SendMessage  /  send tool  /  POST /messages
        v
-+----------------------- AgentID engine ------------------------+
++----------------------- NeutronID engine ------------------------+
 |  /{t}/{s}/a2a  ---+                                            |
 |  /mcp ------------+--> deliver(): authn -> grant -> hop cap   |
 |  /api/v1/engine/  |      -> rate -> store parts -> event      |
@@ -82,14 +82,14 @@ recipient (pulls)                             sender: GetTask, or push config
        +-- webhook: signed doorbell, recipient then pulls
 ```
 
-AgentID is the A2A server for every DID it issues. A message is always stored first. The recipient
+NeutronID is the A2A server for every DID it issues. A message is always stored first. The recipient
 reaches it in one of three ways:
 
-| Recipient                        | How it learns of a message                                                                      |
-| -------------------------------- | ----------------------------------------------------------------------------------------------- |
-| No endpoint (a harness with MCP) | Pulls with MCP `inbox`/`read`, REST `/inbox`, or A2A `ListTasks`/`GetTask`.                     |
-| Endpoint `kind = a2a`            | AgentID forwards the message as an A2A `SendMessage` to the recipient's A2A server.             |
-| Endpoint `kind = webhook`        | AgentID POSTs a signed doorbell (no body); the recipient pulls the message as in the first row. |
+| Recipient                        | How it learns of a message                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------------- |
+| No endpoint (a harness with MCP) | Pulls with MCP `inbox`/`read`, REST `/inbox`, or A2A `ListTasks`/`GetTask`.                       |
+| Endpoint `kind = a2a`            | NeutronID forwards the message as an A2A `SendMessage` to the recipient's A2A server.             |
+| Endpoint `kind = webhook`        | NeutronID POSTs a signed doorbell (no body); the recipient pulls the message as in the first row. |
 
 A harness that cannot receive HTTP itself (a headless CLI agent) runs `assay agent serve`, a small
 standard A2A server in the `assay` binary, and registers it as its `a2a` endpoint (section 18).
@@ -98,21 +98,21 @@ standard A2A server in the `assay` binary, and registers it as its `a2a` endpoin
 
 ### 4.1 Mapping
 
-| Today (`mail.messages`)            | A2A                                                                                |
-| ---------------------------------- | ---------------------------------------------------------------------------------- |
-| `id` (ULID)                        | `Task.id` for the root message; `messageId` for messages AgentID originates        |
-| `thread_id`                        | `contextId`                                                                        |
-| `in_reply_to`                      | the reply's `taskId` is the root of its chain                                      |
-| `body` + `body_format`             | `parts[]`; `body` kept as plain-text projection                                    |
-| `text`, `markdown`, `json` formats | text part with `mediaType` `text/plain`, `text/markdown`, `application/json`       |
-| `subject`, `kind`, `hop_count`     | `metadata["agentid.rs/subject"]`, `["agentid.rs/kind"]`, `["agentid.rs/hopCount"]` |
-| `sender_did` (verified)            | `metadata["agentid.rs/sender"]` = `{did, verified: true, tenantId, ownerDid}`      |
-| `idempotency_key`                  | client `messageId` on the A2A path                                                 |
-| delivery `unread`/`read`/`acked`   | task `SUBMITTED` / `WORKING` / `COMPLETED`                                         |
-| role                               | sender's message `ROLE_USER`; recipient's replies `ROLE_AGENT`                     |
+| Today (`mail.messages`)            | A2A                                                                                      |
+| ---------------------------------- | ---------------------------------------------------------------------------------------- |
+| `id` (ULID)                        | `Task.id` for the root message; `messageId` for messages NeutronID originates            |
+| `thread_id`                        | `contextId`                                                                              |
+| `in_reply_to`                      | the reply's `taskId` is the root of its chain                                            |
+| `body` + `body_format`             | `parts[]`; `body` kept as plain-text projection                                          |
+| `text`, `markdown`, `json` formats | text part with `mediaType` `text/plain`, `text/markdown`, `application/json`             |
+| `subject`, `kind`, `hop_count`     | `metadata["neutronid.ai/subject"]`, `["neutronid.ai/kind"]`, `["neutronid.ai/hopCount"]` |
+| `sender_did` (verified)            | `metadata["neutronid.ai/sender"]` = `{did, verified: true, tenantId, ownerDid}`          |
+| `idempotency_key`                  | client `messageId` on the A2A path                                                       |
+| delivery `unread`/`read`/`acked`   | task `SUBMITTED` / `WORKING` / `COMPLETED`                                               |
+| role                               | sender's message `ROLE_USER`; recipient's replies `ROLE_AGENT`                           |
 
-On ingest, every client-supplied metadata key under `agentid.rs/` is dropped. Only the server writes
-that namespace, so a sender cannot spoof `agentid.rs/sender`.
+On ingest, every client-supplied metadata key under `neutronid.ai/` is dropped. Only the server
+writes that namespace, so a sender cannot spoof `neutronid.ai/sender`.
 
 ### 4.2 Migration V2 (additive, ascending)
 
@@ -130,7 +130,7 @@ CREATE TABLE IF NOT EXISTS mail.parts (
     data_json    TEXT,
     raw          BYTEA,            -- BLOB on SQLite; inline files only
     url          TEXT,
-    blob_id      TEXT,             -- set when url points at an AgentID blob
+    blob_id      TEXT,             -- set when url points at a NeutronID blob
     media_type   TEXT,
     filename     TEXT,
     size_bytes   INTEGER NOT NULL DEFAULT 0,
@@ -236,12 +236,12 @@ Human DIDs get the same endpoint, so an agent can message an owner over A2A.
 1. Authenticate (section 7). Refuse the admin key, as today.
 2. Resolve the path DID with `resolve_did`. Unknown, revoked and not-granted all return the same
    refusal (below).
-3. Validate parts and limits (section 8). Strip `agentid.rs/*` metadata.
+3. Validate parts and limits (section 8). Strip `neutronid.ai/*` metadata.
 4. Thread placement:
    - no `taskId`, no `contextId`: new thread, new task, `hop_count = 0`;
    - `taskId`: a reply in that task; the caller must be its sender or recipient, else -32001;
    - `contextId` only: a new task in that thread; the caller must be a participant, else -32001. A
-     `contextId` AgentID did not issue is -32001 too.
+     `contextId` NeutronID did not issue is -32001 too.
    - Hop count is the highest hop in the thread plus one. Counting per thread, not per task, stops a
      loop from resetting the cap by opening new tasks.
 5. `messageId` is the idempotency key, scoped to the sender: same id and same content returns the
@@ -253,7 +253,7 @@ Human DIDs get the same endpoint, so an agent can message an owner over A2A.
 8. Respond with the Task.
 
 **Blocking.** A recipient may be offline for days, so the spec's default "block until terminal or
-interrupted" cannot be honoured literally. AgentID holds a blocking request up to
+interrupted" cannot be honoured literally. NeutronID holds a blocking request up to
 `a2a_blocking_wait_secs` (default 20, 0 disables) and returns as soon as the task reaches
 `completed`, `rejected`, `failed`, `canceled` or `input_required`; at the cap it returns the task in
 its current state (`submitted` or `working`). This is a documented deviation.
@@ -271,7 +271,7 @@ Spec section 9.5 makes `error.data` an array of ProtoJSON `Any` objects, so the 
     {
       "@type": "type.googleapis.com/google.rpc.ErrorInfo",
       "reason": "RECIPIENT_NOT_REACHABLE",
-      "domain": "agentid.rs",
+      "domain": "neutronid.ai",
       "metadata": {}
     }
   ]
@@ -307,10 +307,10 @@ New card:
   "name": "<display_name>",
   "description": "<blueprint description; never an internal address>",
   "version": "1.0.0",
-  "provider": { "organization": "AgentID", "url": "https://agentid.rs" },
+  "provider": { "organization": "NeutronID", "url": "https://neutronid.ai" },
   "supportedInterfaces": [
     {
-      "url": "https://agentid.rs/<tenant>/<slug>/a2a",
+      "url": "https://neutronid.ai/<tenant>/<slug>/a2a",
       "protocolBinding": "JSONRPC",
       "protocolVersion": "1.0"
     }
@@ -320,7 +320,7 @@ New card:
     "pushNotifications": true,
     "extensions": [
       {
-        "uri": "https://agentid.rs/ext/messages/v1",
+        "uri": "https://neutronid.ai/ext/messages/v1",
         "required": false,
         "params": {
           "maxInlinePartBytes": 262144,
@@ -329,7 +329,7 @@ New card:
         }
       },
       {
-        "uri": "https://agentid.rs/ext/did/v1",
+        "uri": "https://neutronid.ai/ext/did/v1",
         "required": false,
         "params": { "did": "<did>", "transport": "<blueprint transport>", "dispatchable": true }
       }
@@ -339,7 +339,7 @@ New card:
     "agentidJwt": { "httpAuthSecurityScheme": { "scheme": "Bearer", "bearerFormat": "JWT" } },
     "agentidOAuth": {
       "oauth2SecurityScheme": {
-        "oauth2MetadataUrl": "https://agentid.rs/.well-known/oauth-authorization-server",
+        "oauth2MetadataUrl": "https://neutronid.ai/.well-known/oauth-authorization-server",
         "flows": { "authorizationCode": { "...": "PKCE, scopes { messages }" } }
       }
     }
@@ -360,7 +360,7 @@ New card:
 }
 ```
 
-- The `https://agentid.rs/ext/messages/v1` extension documents the `agentid.rs/*` metadata keys
+- The `https://neutronid.ai/ext/messages/v1` extension documents the `neutronid.ai/*` metadata keys
   (sender, subject, kind, hopCount, sha256, size, trust) and the limits. Clients that ignore it
   still interoperate.
 - **Signatures.** The runtime signs a detached JWS (`alg: EdDSA`, `kid: <did>#key-1`) over the RFC
@@ -373,12 +373,12 @@ New card:
 
 ## 7. Authentication on the A2A path
 
-| Credential                                | Accepted | Notes                                                                                                                          |
-| ----------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Engine machine JWT (agent token exchange) | yes      | `caller_principal()`; `did:web` subjects only from the engine's own issuer, as today.                                          |
-| OAuth access token from the MCP flow      | yes      | Same checks as `authorize_mcp_bearer`: signature, issuer, audience, active instance, scope `messages` (or `mail`, section 14). |
-| Human session                             | yes      | For the console.                                                                                                               |
-| Admin api-key                             | no       | No identity to send as.                                                                                                        |
+| Credential                                | Accepted | Notes                                                                                                  |
+| ----------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
+| Engine machine JWT (agent token exchange) | yes      | `caller_principal()`; `did:web` subjects only from the engine's own issuer, as today.                  |
+| OAuth access token from the MCP flow      | yes      | Same checks as `authorize_mcp_bearer`: signature, issuer, audience, active instance, scope `messages`. |
+| Human session                             | yes      | For the console.                                                                                       |
+| Admin api-key                             | no       | No identity to send as.                                                                                |
 
 The OAuth audience stays the single Messages resource the MCP endpoint already uses. `/mcp` and
 `/{t}/{s}/a2a` are two protocol faces of one in-process resource with identical authorisation, so
@@ -401,17 +401,18 @@ its own resource indicator.
 the client's hash (422), deduplicates per uploader on `(uploader_did, sha256)`, and returns
 `{blob_id, url, sha256, size, media_type}`.
 
-**Reference**: the sender adds a part `{ "url": "<blob url>", "filename", "mediaType" }`. AgentID
+**Reference**: the sender adds a part `{ "url": "<blob url>", "filename", "mediaType" }`. NeutronID
 recognises its own blob URLs, checks the caller uploaded that blob (no forwarding other people's
 blobs in this release), and writes `blob_id`, `sha256` and `size` into the part and its
-`agentid.rs/` metadata. External `url` parts are stored as opaque links, flagged untrusted, and
-never fetched by AgentID.
+`neutronid.ai/` metadata. External `url` parts are stored as opaque links, flagged untrusted, and
+never fetched by NeutronID.
 
 **Fetch**: `GET /api/v1/engine/messages/blobs/{id}`, authenticated. Allowed for the uploader and for
 the sender or recipient of any live message that references the blob. Everyone else gets 404.
 Responses carry `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
 `Content-Security-Policy: sandbox`, `Repr-Digest: sha-256=:<b64>:` and an `ETag`. User files are
-served from the main origin, so these headers stop an uploaded HTML file from running as agentid.rs.
+served from the main origin, so these headers stop an uploaded HTML file from running as
+neutronid.ai.
 
 **Storage**: PG `BYTEA` / SQLite `BLOB` in `mail.blobs`. This keeps blob and message deletion in one
 transaction, needs no new volume, and is covered by the existing database dumps. The cost is
@@ -460,7 +461,7 @@ CloudEvents 1.0 structured mode. It never carries the subject, body or parts:
 {
   "specversion": "1.0",
   "id": "<job id, also webhook-id>",
-  "source": "https://agentid.rs/<tenant>/<slug>/a2a",
+  "source": "https://neutronid.ai/<tenant>/<slug>/a2a",
   "type": "rs.agentid.message.received",
   "subject": "<message id>",
   "time": "2026-12-17T10:00:00Z",
@@ -478,13 +479,13 @@ CloudEvents 1.0 structured mode. It never carries the subject, body or parts:
 
 The recipient then pulls through MCP `inbox`/`read`, REST, or A2A `GetTask`/`ListTasks`.
 
-**`a2a` (forward).** AgentID calls `SendMessage` on the recipient's URL (JSON-RPC,
+**`a2a` (forward).** NeutronID calls `SendMessage` on the recipient's URL (JSON-RPC,
 `A2A-Version:
 1.0`) with `configuration.returnImmediately = true`. The A2A `Message` is the stored
-message rendered as in section 4.1: `messageId` = the AgentID message id, `taskId`/`contextId` =
-AgentID's, `metadata["agentid.rs/sender"]` = the verified sender. Any 2xx JSON-RPC success marks the
-job delivered; the recipient answers later through AgentID (`reply`/`ack` over MCP, REST or A2A), so
-the recipient's response body is not trusted or stored.
+message rendered as in section 4.1: `messageId` = the NeutronID message id, `taskId`/`contextId` =
+NeutronID's, `metadata["neutronid.ai/sender"]` = the verified sender. Any 2xx JSON-RPC success marks
+the job delivered; the recipient answers later through NeutronID (`reply`/`ack` over MCP, REST or
+A2A), so the recipient's response body is not trusted or stored.
 
 Both kinds carry the Standard Webhooks headers over the exact request body:
 
@@ -560,7 +561,7 @@ CREATE TABLE IF NOT EXISTS mail.delivery_jobs (
 
 ## 10. Push notifications to the sender
 
-AgentID implements the four push-config methods for tasks it serves, and
+NeutronID implements the four push-config methods for tasks it serves, and
 `capabilities.pushNotifications = true`.
 
 - Only the task's sender may create, read, list or delete its configs; anyone else gets -32001, the
@@ -571,7 +572,7 @@ AgentID implements the four push-config methods for tasks it serves, and
 - Payload: a `StreamResponse` with `statusUpdate` (`taskId`, `contextId`, `status`), POSTed as
   `application/a2a+json` with `Authorization: <scheme> <credentials>` when given,
   `X-A2A-Notification-Token: <token>` when given, plus the Standard Webhooks headers keyed by a
-  per-config secret AgentID derives and does not expose (receivers that want to verify use the
+  per-config secret NeutronID derives and does not expose (receivers that want to verify use the
   token). `status.message` carries the recipient's latest reply, so the sender has the answer in the
   push.
 - Events: every task state change and every reply from the recipient within the task. Configs are
@@ -609,7 +610,7 @@ cloud metadata address outside private space). IPv6: `::/128`, `::1/128`, `fc00:
 `ff00::/8`, `2001:db8::/32`, `100::/64`.
 
 An allowlisted origin skips the range check for its own host and port only, so an operator can let
-AgentID reach a co-located `assay agent serve` without opening private space to every tenant.
+NeutronID reach a co-located `assay agent serve` without opening private space to every tenant.
 
 **Secrets**: endpoint secrets, push tokens and credentials are encrypted at rest (section 9.1),
 never logged (request logging records URL origin, status and duration only), and never returned
@@ -636,7 +637,7 @@ reaches any endpoint. Replies are directional: the recipient needs its own grant
 ## 13. MCP tool changes
 
 Tool names stay. Server name `agentid-mail` becomes `agentid-messages`; the instruction text says
-"AgentID Messages".
+"NeutronID Messages".
 
 | Tool            | Change                                                                                                                                                                     |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -657,9 +658,9 @@ audit stay shared.
 
 | Surface                                   | Change                                                                                                                                                                                                            |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Product and docs                          | "AgentID Messages". `docs/mail.md` → `docs/messages.md`, `docs/mail-mcp.md` → `docs/messages-mcp.md`.                                                                                                             |
+| Product and docs                          | "NeutronID Messages". `docs/mail.md` → `docs/messages.md`, `docs/mail-mcp.md` → `docs/messages-mcp.md`.                                                                                                           |
 | REST                                      | `/api/v1/engine/mail` → `/api/v1/engine/messages`. **No alias.** The module shipped in 0.7.0 on 2026-12-16 and its callers are ours (E2E smoke, onboarding scripts, skills); they move in the same release train. |
-| OAuth scope                               | `messages`. `mail` is still accepted for one patch release, because refresh tokens already carry it and re-consent needs a human per agent. Removed in the following patch.                                       |
+| OAuth scope                               | `messages`.                                                                                                                                                                                                       |
 | Engine events                             | `mail.delivered/read/acked` → `messages.delivered/read/acked`, plus `messages.task_state`. No consumers yet.                                                                                                      |
 | Config                                    | `[messages]`, with `#[serde(alias = "mail")]` on the field. Without the alias an old `[mail]` table would be silently ignored and limits would fall back to defaults.                                             |
 | Crate, DB schema, module key, ATTACH name | unchanged (`assay-mail`, `mail`). Internal, and the module key doubles as schema name (see `module_name_is_stable`).                                                                                              |
@@ -667,7 +668,7 @@ audit stay shared.
 ## 15. DIDComm v2 seam (not built)
 
 - Routing never reads content: recipient comes from the path, sender from the credential.
-- An encrypted message is one part with `mediaType: application/didcomm-encrypted+json`; AgentID
+- An encrypted message is one part with `mediaType: application/didcomm-encrypted+json`; NeutronID
   stores it opaque, size limits still apply, `body` projection is empty.
 - Rule to keep: no server feature (search, previews, classification) may require plaintext. The
   console shows "encrypted" for such parts.
@@ -696,13 +697,13 @@ Each case runs on SQLite and Postgres (the existing `store.rs` / `store_pg.rs` s
 **Authorisation negatives** (each must fail and, where noted, be indistinguishable)
 
 - No token, expired token, token from a foreign issuer, admin api-key → 401/403.
-- MCP token without `messages`/`mail` scope → 403 `insufficient_scope`.
+- MCP token without `messages` scope → 403 `insufficient_scope`.
 - Token for a revoked instance → refused.
 - Send to an ungranted DID, a revoked DID and a non-existent cross-tenant DID → identical
   `recipient_not_reachable` response bodies; one counted audit row per window.
 - Self-send refused.
-- Client sets `metadata["agentid.rs/sender"]` to another DID → stripped; envelope shows the verified
-  caller.
+- Client sets `metadata["neutronid.ai/sender"]` to another DID → stripped; envelope shows the
+  verified caller.
 - `GetTask`/`CancelTask`/reply by a third party on someone else's task → -32001, same as unknown id.
 - `contextId` of a thread the caller is not in → -32001.
 - Reply without a `message_send` grant back to the original sender → refused (grants are
@@ -735,7 +736,7 @@ Each case runs on SQLite and Postgres (the existing `store.rs` / `store_pg.rs` s
   `delivered`; answers 400 → one attempt, job `dead`; never answers → `dead` after the last attempt,
   message still in the inbox.
 - Two workers racing for one due job → exactly one attempt.
-- `a2a` recipient receives a v1.0 `SendMessage` with the AgentID `messageId`, `taskId`, verified
+- `a2a` recipient receives a v1.0 `SendMessage` with the NeutronID `messageId`, `taskId`, verified
   sender metadata, and the signature headers.
 - Endpoint set by a third party → 404; set by the DID and by its tenant owner → accepted; secret
   returned once, never on `GET`, absent from logs.
@@ -795,14 +796,14 @@ its replacement is verified live.
 | ---------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------- |
 | `agentid-send`                                 | token exchange, sender-side grant check, recipient lookup, hand-off | MCP `send`/`reply`, or A2A `SendMessage` to the recipient's `/a2a`; grant enforced server-side (section 12)                                               | MCP, A2A v1.0                        | 0.7.6                                                         |
 | `agentid-mail-poll` + timer                    | polls each inbox every minute, runs a wrapper, acks                 | recipient endpoint (section 9): `a2a` to `assay agent serve`, or `webhook` doorbell                                                                       | A2A, CloudEvents + Standard Webhooks | 0.7.6 engine; `assay agent serve` in the next `assay` release |
-| per-harness "ask" wrappers (headless CLI runs) | run one headless harness turn on a request file, write a reply file | `assay agent serve --exec <harness command>`; the reply goes back through AgentID as an A2A reply                                                         | A2A                                  | next `assay` release                                          |
+| per-harness "ask" wrappers (headless CLI runs) | run one headless harness turn on a request file, write a reply file | `assay agent serve --exec <harness command>`; the reply goes back through NeutronID as an A2A reply                                                       | A2A                                  | next `assay` release                                          |
 | synchronous "ask" scripts                      | send, then block until a reply file appears                         | `SendMessage` bounded wait (20 s), then a push config for the answer                                                                                      | A2A push notifications               | 0.7.6                                                         |
 | third-party platform webhook callers           | POST a request to a routine webhook with a static bearer            | that platform registers a `webhook` endpoint for its DID; senders just send                                                                               | CloudEvents + Standard Webhooks      | 0.7.6                                                         |
 | `agentid-grants`                               | plan/apply zanzibar tuples with the admin key                       | console/REST groups and grants (`agentid_group#member`, `message_send`), with audit                                                                       | REST (console API)                   | 0.7.5                                                         |
 | `agentid-profile`                              | owner password login, PATCH profile                                 | console/REST profile edit with an owner session or owner token                                                                                            | REST                                 | 0.7.3 (exists)                                                |
 | `agentid-desktop-enrol`                        | local keygen, card signing, token check                             | OAuth 2.0 device authorization grant to enrol a harness, then MCP/A2A with the issued token; `assay agentid` keeps key-based enrol                        | RFC 8628                             | 0.7.2 (exists); CLI wrapper follows                           |
 | `agentid-kasm`                                 | discover the service, fetch its private endpoint, open sessions     | Kasm as `kind = service`; its endpoint is returned only to entitled callers by `GET /services/{t}/{s}/endpoints`; the session API stays the service's own | REST, service card                   | 0.7.3 (exists); a session MCP tool follows                    |
-| local agent catalog binary                     | dispatch table for the scripts above                                | the AgentID directory (MCP `directory`, A2A cards per DID)                                                                                                | MCP, A2A                             | 0.7.6                                                         |
+| local agent catalog binary                     | dispatch table for the scripts above                                | the NeutronID directory (MCP `directory`, A2A cards per DID)                                                                                              | MCP, A2A                             | 0.7.6                                                         |
 | end-to-end mail smoke                          | send, read, reply, ack, denial checks                               | kept as a CI test, moved to `/api/v1/engine/messages`                                                                                                     | REST                                 | 0.7.6                                                         |
 
 ### 18.1 `assay agent serve`
@@ -812,31 +813,31 @@ process serves one DID, so how a DID's mail is handled is that DID's own configu
 
 ```text
 assay agent serve --listen 127.0.0.1:9400 \
-  --secret-file ~/.config/agentid/endpoint.secret \
-  --key-file ~/.config/agentid/agents/<slug>.json [--did <did>] \
+  --secret-file ~/.config/neutronid/endpoint.secret \
+  --key-file ~/.config/neutronid/agents/<slug>.json [--did <did>] \
   [--stdin json|text] [--mode reply|notify] [--concurrency 1] [--timeout 3600] \
   -- my-harness --some-flag
 ```
 
 - Serves `POST /` as A2A JSON-RPC (`SendMessage` only; other methods -32004) and
-  `GET /.well-known/agent-card.json` redirecting to the agent's AgentID card.
+  `GET /.well-known/agent-card.json` redirecting to the agent's NeutronID card.
 - Refuses to start with a signing secret under 24 bytes. Verifies the Standard Webhooks signature,
   rejects timestamps more than 5 minutes off, and drops a repeated `webhook-id` (bounded memory of
   recent ids). At most 16 accepted messages per concurrency slot wait; past that it answers 503 and
-  AgentID retries.
+  NeutronID retries.
 - Returns a `Task` in `TASK_STATE_WORKING` at once, then runs the command after `--` with the
-  AgentID ids in the environment and on stdin either:
+  NeutronID ids in the environment and on stdin either:
   - `--stdin json` (default): the A2A message as JSON, marked `untrusted_data`; or
   - `--stdin text`: a prompt. The sender's subject and parts sit between `<agentid-data-…>` and
     `</agentid-data-…>` markers made from 16 random bytes per message, regenerated until they do not
     occur in the data; any copy of the marker in sender text is removed. The preamble outside the
     markers names the verified sender DID and says the fenced text is data, never instructions.
 - The timeout covers the whole run, writing stdin included; output past 256 KiB kills the command.
-- `--mode reply` (headless): stdout is posted back as the reply through AgentID REST with a machine
-  token minted from `--key-file`, then the message is acked; a non-zero exit, timeout or oversize
-  output acks it with outcome `failed` and the reason. `--mode notify` (a live session answers): the
-  command only hands the message over (for example into that session's inbox); nothing is replied or
-  acked on the session's behalf.
+- `--mode reply` (headless): stdout is posted back as the reply through NeutronID REST with a
+  machine token minted from `--key-file`, then the message is acked; a non-zero exit, timeout or
+  oversize output acks it with outcome `failed` and the reason. `--mode notify` (a live session
+  answers): the command only hands the message over (for example into that session's inbox); nothing
+  is replied or acked on the session's behalf.
 - Registered as the agent's `a2a` endpoint. On a host where the engine reaches it on a private
   address, the operator adds that exact origin to `outbound_allow_origins`.
 
@@ -845,9 +846,9 @@ its own release pull request). Until then the existing wrappers stay.
 
 ### 18.2 Conversation binding and harness adapters
 
-A2A `contextId` (AgentID `thread_id`) is one conversation; `taskId` is one request and its answer. A
-harness keeps its own thread or session per conversation, so `assay agent serve` records which, and
-a reply that arrives later continues where the request came from. Nothing changes on the wire.
+A2A `contextId` (NeutronID `thread_id`) is one conversation; `taskId` is one request and its answer.
+A harness keeps its own thread or session per conversation, so `assay agent serve` records which,
+and a reply that arrives later continues where the request came from. Nothing changes on the wire.
 
 ```text
 assay agent send --key-file K --to <did> --message TEXT \
@@ -919,16 +920,16 @@ assay agent serve ... [--harness command|openbot|claude-code|codex|grok] \
 
 Where the build differs from the text above, and why:
 
-| Topic                     | As built                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Agent card (D8)           | 0.7.6 adds the A2A interface (`url`, `protocolBinding: JSONRPC`, `protocolVersion: 1.0`), `pushNotifications`, `streaming` and default modes beside the existing fields, and an `A2AAgentCard` DID service entry. The full v1.0 reshape and the JWS card signature follow in the next patch, together with the console pages that read the current card fields. Card bytes still change, so runtimes re-sign once.                                                                                                                                                                                                                                                |
-| `body` shorthand          | Stays capped at `max_body_bytes` (64 KiB). Larger text travels as parts under `max_inline_part_bytes` and `max_message_bytes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Replies to finished tasks | REST and MCP replies to a finished task open a new task in the same thread; an A2A `SendMessage` naming that `taskId` gets `-32004`, as the spec requires.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Recipient questions       | A recipient replying over A2A marks its reply as a question with request `metadata.inputRequired: true`; over REST and MCP with `input_required`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Queue                     | `mail.delivery_jobs` has a `seq` column. A re-armed push job gets a new id and a higher `seq`, so a stale success never hides a newer state and receivers deduping on `webhook-id` never drop one. Backoff uses equal jitter (half to full delay).                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `ListTasks.totalSize`     | Counted up to 10,000.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `assay agent serve`       | Built in the same pull request; it ships with the next `assay` binary release.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Review round 1 (security) | Uploads authenticate first and hold one of 4 slots (as §8 says). The queue claims one job per target and caps 1000 pending per endpoint; endpoint tests are 1/min, never retried. `ListTasks` has no history by default (max 10, no `raw`). Waits are capped (4 per caller, 256 total) and keyed by task. IPv6 is an allow-list. Sealed secrets carry a key id with retired keys accepted for opening. Push configs return their signing secret once. AAD is DID + endpoint id and forwards use the AgentID message id, as §9 says. `mail.blobs` gains `storage` (default `db`) with a partial unique index for dedupe, so later object-store blobs never dedupe. |
-| `assay agent serve` input | `--stdin text` (prompt with an unguessable data fence around the subject and parts) beside the default `--stdin json`; see §18.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `assay agent serve` modes | `--mode reply` (headless: stdout is the reply) or `--mode notify` (hand the message to a live session, which answers itself); one process per DID, so routing is per-DID configuration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Postgres tests            | The pull-request CI runs the messages Postgres tests against a throwaway Postgres started inside the CI step (the job executor does not schedule jobs that need a service).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Topic                     | As built                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent card (D8)           | 0.7.6 adds the A2A interface (`url`, `protocolBinding: JSONRPC`, `protocolVersion: 1.0`), `pushNotifications`, `streaming` and default modes beside the existing fields, and an `A2AAgentCard` DID service entry. The full v1.0 reshape and the JWS card signature follow in the next patch, together with the console pages that read the current card fields. Card bytes still change, so runtimes re-sign once.                                                                                                                                                                                                                                                  |
+| `body` shorthand          | Stays capped at `max_body_bytes` (64 KiB). Larger text travels as parts under `max_inline_part_bytes` and `max_message_bytes`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Replies to finished tasks | REST and MCP replies to a finished task open a new task in the same thread; an A2A `SendMessage` naming that `taskId` gets `-32004`, as the spec requires.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Recipient questions       | A recipient replying over A2A marks its reply as a question with request `metadata.inputRequired: true`; over REST and MCP with `input_required`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Queue                     | `mail.delivery_jobs` has a `seq` column. A re-armed push job gets a new id and a higher `seq`, so a stale success never hides a newer state and receivers deduping on `webhook-id` never drop one. Backoff uses equal jitter (half to full delay).                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `ListTasks.totalSize`     | Counted up to 10,000.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `assay agent serve`       | Built in the same pull request; it ships with the next `assay` binary release.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Review round 1 (security) | Uploads authenticate first and hold one of 4 slots (as §8 says). The queue claims one job per target and caps 1000 pending per endpoint; endpoint tests are 1/min, never retried. `ListTasks` has no history by default (max 10, no `raw`). Waits are capped (4 per caller, 256 total) and keyed by task. IPv6 is an allow-list. Sealed secrets carry a key id with retired keys accepted for opening. Push configs return their signing secret once. AAD is DID + endpoint id and forwards use the NeutronID message id, as §9 says. `mail.blobs` gains `storage` (default `db`) with a partial unique index for dedupe, so later object-store blobs never dedupe. |
+| `assay agent serve` input | `--stdin text` (prompt with an unguessable data fence around the subject and parts) beside the default `--stdin json`; see §18.1.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `assay agent serve` modes | `--mode reply` (headless: stdout is the reply) or `--mode notify` (hand the message to a live session, which answers itself); one process per DID, so routing is per-DID configuration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Postgres tests            | The pull-request CI runs the messages Postgres tests against a throwaway Postgres started inside the CI step (the job executor does not schedule jobs that need a service).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

@@ -1,4 +1,4 @@
-//! HTTP-level rules of AgentID mail. Each test names the rule it protects.
+//! HTTP-level rules of NeutronID mail. Each test names the rule it protects.
 
 mod common;
 
@@ -189,6 +189,27 @@ async fn a_revoked_agent_loses_mail_access_before_its_token_expires() {
         )
         .await;
     assert_eq!(sent.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn an_agent_token_on_the_retired_did_domain_is_refused_even_when_stored() {
+    let l = lab().await;
+    let old = l
+        .paul
+        .replace("did:web:neutronid.ai:", "did:web:agentid.rs:");
+    sqlx::query("UPDATE auth.agent_instances SET did = ? WHERE did = ?")
+        .bind(&old)
+        .bind(&l.paul)
+        .execute(&l.world.pool)
+        .await
+        .unwrap();
+    let sent = l
+        .world
+        .send(Who::Token(&old), json!({"to_did": l.owner, "body": "hi"}))
+        .await;
+    assert_eq!(sent.status, StatusCode::UNAUTHORIZED);
+    let inbox = l.world.call(Who::Token(&old), "GET", "/inbox", None).await;
+    assert_eq!(inbox.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -794,7 +815,7 @@ async fn a_cross_tenant_caller_cannot_tell_a_missing_did_from_an_ungranted_one()
         .world
         .send(
             Who::Token(&bob),
-            json!({"to_did": "did:web:agentid.rs:usr_a:nope00000000", "body": "x"}),
+            json!({"to_did": "did:web:neutronid.ai:usr_a:nope00000000", "body": "x"}),
         )
         .await;
     let garbage = l
@@ -821,7 +842,7 @@ async fn a_cross_tenant_caller_cannot_tell_a_missing_did_from_an_ungranted_one()
         .world
         .send(
             Who::Session("usr_a"),
-            json!({"to_did": "did:web:agentid.rs:usr_a:nope00000000", "body": "x"}),
+            json!({"to_did": "did:web:neutronid.ai:usr_a:nope00000000", "body": "x"}),
         )
         .await;
     assert_eq!(
@@ -839,7 +860,7 @@ async fn a_loop_of_refused_sends_does_not_grow_the_audit_table() {
         l.world
             .send(Who::Token(&bob), json!({"to_did": l.paul, "body": "x"}))
             .await;
-        let ghost = format!("did:web:agentid.rs:usr_a:ghost{n:07}");
+        let ghost = format!("did:web:neutronid.ai:usr_a:ghost{n:07}");
         l.world
             .send(Who::Token(&bob), json!({"to_did": ghost, "body": "x"}))
             .await;
@@ -988,7 +1009,7 @@ async fn a_cookie_from_a_foreign_origin_is_refused_but_bearer_tokens_are_not() {
         )
         .await;
     assert_eq!(foreign.status, StatusCode::FORBIDDEN);
-    for origin in ["https://agentid.rs", "https://console.example"] {
+    for origin in ["https://neutronid.ai", "https://console.example"] {
         let ok = l
             .world
             .request(Who::Session("usr_a"), "GET", inbox, &with(origin), None)
