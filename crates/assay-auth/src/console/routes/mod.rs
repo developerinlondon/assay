@@ -271,6 +271,11 @@ crate::route_table! {
     patch "/orgs/{id}" => tenant::orgs::rename ["org.rename" org = "id"],
     delete "/orgs/{id}" => tenant::orgs::remove ["org.delete" org = "id"],
     post "/orgs/{id}/leave" => tenant::orgs::leave ["org.leave" org = "id"],
+    post "/orgs/{id}/role/check" => tenant::bindings::role_check ["open"],
+    post "/orgs/{id}/service-bindings" => tenant::bindings::create ["bindings.manage" org = "id"],
+    get "/orgs/{id}/service-bindings" => tenant::bindings::list ["bindings.read" org = "id"],
+    delete "/orgs/{id}/service-bindings/{binding_id}" => tenant::bindings::remove ["bindings.manage" org = "id"],
+    get "/services/{service_did}/org-binding" => tenant::bindings::for_service ["open"],
     get "/actor" => perm::actors::self_actor ["agents.read"],
     get "/actors" => perm::actors::list ["agents.read"],
 }

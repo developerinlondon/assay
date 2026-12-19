@@ -45,6 +45,18 @@ pub struct RoleChange {
     pub role: Option<String>,
 }
 
+/// One Org's link to an external service tenant: the service's DID and
+/// the reference the service knows the Org by. Opaque to the engine;
+/// one row per (Org, service DID) pair.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ServiceBinding {
+    pub id: String,
+    pub tenant_id: String,
+    pub service_did: String,
+    pub external_ref: String,
+    pub created_at: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Confirmation {
     pub token_hash: String,
@@ -186,6 +198,35 @@ pub trait TenancyStore: Send + Sync + 'static {
         let _ = grant;
         anyhow::bail!("this console store keeps no grants")
     }
+
+    /// The Org's revision fingerprint: changes whenever membership or
+    /// grants in the Org change, so a service can cache role answers.
+    async fn tenant_rev(&self, tenant_id: &str) -> anyhow::Result<i64>;
+
+    /// Bind an Org to a service's external reference. `false` when the
+    /// (Org, service DID) pair is already bound.
+    async fn create_service_binding(
+        &self,
+        binding: &ServiceBinding,
+    ) -> anyhow::Result<bool>;
+    /// The Org's bindings, optionally only those for one service DID.
+    async fn list_service_bindings(
+        &self,
+        tenant_id: &str,
+        service_did: Option<&str>,
+    ) -> anyhow::Result<Vec<ServiceBinding>>;
+    /// Remove one binding by id within the Org; `false` when absent.
+    async fn delete_service_binding(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> anyhow::Result<bool>;
+    /// The binding for one service DID, whichever Org holds it: the
+    /// service-side view of `create_service_binding`.
+    async fn org_for_service(
+        &self,
+        service_did: &str,
+    ) -> anyhow::Result<Option<ServiceBinding>>;
 }
 
 fn row_grants(rows: Vec<Member>) -> Vec<Grant> {

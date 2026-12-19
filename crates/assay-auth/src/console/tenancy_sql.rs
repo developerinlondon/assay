@@ -7,7 +7,8 @@ use serde_json::Value;
 use crate::authz::Grant;
 
 use super::tenancy_store::{
-    Confirmation, Invite, Member, RoleChange, STALE_PURGE_SECS, TenancyStore, TenantState,
+    Confirmation, Invite, Member, RoleChange, STALE_PURGE_SECS, ServiceBinding, TenancyStore,
+    TenantState,
 };
 
 const SELECT_GRANTS: &str = "SELECT principal, org, scope, policy FROM auth.authz_grants";
@@ -106,6 +107,17 @@ macro_rules! tenancy_store_impl {
                 role: row.get("role"),
                 created_at: row.get("created_at"),
                 updated_at: row.get("updated_at"),
+            }
+        }
+
+        fn map_binding(row: &$row) -> ServiceBinding {
+            use sqlx::Row;
+            ServiceBinding {
+                id: row.get("id"),
+                tenant_id: row.get("tenant_id"),
+                service_did: row.get("service_did"),
+                external_ref: row.get("external_ref"),
+                created_at: row.get("created_at"),
             }
         }
 
@@ -306,6 +318,97 @@ macro_rules! tenancy_store_impl {
                 }
                 tx.commit().await.context("commit grant delete")?;
                 Ok(res.rows_affected() == 1)
+            }
+
+            async fn tenant_rev(&self, tenant_id: &str) -> Result<i64> {
+                let row = sqlx::query(&$conv(
+                    "SELECT COUNT(*) AS n, COALESCE(MAX(granted_at), 0) AS mx \
+                     FROM auth.authz_grants WHERE org = ?",
+                ))
+                .bind(tenant_id)
+                .fetch_one(&self.pool)
+                .await
+                .context("auth.authz_grants rev")?;
+                use sqlx::Row;
+                let n: i64 = row.get("n");
+                let mx: f64 = row.get("mx");
+                Ok(n * 1_000_000_000_000 + (mx * 1_000_000.0) as i64)
+            }
+
+            async fn create_service_binding(&self, b: &ServiceBinding) -> Result<bool> {
+                let res = sqlx::query(&$conv(
+                    "INSERT INTO auth.org_service_bindings
+                         (id, tenant_id, service_did, external_ref, created_at)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (tenant_id, service_did) DO NOTHING",
+                ))
+                .bind(&b.id)
+                .bind(&b.tenant_id)
+                .bind(&b.service_did)
+                .bind(&b.external_ref)
+                .bind(b.created_at)
+                .execute(&self.pool)
+                .await
+                .context("auth.org_service_bindings create")?;
+                Ok(res.rows_affected() == 1)
+            }
+
+            async fn list_service_bindings(
+                &self,
+                tenant_id: &str,
+                service_did: Option<&str>,
+            ) -> Result<Vec<ServiceBinding>> {
+                let mut rows = if let Some(did) = service_did {
+                    sqlx::query(&$conv(
+                        "SELECT * FROM auth.org_service_bindings
+                         WHERE tenant_id = ? AND service_did = ? ORDER BY created_at",
+                    ))
+                    .bind(tenant_id)
+                    .bind(did)
+                    .fetch_all(&self.pool)
+                    .await
+                } else {
+                    sqlx::query(&$conv(
+                        "SELECT * FROM auth.org_service_bindings
+                         WHERE tenant_id = ? ORDER BY created_at",
+                    ))
+                    .bind(tenant_id)
+                    .fetch_all(&self.pool)
+                    .await
+                }
+                .context("auth.org_service_bindings list")?;
+                Ok(rows.drain(..).map(|r| map_binding(&r)).collect())
+            }
+
+            async fn delete_service_binding(
+                &self,
+                tenant_id: &str,
+                id: &str,
+            ) -> Result<bool> {
+                let res = sqlx::query(&$conv(
+                    "DELETE FROM auth.org_service_bindings WHERE tenant_id = ? AND id = ?",
+                ))
+                .bind(tenant_id)
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .context("auth.org_service_bindings delete")?;
+                Ok(res.rows_affected() == 1)
+            }
+
+            async fn org_for_service(
+                &self,
+                service_did: &str,
+            ) -> Result<Option<ServiceBinding>> {
+                let row = sqlx::query(&$conv(
+                    "SELECT * FROM auth.org_service_bindings
+                     WHERE service_did = ? ORDER BY created_at LIMIT 1",
+                ))
+                .bind(service_did)
+                .fetch_optional(&self.pool)
+                .await
+                .context("auth.org_service_bindings by service")?;
+                Ok(row.map(|r| map_binding(&r)))
             }
 
             async fn create_invite(&self, i: &Invite) -> Result<()> {
