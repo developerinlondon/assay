@@ -7,8 +7,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Access, console_store, fail, flatten, internal, owner};
-use crate::console::tenancy::{Role, effective_role};
+use super::{Access, caller, fail, flatten, internal};
 use crate::ctx::AuthCtx;
 use crate::session::MAX_ORG_NAME_CHARS;
 use crate::state::AdminApiKeys;
@@ -20,7 +19,7 @@ pub async fn get_name(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let name = ctx
                 .users
                 .get_tenant_name(&owner.user_id)
@@ -45,17 +44,8 @@ pub async fn set_name(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
-            let store = console_store(&ctx)?;
-            let role = effective_role(store.as_ref(), &owner.user_id, &owner.user_id)
-                .await
-                .map_err(|e| internal("role", e))?;
-            if role != Some(Role::Owner) {
-                return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    "only an owner of this Org can name it",
-                ));
-            }
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
+            crate::authz::gate::require(&ctx, &owner, "org.rename").await?;
             let name = body.name.trim();
             if name.is_empty() || name.chars().count() > MAX_ORG_NAME_CHARS {
                 return Err(fail(

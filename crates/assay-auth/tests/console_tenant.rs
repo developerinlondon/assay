@@ -13,6 +13,8 @@
 mod act_for;
 #[path = "console/orgs/agent_joins.rs"]
 mod agent_joins;
+#[path = "console/orgs/authz_grants.rs"]
+mod authz_grants;
 #[path = "console/agents/backfill.rs"]
 mod backfill;
 mod common;
@@ -47,7 +49,7 @@ async fn only_an_invite_lets_someone_in_and_only_once() {
     let r = as_in(&l, STRANGER, OWNER, "GET", "/api/members", None).await;
     assert_eq!(
         r.status,
-        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
         "no membership without an invite"
     );
     let r = as_in(&l, STRANGER, OWNER, "GET", "/api/agent-instances", None).await;
@@ -100,7 +102,7 @@ async fn only_an_invite_lets_someone_in_and_only_once() {
     .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "members do not write");
     let r = as_in(&l, THIRD, OWNER, "GET", "/api/groups", None).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -245,7 +247,7 @@ async fn roles_gate_agents_invites_and_role_changes() {
         "an admin removes a member"
     );
     let r = as_in(&l, THIRD, OWNER, "GET", "/api/members", None).await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "removal is immediate");
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "removal is immediate");
 }
 
 #[tokio::test]
@@ -474,11 +476,18 @@ async fn accepting_rechecks_the_creators_role() {
         .as_str()
         .unwrap()
         .to_string();
-    sqlx::query("UPDATE auth.tenant_members SET role = 'member' WHERE user_id = ?")
-        .bind(STRANGER)
-        .execute(&l.pool)
-        .await
-        .unwrap();
+    for sql in [
+        "UPDATE auth.tenant_members SET role = 'member' WHERE user_id = ? AND tenant_id = ?",
+        "UPDATE auth.authz_grants SET policy = 'role:member'
+         WHERE principal = ? AND scope = 'org/' || ? AND policy LIKE 'role:%'",
+    ] {
+        sqlx::query(sql)
+            .bind(STRANGER)
+            .bind(OWNER)
+            .execute(&l.pool)
+            .await
+            .unwrap();
+    }
     let r = l
         .call(
             "POST",

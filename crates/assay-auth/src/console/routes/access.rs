@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::subjects::{
     ObjectScope, all_tuples, grant_object, object_filter, subject_filter, subject_in_tenant,
 };
-use super::{Access, Reply, Scope, fail, flatten, internal, owner, zanzibar};
+use super::{Access, Reply, Scope, caller, fail, flatten, internal, zanzibar};
 use crate::ctx::AuthCtx;
 use crate::principal::messaging::{
     LOCK_INBOUND, LOCK_OUTBOUND, ORG_TYPE, OrgDefault, locked, org_default,
@@ -62,7 +62,7 @@ async fn view_inner(
     headers: &HeaderMap,
     params: AccessParams,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
+    let owner = caller(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
     match (params.object, params.subject) {
         (Some(object), None) => {
             let relation = params.relation.unwrap_or_else(|| MESSAGE_SEND.to_string());

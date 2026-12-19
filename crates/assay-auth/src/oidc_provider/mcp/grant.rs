@@ -241,7 +241,7 @@ pub async fn stamp_or_reuse(
                 "",
                 CUSTODY_ENGINE,
                 actor,
-                epoch,
+                Some(epoch),
             )
             .await
             .map_err(|e| internal("stamp instance", e))?

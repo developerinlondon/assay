@@ -13,7 +13,7 @@ use serde_json::json;
 use crate::console::audit_store::AuditSettings;
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::{
-    Access, Reply, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::console::store::{AuditRecord, ConsoleStore, OUTCOME_OK};
 use crate::ctx::AuthCtx;
@@ -54,7 +54,7 @@ pub async fn get(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let s = current(console_store(&ctx)?.as_ref(), &owner.tenant_id).await?;
             Ok(Json(s).into_response())
         }
@@ -78,7 +78,7 @@ pub async fn put(
 }
 
 async fn put_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, days: i64) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     if !(MIN_DAYS..=MAX_DAYS).contains(&days) {
         return Err(fail(StatusCode::BAD_REQUEST, "days must be 30 to 3650"));
     }
@@ -127,7 +127,7 @@ pub async fn cancel(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let store = console_store(&ctx)?;
             let mut s = current(store.as_ref(), &owner.tenant_id).await?;
             if s.pending_days.is_none() {

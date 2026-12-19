@@ -12,7 +12,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::model::{Fail, perm};
-use crate::console::routes::{Access, Reply, Scope, console_store, fail, flatten, internal, owner};
+use crate::console::routes::{
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal,
+};
 use crate::console::tenancy::Role;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -118,7 +120,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let rows = perm(&ctx)?
                 .list_reports_to(&o.tenant_id)
                 .await
@@ -157,7 +159,7 @@ async fn set_inner(
     headers: &HeaderMap,
     body: SetBody,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let subjects = tenant_subjects(ctx, &o.tenant_id).await?;
     let known = |s: &str| subjects.iter().any(|(k, _)| k == s);
     if !known(&body.subject) {

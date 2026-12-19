@@ -12,7 +12,7 @@ use super::audit::{Event, record};
 use super::grants::validated_tuple;
 use super::subjects::grant_object;
 use super::{
-    Access, Reply, Scope, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::console::store::{GrantRequest, REQUEST_APPROVED, REQUEST_DENIED, REQUEST_PENDING};
 use crate::ctx::AuthCtx;
@@ -38,7 +38,7 @@ pub async fn create(
 }
 
 async fn create_inner(ctx: &AuthCtx, headers: &HeaderMap, body: RequestBody) -> Reply {
-    let agent = crate::agent_lifecycle::proof::agent_caller(ctx, headers).await?;
+    let agent = super::owner::calling_agent(ctx, headers).await?;
     file_as(ctx, &agent.instance, agent.key_id.as_deref(), body).await
 }
 
@@ -163,7 +163,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let status = params
                 .status
                 .as_deref()
@@ -208,7 +208,7 @@ async fn approve_inner(
     id: &str,
     body: ApproveBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let store = console_store(ctx)?;
     let request = pending_request(ctx, &owner.tenant_id, id).await?;
     let expires_at = super::grant_flows::expiry(body.days, body.permanent, true)?;
@@ -253,7 +253,7 @@ pub async fn deny(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let request = pending_request(&ctx, &owner.tenant_id, &id).await?;
             let claimed = console_store(&ctx)?
                 .decide_grant_request(&owner.tenant_id, &id, REQUEST_DENIED, &owner.actor(), now_secs())

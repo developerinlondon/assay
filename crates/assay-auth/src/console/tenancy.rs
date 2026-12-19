@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::store::ConsoleStore;
 use super::tenancy_store::{TENANT_DELETED, TENANT_PENDING_DELETION, TENANT_PURGING};
+use crate::authz::catalogue::role_policy;
 
 /// Request header that picks which tenant a member acts in. Absent, the
 /// caller acts in the tenant named by its own user id.
@@ -93,25 +94,43 @@ pub async fn effective_role(
     tenant: &str,
     user: &str,
 ) -> anyhow::Result<Option<Role>> {
-    Ok(match store.get_member(tenant, user).await? {
-        Some(m) => Role::parse(&m.role),
-        None if is_founder(tenant, user) => Some(Role::Owner),
+    let granted = granted_role(&store.principal_grants(user).await?, user, tenant);
+    Ok(match granted {
+        Some(role) => Some(role),
+        None if is_founder(tenant, user) && store.get_member(tenant, user).await?.is_none() => {
+            Some(Role::Owner)
+        }
         None => None,
     })
 }
 
-/// Users holding `owner` in `tenant`, the implicit founder included. An
+/// The highest role bundle `user` is granted Org-wide in `tenant`: the role
+/// shown for a member, whatever its member row says.
+pub fn granted_role(grants: &[crate::authz::Grant], user: &str, tenant: &str) -> Option<Role> {
+    let scope = crate::authz::scope_of(tenant, None);
+    grants
+        .iter()
+        .filter(|g| g.principal == user && g.scope == scope)
+        .filter_map(|g| g.policy.strip_prefix("role:").and_then(Role::parse))
+        .max()
+}
+
+/// Principals granted `role:owner` Org-wide in `tenant`, the implicit
+/// founder included. An
 /// account being purged or purged is no owner: the purge drops its member
 /// rows, which would otherwise make a demoted founder implicit again.
 pub async fn owners(store: &dyn ConsoleStore, tenant: &str) -> anyhow::Result<Vec<String>> {
-    let rows = store.list_members(tenant).await?;
-    let mut candidates: Vec<String> = rows
-        .iter()
-        .filter(|m| m.role == Role::Owner.as_str())
-        .map(|m| m.user_id.clone())
+    let scope = crate::authz::scope_of(tenant, None);
+    let mut candidates: Vec<String> = store
+        .org_grants(tenant)
+        .await?
+        .into_iter()
+        .filter(|g| g.scope == scope && g.policy == role_policy(Role::Owner))
+        .map(|g| g.principal)
         .collect();
+    candidates.dedup();
     if is_founder(tenant, tenant)
-        && !rows.iter().any(|m| m.user_id == tenant)
+        && store.get_member(tenant, tenant).await?.is_none()
         && !candidates.iter().any(|u| u == tenant)
     {
         candidates.push(tenant.to_string());

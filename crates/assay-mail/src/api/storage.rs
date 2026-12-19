@@ -1,6 +1,6 @@
 //! Storage routes (§9.4, §9.5, §10). The credential type alone picks the
 //! branch (N3): a console session or a personal access token is the owner
-//! branch, checked by `owner()` for the tenant and scope; anything else is
+//! branch, checked by `caller()` for the tenant and scope; anything else is
 //! the agent branch, which sees only its own files and usage.
 
 use axum::Json;
@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::Value;
 
-use assay_auth::console::routes::{Access, Owner, Scope, owner};
+use assay_auth::console::routes::{Access, Caller, Scope, caller};
 
 use super::endpoints::Req;
 use crate::files::error::{FileError, FileResult};
@@ -41,8 +41,8 @@ fn reply(r: FileResult<Value>) -> Response {
     }
 }
 
-async fn as_owner(req: &Req, scope: Scope) -> Result<Owner, Box<Response>> {
-    owner(&req.headers, &req.auth, &req.keys, Access::Manage(scope)).await
+async fn as_owner(req: &Req, scope: Scope) -> Result<Caller, Box<Response>> {
+    caller(&req.headers, &req.auth, &req.keys, Access::Manage(scope)).await
 }
 
 async fn body<T: serde::de::DeserializeOwned>(b: axum::body::Body) -> Result<T, Box<Response>> {

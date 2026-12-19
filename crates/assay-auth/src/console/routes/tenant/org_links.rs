@@ -12,7 +12,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs,
+};
 use super::orgs::{fallback_name, org_label};
 use crate::agent_identity::AGENT_DID_DOMAIN;
 use crate::console::orgs::screens::OrgLink;
@@ -70,7 +72,7 @@ async fn peer_label(ctx: &AuthCtx, store: &dyn ConsoleStore, peer: &str) -> Valu
     }
 }
 
-async fn link_event(ctx: &AuthCtx, me: &Owner, action: &str, peer: &str, detail: Value) {
+async fn link_event(ctx: &AuthCtx, me: &Caller, action: &str, peer: &str, detail: Value) {
     record(
         ctx,
         Event::new(&me.tenant_id, "org_link", action, &me.actor())
@@ -89,7 +91,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Member).await?;
+    let me = caller(headers, ctx, keys, Access::Member).await?;
     let store = console_store(ctx)?;
     let tenant = &me.tenant_id;
     let policy = store
@@ -156,7 +158,7 @@ pub async fn set_policy(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Admin).await?;
             if ![POLICY_OFF, POLICY_ASK, POLICY_LINKED_ONLY].contains(&body.policy.as_str()) {
                 return Err(fail(
                     StatusCode::BAD_REQUEST,
@@ -225,7 +227,7 @@ fn valid_terms(body: TermsBody) -> Result<(String, Vec<String>, String), Box<Res
 async fn known_peer(
     ctx: &AuthCtx,
     store: &dyn ConsoleStore,
-    me: &Owner,
+    me: &Caller,
     raw: &str,
 ) -> Result<String, Box<Response>> {
     let peer = peer_id(raw);
@@ -261,7 +263,7 @@ async fn put_terms_inner(
     raw: &str,
     body: TermsBody,
 ) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Admin).await?;
+    let me = caller(headers, ctx, keys, Access::Admin).await?;
     let (who, reachable, ask) = valid_terms(body)?;
     let store = console_store(ctx)?;
     let peer = known_peer(ctx, store.as_ref(), &me, raw).await?;
@@ -354,7 +356,7 @@ async fn undo(
     raw: &str,
     action: &str,
 ) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Admin).await?;
+    let me = caller(headers, ctx, keys, Access::Admin).await?;
     let peer = peer_id(raw);
     let store = console_store(ctx)?;
     if action == "org_link.unblock" {
@@ -383,7 +385,7 @@ pub async fn block(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let store = console_store(&ctx)?;
             let peer = known_peer(&ctx, store.as_ref(), &me, &raw).await?;
             store

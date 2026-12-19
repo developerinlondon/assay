@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::audit::{Event, record};
-use super::{Access, console_store, fail, flatten, internal, now_secs, owner};
+use super::{Access, caller, console_store, fail, flatten, internal, now_secs};
 use crate::agent_lifecycle::persona::sniff_icon;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -35,7 +35,7 @@ pub async fn put_photo(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let content_type = sniff_icon(&body)
                 .map_err(|m| fail(StatusCode::BAD_REQUEST, &m.replace("icon", "photo")))?;
             console_store(&ctx)?
@@ -65,7 +65,7 @@ pub async fn delete_photo(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let removed = console_store(&ctx)?
                 .set_user_photo(&owner.user_id, None, now_secs())
                 .await
@@ -106,7 +106,7 @@ pub async fn rename_agent(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let name = body.display_name.trim();
             if name.is_empty()
                 || name.chars().count() > MAX_NAME_CHARS

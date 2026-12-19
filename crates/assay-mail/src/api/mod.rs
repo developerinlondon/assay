@@ -4,10 +4,8 @@
 //! or human session) and acts as that principal. The admin api-key is refused:
 //! it has no identity to send or read as.
 
-use axum::Router;
-use axum::extract::{DefaultBodyLimit, FromRef};
+use axum::extract::DefaultBodyLimit;
 use axum::response::Response;
-use axum::routing::{get, post, put};
 
 use assay_auth::AuthCtx;
 use assay_auth::state::AdminApiKeys;
@@ -33,103 +31,58 @@ pub(crate) mod uploads;
 /// JSON bodies on the files routes (§5).
 pub const JSON_BODY_MAX: usize = 64 * 1024;
 
-pub fn router<S>() -> Router<S>
-where
-    S: Clone + Send + Sync + 'static,
-    MailCtx: FromRef<S>,
-    AuthCtx: FromRef<S>,
-    AdminApiKeys: FromRef<S>,
-{
-    Router::new()
-        .route("/messages", post(send::send))
-        .route(
-            "/messages/{id}",
-            get(read::get_message).delete(delete::message),
-        )
-        .route("/messages/{id}/reply", post(send::reply))
-        .route("/messages/{id}/ack", post(read::ack))
-        .route("/inbox", get(read::inbox))
-        .route("/threads/{id}", get(read::thread).delete(delete::thread))
-        .route("/directory", get(read::directory))
-        .route(
-            "/endpoints/{did}",
-            put(endpoints::put)
-                .get(endpoints::get)
-                .delete(endpoints::delete),
-        )
-        .route("/endpoints/{did}/rotate", post(endpoints::rotate))
-        .route("/endpoints/{did}/test", post(endpoints::test))
-        .route(
-            "/blobs",
-            post(blobs::upload).layer(DefaultBodyLimit::disable()),
-        )
-        .route("/blobs/{id}", get(blobs::download))
-        .route(
-            "/uploads",
-            post(uploads::create)
-                .layer(DefaultBodyLimit::max(JSON_BODY_MAX))
-                .get(uploads::list),
-        )
-        .route("/uploads/{id}", get(uploads::status).delete(uploads::abort))
-        .route(
-            "/uploads/{id}/sign",
-            post(uploads::sign).layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
-        )
-        .route("/uploads/{id}/complete", post(uploads::complete))
-        .route("/storage/usage", get(storage::usage))
-        .route(
-            "/storage/settings",
-            get(storage::settings)
-                .put(storage::put_settings)
-                .layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
-        )
-        .route("/storage/me", get(storage::me))
-        .route(
-            "/storage/requests",
-            get(storage::requests)
-                .post(storage::create_request)
-                .layer(DefaultBodyLimit::max(JSON_BODY_MAX)),
-        )
-        .route("/storage/requests/{id}", get(storage::request))
-        .route("/storage/requests/{id}/approve", post(storage::approve))
-        .route("/storage/requests/{id}/deny", post(storage::deny))
-        .route("/admin/files/metrics", get(admin::metrics))
-        .route("/admin/files/rearm-sweeps", post(admin::rearm_sweeps))
-        .route("/files", get(storage::files))
-        .route("/files/{id}", axum::routing::delete(storage::delete_file))
-        .route("/owner/unread", get(owner::unread))
-        .route("/owner/agents/{instance_id}/inbox", get(owner::inbox))
-        .route(
-            "/owner/agents/{instance_id}/threads/{thread_id}",
-            get(owner::thread),
-        )
-        .route(
-            "/owner/agents/{instance_id}/messages/{id}",
-            get(owner::message),
-        )
-        .route("/owner/inbox", get(owner_inbox::inbox))
-        .route("/owner/messages/{id}", get(owner_inbox::message))
-        .route("/owner/messages/{id}/ack", post(owner_inbox::ack))
-        .route("/owner/threads/{thread_id}", get(owner_inbox::thread))
-        .route("/owner/delivery", get(owner_delivery::list))
-        .route("/owner/delivery/{instance_id}", put(owner_delivery::put))
-        .route(
-            "/owner/delivery/{instance_id}/test",
-            post(owner_delivery::test),
-        )
-        .route(
-            "/owner/agents/{instance_id}/contacts",
-            get(owner_delivery::contacts),
-        )
-        .route(
-            "/owner/agents/{instance_id}/contacts/{did}/wake",
-            put(owner_delivery::set_wake),
-        )
-        .route("/owner/notifications", get(owner_notifications::list))
-        .route(
-            "/owner/notifications/read",
-            post(owner_notifications::mark_read),
-        )
+assay_auth::route_table! {
+    [MailCtx, AuthCtx, AdminApiKeys]
+    post "/messages" => send::send ["self"],
+    get "/messages/{id}" => read::get_message ["self"],
+    delete "/messages/{id}" => delete::message ["mail.delete"],
+    post "/messages/{id}/reply" => send::reply ["self"],
+    post "/messages/{id}/ack" => read::ack ["self"],
+    get "/inbox" => read::inbox ["self"],
+    get "/threads/{id}" => read::thread ["self"],
+    delete "/threads/{id}" => delete::thread ["mail.delete"],
+    get "/directory" => read::directory ["self"],
+    put "/endpoints/{did}" => endpoints::put ["self"],
+    get "/endpoints/{did}" => endpoints::get ["self"],
+    delete "/endpoints/{did}" => endpoints::delete ["self"],
+    post "/endpoints/{did}/rotate" => endpoints::rotate ["self"],
+    post "/endpoints/{did}/test" => endpoints::test ["self"],
+    post "/blobs" => blobs::upload ["self"] [DefaultBodyLimit::disable()],
+    get "/blobs/{id}" => blobs::download ["self"],
+    post "/uploads" => uploads::create ["self"] [DefaultBodyLimit::max(JSON_BODY_MAX)],
+    get "/uploads" => uploads::list ["self"],
+    get "/uploads/{id}" => uploads::status ["self"],
+    delete "/uploads/{id}" => uploads::abort ["self"],
+    post "/uploads/{id}/sign" => uploads::sign ["self"] [DefaultBodyLimit::max(JSON_BODY_MAX)],
+    post "/uploads/{id}/complete" => uploads::complete ["self"],
+    get "/storage/usage" => storage::usage ["storage.read"],
+    get "/storage/settings" => storage::settings ["storage.read"] [DefaultBodyLimit::max(JSON_BODY_MAX)],
+    put "/storage/settings" => storage::put_settings ["storage.write"] [DefaultBodyLimit::max(JSON_BODY_MAX)],
+    get "/storage/me" => storage::me ["self"],
+    get "/storage/requests" => storage::requests ["storage.read"] [DefaultBodyLimit::max(JSON_BODY_MAX)],
+    post "/storage/requests" => storage::create_request ["self"] [DefaultBodyLimit::max(JSON_BODY_MAX)],
+    get "/storage/requests/{id}" => storage::request ["storage.read"],
+    post "/storage/requests/{id}/approve" => storage::approve ["storage.write"],
+    post "/storage/requests/{id}/deny" => storage::deny ["storage.write"],
+    get "/admin/files/metrics" => admin::metrics ["open"],
+    post "/admin/files/rearm-sweeps" => admin::rearm_sweeps ["open"],
+    get "/files" => storage::files ["storage.read"],
+    delete "/files/{id}" => storage::delete_file ["files.delete"],
+    get "/owner/unread" => owner::unread ["mail.read"],
+    get "/owner/agents/{instance_id}/inbox" => owner::inbox ["mail.read"],
+    get "/owner/agents/{instance_id}/threads/{thread_id}" => owner::thread ["mail.read"],
+    get "/owner/agents/{instance_id}/messages/{id}" => owner::message ["mail.read"],
+    get "/owner/inbox" => owner_inbox::inbox ["mail.read"],
+    get "/owner/messages/{id}" => owner_inbox::message ["mail.read"],
+    post "/owner/messages/{id}/ack" => owner_inbox::ack ["mail.manage"],
+    get "/owner/threads/{thread_id}" => owner_inbox::thread ["mail.read"],
+    get "/owner/delivery" => owner_delivery::list ["mail.read"],
+    put "/owner/delivery/{instance_id}" => owner_delivery::put ["mail.manage"],
+    post "/owner/delivery/{instance_id}/test" => owner_delivery::test ["mail.manage"],
+    get "/owner/agents/{instance_id}/contacts" => owner_delivery::contacts ["mail.read"],
+    put "/owner/agents/{instance_id}/contacts/{did}/wake" => owner_delivery::set_wake ["mail.manage"],
+    get "/owner/notifications" => owner_notifications::list ["notifications.read"],
+    post "/owner/notifications/read" => owner_notifications::mark_read ["notifications.read"],
 }
 
 /// Middleware for the messages mount: refuses a browser request from a

@@ -114,7 +114,8 @@ pub const MODULE_NAME: &str = "auth";
 /// V29: the Org screens, see [`crate::console::orgs::schema_v29`].
 /// V30: Org-bound authorizations, see [`crate::oidc_provider::schema_v30`].
 /// V31: upstream link details, see [`crate::console::signin::schema_v31`].
-pub const MIGRATION_VERSION: i32 = crate::console::signin::schema_v31::SIGN_IN_METHODS_VERSION;
+/// V32: authz grants, see [`crate::authz::schema`].
+pub const MIGRATION_VERSION: i32 = crate::authz::schema::AUTHZ_GRANTS_VERSION;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1425,6 +1426,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
         }
     }
     crate::console::orgs::schema::backfill_postgres(&mut tx).await?;
+    crate::authz::schema::migrate_postgres(&mut tx).await?;
     sqlx::query(
         "INSERT INTO engine.migrations (module, version) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
@@ -1561,6 +1563,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         }
     }
     crate::console::orgs::schema::migrate_sqlite(pool).await?;
+    crate::authz::schema::migrate_sqlite(pool).await?;
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)

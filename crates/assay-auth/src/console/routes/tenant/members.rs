@@ -10,11 +10,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::owner::{account_changed, owner_at_epoch};
+use super::super::owner::{account_changed, caller_at_epoch, still_live};
 use super::super::{
-    Access, Owner, Reply, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::agent_lifecycle::proof::sha256_hex;
+use crate::authz::catalogue::role_policy;
+use crate::authz::gate;
 use crate::console::orgs::{MAX_TITLE_CHARS, ORG_PREFIX};
 use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{ROLE_NONE, Role, effective_role, lifecycle_block, may_grant};
@@ -27,7 +29,7 @@ const DEFAULT_INVITE_HOURS: u32 = 72;
 const MAX_INVITE_HOURS: u32 = 168;
 const MAX_OPEN_INVITES: usize = 50;
 
-async fn member_event(ctx: &AuthCtx, owner: &Owner, action: &str, subject: &str, detail: Value) {
+async fn member_event(ctx: &AuthCtx, owner: &Caller, action: &str, subject: &str, detail: Value) {
     record(
         ctx,
         Event::new(&owner.tenant_id, "member", action, &owner.actor())
@@ -46,7 +48,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Member).await?;
+    let owner = caller(headers, ctx, keys, Access::Member).await?;
     let store = console_store(ctx)?;
     let mut rows: Vec<Member> = store
         .list_members(&owner.tenant_id)
@@ -76,7 +78,11 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .member_sign_ins(&owner.tenant_id)
         .await
         .map_err(|e| internal("member sign-ins", e))?;
-    let sees_activity = owner.role >= Some(Role::Admin);
+    let sees_activity = gate::allows(ctx, &owner, "members.activity").await?;
+    let grants = store
+        .org_grants(&owner.tenant_id)
+        .await
+        .map_err(|e| internal("org grants", e))?;
     let mut out = Vec::with_capacity(rows.len());
     for m in rows {
         let last = sign_ins.iter().find(|s| s.user_id == m.user_id);
@@ -89,9 +95,16 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
             crate::console::orgs::member_title(store.as_ref(), &owner.tenant_id, &m.user_id)
                 .await
                 .map_err(|e| internal("member title", e))?;
+        let synthesized = m.user_id == owner.tenant_id && !founder_has_row;
+        let shown_role =
+            match crate::console::tenancy::granted_role(&grants, &m.user_id, &owner.tenant_id) {
+                Some(role) => role.as_str(),
+                None if synthesized => Role::Owner.as_str(),
+                None => ROLE_NONE,
+            };
         let mut row = json!({
             "user_id": m.user_id,
-            "role": m.role,
+            "role": shown_role,
             "email": user.as_ref().and_then(|u| u.email.clone()),
             "display_name": user.as_ref().and_then(|u| u.display_name.clone()),
             "founder": m.user_id == owner.tenant_id,
@@ -116,7 +129,7 @@ pub async fn my_tenants(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let store = console_store(&ctx)?;
             let mut out: Vec<Value> = Vec::new();
             if let Some(role) = effective_role(store.as_ref(), &owner.user_id, &owner.user_id)
@@ -164,18 +177,15 @@ async fn create_invite_inner(
     headers: &HeaderMap,
     body: InviteBody,
 ) -> Reply {
-    let (owner, epoch) = owner_at_epoch(headers, ctx, keys, Access::Admin).await?;
+    let (owner, epoch) = caller_at_epoch(headers, ctx, keys, Access::Admin).await?;
     let role = Role::parse(&body.role).ok_or_else(|| {
         fail(
             StatusCode::BAD_REQUEST,
             "role must be member, admin or owner",
         )
     })?;
-    if !may_grant(owner.role, role) {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "only an owner can invite an admin or owner",
-        ));
+    if role > Role::Member {
+        gate::require(ctx, &owner, "roles.elevate").await?;
     }
     let hours = body.expires_in_hours.unwrap_or(DEFAULT_INVITE_HOURS);
     let email = body
@@ -226,11 +236,11 @@ async fn create_invite_inner(
         revoked_at: None,
         email,
     };
-    if !store
-        .create_invite_at_epoch(&invite, epoch)
-        .await
-        .map_err(|e| internal("create invite", e))?
-    {
+    let created = match epoch {
+        Some(epoch) => store.create_invite_at_epoch(&invite, epoch).await,
+        None => store.create_invite(&invite).await.map(|()| true),
+    };
+    if !created.map_err(|e| internal("create invite", e))? {
         return Err(account_changed());
     }
     member_event(
@@ -256,7 +266,7 @@ pub async fn list_invites(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let rows = console_store(&ctx)?
                 .list_invites(&owner.tenant_id)
                 .await
@@ -275,7 +285,7 @@ pub async fn revoke_invite(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let revoked = console_store(&ctx)?
                 .revoke_invite(&owner.tenant_id, &id, now_secs())
                 .await
@@ -310,7 +320,7 @@ async fn accept_inner(
     headers: &HeaderMap,
     body: AcceptBody,
 ) -> Reply {
-    let caller = owner(headers, ctx, keys, Access::Account).await?;
+    let caller = caller(headers, ctx, keys, Access::Account).await?;
     let store = console_store(ctx)?;
     let now = now_secs();
     let invalid = || {
@@ -344,7 +354,7 @@ async fn accept_inner(
     let creator = effective_role(store.as_ref(), &tenant, &invite.created_by)
         .await
         .map_err(|e| internal("creator role", e))?;
-    if !may_grant(creator, granted) {
+    if !may_grant(creator, granted) || !still_live(ctx, &invite.created_by).await? {
         return Err(invalid());
     }
     if lifecycle_block(store.as_ref(), &tenant)
@@ -355,16 +365,6 @@ async fn accept_inner(
         return Err(fail(
             StatusCode::CONFLICT,
             "that tenant is scheduled for deletion",
-        ));
-    }
-    if effective_role(store.as_ref(), &tenant, &caller.user_id)
-        .await
-        .map_err(|e| internal("role", e))?
-        .is_some()
-    {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "already a member of that tenant",
         ));
     }
     let joined = store
@@ -479,9 +479,9 @@ pub async fn patch_member(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Member).await?;
-            if body.role.is_some() && owner.role != Some(Role::Owner) {
-                return Err(fail(StatusCode::FORBIDDEN, "this needs the owner role"));
+            let owner = caller(&headers, &ctx, &keys, Access::Member).await?;
+            if body.role.is_some() {
+                gate::require(&ctx, &owner, "members.role").await?;
             }
             let store = console_store(&ctx)?;
             let current = effective_role(store.as_ref(), &owner.tenant_id, &user_id)
@@ -506,6 +506,9 @@ pub async fn patch_member(
                     "role must be member, admin or owner",
                 )
             })?;
+            for r in [Some(role), current].into_iter().flatten() {
+                gate::holds_all(&ctx, &owner, &role_policy(r), None).await?;
+            }
             keep_an_owner(
                 store.as_ref(),
                 &owner.tenant_id,
@@ -533,15 +536,12 @@ pub async fn patch_member(
 /// Admins and owners title anyone in the Org; a member titles itself.
 async fn set_title(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     user_id: &str,
     raw: &str,
 ) -> Result<Option<String>, Box<Response>> {
-    if user_id != owner.user_id && owner.role < Some(Role::Admin) {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "only an admin or owner titles another member",
-        ));
+    if user_id != owner.user_id {
+        gate::require(ctx, owner, "members.title").await?;
     }
     let title = raw.trim();
     if title.chars().count() > MAX_TITLE_CHARS {
@@ -591,21 +591,19 @@ pub async fn remove(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Member).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Member).await?;
             let store = console_store(&ctx)?;
             let target = effective_role(store.as_ref(), &owner.tenant_id, &user_id)
                 .await
                 .map_err(|e| internal("role", e))?
                 .ok_or_else(|| fail(StatusCode::NOT_FOUND, "not a member"))?;
-            let me = owner.role.unwrap_or(Role::Member);
-            let allowed = user_id == owner.user_id
-                || me == Role::Owner
-                || (me == Role::Admin && target <= Role::Member);
-            if !allowed {
-                return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    "your role cannot remove that member",
-                ));
+            if user_id != owner.user_id {
+                let needs = if target <= Role::Member {
+                    "members.evict"
+                } else {
+                    "members.evict_admin"
+                };
+                gate::require(&ctx, &owner, needs).await?;
             }
             keep_an_owner(store.as_ref(), &owner.tenant_id, &user_id, None).await?;
             crate::console::routes::perm::reports::reparent_on_removal(
@@ -634,7 +632,7 @@ mod tests {
 
     use super::*;
     use crate::console::SqliteConsoleStore;
-    use crate::console::routes::owner::OwnerVia;
+    use crate::console::routes::ConsoleCaller;
     use crate::store::{SqliteSessionStore, SqliteUserStore};
 
     #[tokio::test]
@@ -656,16 +654,20 @@ mod tests {
         )
         .with_console(SqliteConsoleStore::new(pool).into_dyn());
         let org = format!("{ORG_PREFIX}acme");
-        let admin = Owner {
+        let store = ctx.console.as_ref().unwrap();
+        store
+            .put_member(&org, "usr_admin", Role::Admin.as_str(), 0.0)
+            .await
+            .unwrap();
+        let admin = Caller {
             tenant_id: org.clone(),
             user_id: "usr_admin".into(),
             role: Some(Role::Admin),
-            via: OwnerVia::Session {
+            by: ConsoleCaller::Session {
                 session_id: "sess_admin".into(),
             },
         };
         let _ = set_title(&ctx, &admin, &org, "Board").await;
-        let store = ctx.console.as_ref().unwrap();
         assert!(store.get_member(&org, &org).await.unwrap().is_none());
     }
 }

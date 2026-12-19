@@ -207,6 +207,12 @@ async fn an_agent_without_an_owner_enroller_names_the_lexically_first_owner(l: &
             &[OWNER, user],
         )
         .await;
+        l.exec(
+            "UPDATE auth.authz_grants SET policy = 'role:owner'
+             WHERE principal = ? AND scope = 'org/' || ? AND policy LIKE 'role:%'",
+            &[user, OWNER],
+        )
+        .await;
     }
     let a = l.agent(OWNER, "cid", 1).await;
     consumer(l, &svc, &a).await;

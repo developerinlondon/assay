@@ -4,6 +4,9 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::authz::catalogue::role_policy;
+use crate::authz::{Grant, scope_of};
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Member {
     pub tenant_id: String,
@@ -29,6 +32,11 @@ pub struct Invite {
     /// Only a user whose verified email matches may accept it.
     pub email: Option<String>,
 }
+
+/// A revoke refused because it would leave the Org with no owner.
+#[derive(Debug, thiserror::Error)]
+#[error("the Org must keep an owner")]
+pub(crate) struct LastOwner;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoleChange {
@@ -79,8 +87,8 @@ pub trait TenancyStore: Send + Sync + 'static {
     async fn delete_member(&self, tenant_id: &str, user_id: &str) -> anyhow::Result<bool>;
     /// Add a member from an accepted invite: insert when absent, or revive a
     /// removed (`none`) row. Never changes a live member's role, and never
-    /// gives the founder a row unless it was removed. `false` when nothing
-    /// changed.
+    /// gives the founder a row unless it was removed, nor joins a principal
+    /// already granted an Org-wide role. `false` when nothing changed.
     async fn join_member(
         &self,
         tenant_id: &str,
@@ -158,4 +166,38 @@ pub trait TenancyStore: Send + Sync + 'static {
         value: Option<&str>,
         now: f64,
     ) -> anyhow::Result<()>;
+
+    /// Every grant `principal` holds. Without a grants table each role row
+    /// grants that role's bundle at its Org.
+    async fn principal_grants(&self, principal: &str) -> anyhow::Result<Vec<Grant>> {
+        Ok(row_grants(self.memberships(principal).await?))
+    }
+    /// Every grant at or under Org `org`, derived from role rows likewise.
+    async fn org_grants(&self, org: &str) -> anyhow::Result<Vec<Grant>> {
+        Ok(row_grants(self.list_members(org).await?))
+    }
+    /// Store `grant`; `false` when it was already held.
+    async fn put_grant(&self, grant: &Grant, granted_by: &str, now: f64) -> anyhow::Result<bool> {
+        let _ = (grant, granted_by, now);
+        anyhow::bail!("this console store keeps no grants")
+    }
+    /// Revoke `grant`; `false` when it was not held.
+    async fn delete_grant(&self, grant: &Grant) -> anyhow::Result<bool> {
+        let _ = grant;
+        anyhow::bail!("this console store keeps no grants")
+    }
+}
+
+fn row_grants(rows: Vec<Member>) -> Vec<Grant> {
+    rows.into_iter()
+        .filter_map(|m| {
+            let role = crate::console::tenancy::Role::parse(&m.role)?;
+            Some(Grant::new(
+                &m.user_id,
+                &m.tenant_id,
+                &scope_of(&m.tenant_id, None),
+                &role_policy(role),
+            ))
+        })
+        .collect()
 }

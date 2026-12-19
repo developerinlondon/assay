@@ -8,7 +8,7 @@ use axum::response::Response;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::{Access, Owner, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{Access, Caller, caller, console_store, fail, flatten, internal, now_secs};
 use super::account::{attachment, require_step_up};
 use crate::console::AuditQuery;
 use crate::console::chain::Erasure;
@@ -27,7 +27,7 @@ pub async fn export(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             require_step_up(&ctx, &owner).await?;
             let claimed = console_store(&ctx)?
                 .claim_export(&owner.user_id, now_secs())
@@ -48,7 +48,7 @@ pub async fn export(
     )
 }
 
-async fn build(ctx: &AuthCtx, owner: &Owner) -> Built {
+async fn build(ctx: &AuthCtx, owner: &Caller) -> Built {
     let user_id = owner.user_id.as_str();
     let user = ctx
         .users

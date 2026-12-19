@@ -1,5 +1,6 @@
 //! Orgs: tenants that are rows in `auth.tenants` rather than a founder's
-//! user id. Roles come only from `auth.tenant_members`.
+//! user id. Access in one comes from grants; `auth.tenant_members` lists
+//! who belongs.
 
 pub mod schema;
 pub mod schema_v29;

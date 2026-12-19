@@ -11,10 +11,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::owner::{account_changed, owner_at_epoch};
-use super::super::{Access, Owner, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::owner::{account_changed, caller_at_epoch};
+use super::super::{
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs,
+};
 use super::agent_joins::house_blueprint;
-use crate::agent_identity::{agent_did, identity_store, random_bytes, require_public_key};
+use crate::agent_identity::{
+    agent_did, create_instance_as, identity_store, random_bytes, require_public_key,
+};
 use crate::agent_lifecycle::profile::KIND_SERVICE;
 use crate::console::orgs::screens::ServiceListing;
 use crate::ctx::AuthCtx;
@@ -60,7 +64,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Member).await?;
+    let me = caller(headers, ctx, keys, Access::Member).await?;
     let identity = identity_store(ctx)?;
     let mut published = Vec::new();
     for s in listing(ctx)
@@ -92,7 +96,7 @@ pub async fn directory(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Member).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Member).await?;
             let mine = identity_store(&ctx)?
                 .list_subscriptions(&me.tenant_id)
                 .await
@@ -142,7 +146,7 @@ async fn add_inner(
     headers: &HeaderMap,
     body: AddBody,
 ) -> Reply {
-    let (me, epoch) = owner_at_epoch(headers, ctx, keys, Access::Admin).await?;
+    let (me, epoch) = caller_at_epoch(headers, ctx, keys, Access::Admin).await?;
     let name = body.name.trim();
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(fail(
@@ -187,7 +191,7 @@ async fn add_inner(
         enrolled_by: Some(me.user_id.clone()),
         created_at: now_secs(),
     };
-    match identity.create_instance_at_epoch(&inst, epoch).await {
+    match create_instance_as(identity.as_ref(), &inst, epoch).await {
         Ok(true) => {}
         Ok(false) => return Err(account_changed()),
         Err(e) if taken(&e) => {
@@ -228,7 +232,7 @@ async fn set_kind(
         .map_err(|e| internal("set kind", e))
 }
 
-async fn service_event(ctx: &AuthCtx, me: &Owner, action: &str, inst: &AgentInstance) {
+async fn service_event(ctx: &AuthCtx, me: &Caller, action: &str, inst: &AgentInstance) {
     record(
         ctx,
         Event::new(&me.tenant_id, "service", action, &me.actor())
@@ -248,7 +252,7 @@ pub async fn unpublish(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let identity = identity_store(&ctx)?;
             let inst = identity
                 .get_instance(&me.tenant_id, &id)

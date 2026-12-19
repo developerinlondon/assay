@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::model::{Directory, Fail, Via, perm};
 use crate::console::perm_store::StagedChange;
-use crate::console::routes::{Access, Reply, Scope, fail, flatten, owner};
+use crate::console::routes::{Access, Reply, Scope, caller, fail, flatten};
 use crate::console::services::{MESSAGE_SEND_ACTION, MESSAGING, SERVICES};
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -72,7 +72,7 @@ async fn view_inner(
     id: &str,
     params: ViewParams,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
+    let o = caller(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
     let dir = Directory::load(ctx, &o.tenant_id).await?;
     let agent = dir
         .by_ref(id)
@@ -201,7 +201,7 @@ pub async fn services_vocabulary(
 ) -> Response {
     flatten(
         async {
-            owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             Ok::<_, Fail>(Json(vocabulary_json()).into_response())
         }
         .await,

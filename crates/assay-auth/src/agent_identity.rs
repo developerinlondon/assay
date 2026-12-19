@@ -323,7 +323,7 @@ async fn stamp_instance(
         &body.public_key,
         crate::store::CUSTODY_CLIENT,
         &user,
-        epoch,
+        Some(epoch),
     )
     .await
     {
@@ -336,9 +336,21 @@ async fn stamp_instance(
     }
 }
 
+/// Insert `instance`, checking the enroller's `auth_epoch` when it has one.
+pub(crate) async fn create_instance_as(
+    store: &dyn AgentIdentityStore,
+    instance: &AgentInstance,
+    epoch: Option<i64>,
+) -> anyhow::Result<bool> {
+    match epoch {
+        Some(epoch) => store.create_instance_at_epoch(instance, epoch).await,
+        None => store.create_instance(instance).await.map(|()| true),
+    }
+}
+
 /// Insert a new active instance under a freshly minted slug, retrying on
 /// the (rare) slug collision. `None` when the enroller's `auth_epoch` is no
-/// longer `epoch`.
+/// longer `epoch`; an agent enroller has no epoch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_instance_with_fresh_slug(
     store: &dyn AgentIdentityStore,
@@ -348,7 +360,7 @@ pub(crate) async fn create_instance_with_fresh_slug(
     public_key: &str,
     custody: &str,
     enrolled_by: &str,
-    epoch: i64,
+    epoch: Option<i64>,
 ) -> anyhow::Result<Option<AgentInstance>> {
     let mut last_err = String::new();
     for _ in 0..5 {
@@ -371,7 +383,7 @@ pub(crate) async fn create_instance_with_fresh_slug(
             enrolled_by: Some(enrolled_by.to_string()),
             created_at: now_secs(),
         };
-        match store.create_instance_at_epoch(&instance, epoch).await {
+        match create_instance_as(store, &instance, epoch).await {
             Ok(created) => return Ok(created.then_some(instance)),
             Err(e) => {
                 last_err = format!("{e}");

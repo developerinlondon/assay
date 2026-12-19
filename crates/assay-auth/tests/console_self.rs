@@ -37,11 +37,14 @@ async fn only_the_owner_session_or_a_scoped_token_gets_in() {
     let machine = l.token(&agent.did, &agent.key).await;
     let r = l.call("GET", "/api/groups", Auth::None, None).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    for (who, label) in [(ADMIN_KEY, "admin key"), (machine.as_str(), "agent token")] {
+    for (who, label, refused) in [
+        (ADMIN_KEY, "admin key", StatusCode::FORBIDDEN),
+        (machine.as_str(), "agent token", StatusCode::NOT_FOUND),
+    ] {
         let r = l.call("GET", "/api/groups", Auth::Bearer(who), None).await;
-        assert_eq!(r.status, StatusCode::FORBIDDEN, "{label}");
+        assert_eq!(r.status, refused, "{label}");
         let r = l.call("GET", "/api/audit", Auth::Bearer(who), None).await;
-        assert_eq!(r.status, StatusCode::FORBIDDEN, "{label}");
+        assert_eq!(r.status, refused, "{label}");
     }
 }
 

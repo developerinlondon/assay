@@ -12,14 +12,16 @@ use serde_json::json;
 
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::me::passkey_rows;
-use crate::console::routes::{Access, Owner, Reply, console_store, fail, flatten, internal, owner};
+use crate::console::routes::{
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal,
+};
 use crate::ctx::AuthCtx;
 use crate::session::client_ip::PeerIp;
 use crate::session::recent::RECENT_SIGN_IN_SECS;
 use crate::state::AdminApiKeys;
 
 /// `Err` 403 `recent_login_required` unless the owner's session is recent.
-pub(crate) async fn recent(ctx: &AuthCtx, owner: &Owner) -> Result<(), Box<Response>> {
+pub(crate) async fn recent(ctx: &AuthCtx, owner: &Caller) -> Result<(), Box<Response>> {
     crate::session::recent::require(ctx, owner.session_id())
         .await
         .map_err(Box::new)
@@ -48,7 +50,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     let user = &owner.user_id;
     let password = ctx
         .users
@@ -106,7 +108,7 @@ async fn link_inner(
     provider: &str,
     body: &[u8],
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     recent(ctx, &owner).await?;
     let body: LinkBody = if body.is_empty() {
         LinkBody::default()
@@ -152,7 +154,7 @@ async fn unlink_inner(
     headers: &HeaderMap,
     provider: &str,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     recent(ctx, &owner).await?;
     let store = console_store(ctx)?;
     let user = &owner.user_id;
@@ -204,7 +206,7 @@ pub async fn reauth(
     headers: HeaderMap,
     Json(body): Json<ReauthBody>,
 ) -> Response {
-    let owner = match owner(&headers, &ctx, &keys, Access::Account).await {
+    let owner = match caller(&headers, &ctx, &keys, Access::Account).await {
         Ok(o) => o,
         Err(resp) => return *resp,
     };
@@ -233,7 +235,7 @@ pub async fn reauth(
 
 async fn upstream(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     provider: &str,
     return_to: Option<String>,
 ) -> Reply {

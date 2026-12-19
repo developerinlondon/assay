@@ -18,6 +18,16 @@
 
 use std::sync::Arc;
 
+pub mod catalogue;
+pub mod check;
+pub(crate) mod gate;
+pub(crate) mod membership;
+pub mod need;
+pub mod routes;
+pub(crate) mod schema;
+
+pub use check::{Grant, Verdict, authz_check, scope_of};
+
 /// Outcome of an [`Authz::check`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthzResult {

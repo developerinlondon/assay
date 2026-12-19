@@ -326,11 +326,12 @@ async fn leaving_the_org_ends_the_binding(pg: bool) {
         "member"
     );
 
-    r.l.exec(
+    for sql in [
         "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
-        &[&acme, STRANGER],
-    )
-    .await;
+        "DELETE FROM auth.authz_grants WHERE org = ? AND principal = ?",
+    ] {
+        r.l.exec(sql, &[&acme, STRANGER]).await;
+    }
     let (status, _) = userinfo(&r, str_of(&tokens, "access_token")).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "userinfo re-checks");
     let (status, body) = refresh(&r, str_of(&tokens, "refresh_token")).await;

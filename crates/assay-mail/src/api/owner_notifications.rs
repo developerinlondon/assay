@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use assay_auth::AuthCtx;
-use assay_auth::console::routes::{Access, owner};
+use assay_auth::console::routes::{Access, caller};
 use assay_auth::console::store::AuditQuery;
 use assay_auth::state::AdminApiKeys;
 
@@ -70,7 +70,7 @@ async fn list_inner(
     if !["all", "unread", "needs_action"].contains(&filter) {
         return Err(api_error(ApiError::BadRequest, "unknown filter"));
     }
-    let owner = owner(headers, auth, keys, Access::Member).await?;
+    let owner = caller(headers, auth, keys, Access::Member).await?;
     let now = now_secs();
     let since = now - WINDOW_SECS;
     let (instances, parties) = tenant_parties(auth, &owner).await?;
@@ -276,7 +276,7 @@ pub(super) async fn mark_read(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &auth, &keys, Access::Member).await?;
+            let owner = caller(&headers, &auth, &keys, Access::Member).await?;
             ctx.store
                 .mark_notifications_read(&owner.tenant_id, &owner.user_id, now_secs())
                 .await

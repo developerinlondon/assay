@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::{Value, json};
 
 use super::audit::{Event, record};
-use super::{Access, Reply, fail, flatten, internal, now_secs, owner};
+use super::{Access, Reply, caller, fail, flatten, internal, now_secs};
 use crate::ctx::AuthCtx;
 use crate::oidc_provider::mcp::McpProvider;
 use crate::oidc_provider::mcp::connections::CIMD_CONNECTIONS_PER_OWNER;
@@ -36,7 +36,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Admin).await?;
+    let owner = caller(headers, ctx, keys, Access::Admin).await?;
     let mcp = provider(ctx)?;
     let identity = crate::agent_identity::identity_store(ctx)?;
     let rows = mcp
@@ -110,7 +110,7 @@ pub async fn disconnect(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let mcp = provider(&ctx)?;
             let found = mcp
                 .store
@@ -147,7 +147,7 @@ pub async fn pending(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let mcp = provider(&ctx)?;
             let clients = &ctx
                 .oidc_provider
@@ -196,7 +196,7 @@ pub async fn decide_pending(
             if verb != "approve" && verb != "deny" {
                 return Err(fail(StatusCode::NOT_FOUND, "unknown decision"));
             }
-            let owner = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let mcp = provider(&ctx)?;
             let rows = mcp
                 .store

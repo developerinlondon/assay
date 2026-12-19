@@ -111,17 +111,9 @@ pub async fn owners_event(ctx: &AuthCtx, tenant: &str, subject: &str, body: &str
     let (Some(notifier), Some(store)) = (ctx.notifier.clone(), ctx.console.as_ref()) else {
         return;
     };
-    let mut owners: Vec<String> = store
-        .list_members(tenant)
+    let owners = super::tenancy::owners(store.as_ref(), tenant)
         .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|m| m.role == "owner")
-        .map(|m| m.user_id)
-        .collect();
-    if super::tenancy::is_founder(tenant, tenant) && !owners.iter().any(|u| u == tenant) {
-        owners.push(tenant.to_string());
-    }
+        .unwrap_or_default();
     let mut to = Vec::new();
     for user in owners {
         if let Ok(Some(u)) = ctx.users.get_user_by_id(&user).await

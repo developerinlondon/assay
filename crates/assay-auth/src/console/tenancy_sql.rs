@@ -4,66 +4,69 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::authz::Grant;
+
 use super::tenancy_store::{
     Confirmation, Invite, Member, RoleChange, STALE_PURGE_SECS, TenancyStore, TenantState,
 };
 
-const UPSERT_MEMBER: &str =
-    "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (tenant_id, user_id) DO UPDATE
-         SET role = excluded.role, updated_at = excluded.updated_at";
-const MEMBER_ROLE: &str =
-    "SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
-const DELETE_MEMBER: &str = "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
+const SELECT_GRANTS: &str = "SELECT principal, org, scope, policy FROM auth.authz_grants";
+const INSERT_GRANT: &str =
+    "INSERT INTO auth.authz_grants (principal, org, scope, policy, source, granted_by, granted_at)
+     VALUES (?, ?, ?, ?, 'grant', ?, ?)
+     ON CONFLICT (principal, scope, policy) DO NOTHING";
 /// A re-enrol code is spent by whoever redeems it, so it must not outlive
 /// its issuer's role in the tenant.
 const VOID_ISSUED_CODES: &str = "UPDATE auth.agent_reenrol_codes SET used_at = ?
      WHERE tenant_id = ? AND issued_by = ? AND used_at IS NULL";
-const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(*) FROM auth.tenant_members
-                  WHERE tenant_id = ? AND role = 'owner')
+/// Principals granted `role:owner` Org-wide, plus a founder with no member row.
+const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(DISTINCT g.principal) FROM auth.authz_grants g
+                  WHERE g.org = ? AND g.scope = 'org/' || ? AND g.policy = 'role:owner'
+                    AND NOT EXISTS (SELECT 1 FROM auth.account_state a WHERE a.user_id = g.principal
+                                    AND a.status IN ('purging', 'deleted')))
               + (CASE WHEN EXISTS (SELECT 1 FROM auth.tenant_members
                                    WHERE tenant_id = ? AND user_id = ?)
                         OR NOT EXISTS (SELECT 1 FROM auth.users WHERE id = ?)
+                        OR EXISTS (SELECT 1 FROM auth.account_state WHERE user_id = ?
+                                   AND status IN ('purging', 'deleted'))
                       THEN 0 ELSE 1 END) AS n";
 
-/// The statements one role change runs, in order, with their binds.
-fn change_statements(tenant: &str, c: &RoleChange) -> (&'static str, Option<String>) {
-    match (&c.role, super::tenancy::is_founder(tenant, &c.user_id)) {
-        (Some(role), _) => (UPSERT_MEMBER, Some(role.clone())),
-        (None, true) => (UPSERT_MEMBER, Some("none".to_string())),
-        (None, false) => (DELETE_MEMBER, None),
+/// Org-wide role grants a principal holds; a join requires none.
+const ROLE_GRANTS: &str = "SELECT COUNT(*) FROM auth.authz_grants
+     WHERE principal = ? AND org = ? AND scope = 'org/' || ? AND policy LIKE 'role:%'";
+
+/// The role a change leaves the member with; `None` removes the row.
+fn changed_role<'a>(tenant: &str, c: &'a RoleChange) -> Option<&'a str> {
+    match (
+        c.role.as_deref(),
+        super::tenancy::is_founder(tenant, &c.user_id),
+    ) {
+        (Some(role), _) => Some(role),
+        (None, true) => Some("none"),
+        (None, false) => None,
     }
 }
 
 macro_rules! run_role_changes {
     ($conn:expr, $conv:path, $tenant:expr, $changes:expr, $now:expr) => {{
-        use sqlx::Row;
         let mut members = true;
         for c in $changes {
-            let row = sqlx::query(&$conv(MEMBER_ROLE))
-                .bind($tenant)
-                .bind(&c.user_id)
-                .fetch_optional(&mut *$conn)
-                .await
-                .context("auth.tenant_members role")?;
-            let role: Option<String> = row.map(|r| r.get("role"));
+            let role: Option<String> =
+                crate::authz::membership::member_role!($conn, $conv, $tenant, &c.user_id);
             members &= match role.as_deref() {
                 Some(r) => r != "none",
                 None => c.user_id == $tenant,
             };
         }
         for c in $changes.iter().filter(|_| members) {
-            let (sql, role) = change_statements($tenant, c);
-            let sql = $conv(sql);
-            let q = sqlx::query(&sql).bind($tenant).bind(&c.user_id);
-            let q = match role {
-                Some(r) => q.bind(r).bind($now).bind($now),
-                None => q,
-            };
-            q.execute(&mut *$conn)
-                .await
-                .context("auth.tenant_members change")?;
+            crate::authz::membership::write_membership!(
+                $conn,
+                $conv,
+                $tenant,
+                &c.user_id,
+                changed_role($tenant, c),
+                $now
+            );
             if c.role.as_deref() != Some("owner") {
                 sqlx::query(&$conv(VOID_ISSUED_CODES))
                     .bind($now)
@@ -74,20 +77,27 @@ macro_rules! run_role_changes {
                     .context("auth.agent_reenrol_codes void")?;
             }
         }
-        let row = sqlx::query(&$conv(COUNT_OWNERS))
-            .bind($tenant)
-            .bind($tenant)
-            .bind($tenant)
-            .bind($tenant)
-            .fetch_one(&mut *$conn)
+        members && count_owners!($conn, $conv, $tenant) > 0
+    }};
+}
+
+macro_rules! count_owners {
+    ($conn:expr, $conv:path, $tenant:expr) => {{
+        use sqlx::Row;
+        let sql = $conv(COUNT_OWNERS);
+        let mut q = sqlx::query(&sql);
+        for _ in 0..6 {
+            q = q.bind($tenant);
+        }
+        q.fetch_one(&mut *$conn)
             .await
-            .context("auth.tenant_members count owners")?;
-        members && row.try_get::<i64, _>("n")? > 0
+            .context("count owners")?
+            .try_get::<i64, _>("n")?
     }};
 }
 
 macro_rules! tenancy_store_impl {
-    ($name:path, $row:ty, $conv:path, $change:path) => {
+    ($name:path, $row:ty, $conv:path, $locked:path) => {
         fn map_member(row: &$row) -> Member {
             use sqlx::Row;
             Member {
@@ -97,6 +107,16 @@ macro_rules! tenancy_store_impl {
                 created_at: row.get("created_at"),
                 updated_at: row.get("updated_at"),
             }
+        }
+
+        fn map_grant(row: &$row) -> Grant {
+            use sqlx::Row;
+            Grant::new(
+                row.get("principal"),
+                row.get("org"),
+                row.get("scope"),
+                row.get("policy"),
+            )
         }
 
         fn map_invite(row: &$row) -> Invite {
@@ -159,21 +179,11 @@ macro_rules! tenancy_store_impl {
                 role: &str,
                 now: f64,
             ) -> Result<()> {
-                sqlx::query(&$conv(
-                    "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT (tenant_id, user_id) DO UPDATE
-                         SET role = excluded.role, updated_at = excluded.updated_at",
-                ))
-                .bind(tenant_id)
-                .bind(user_id)
-                .bind(role)
-                .bind(now)
-                .bind(now)
-                .execute(&self.pool)
-                .await
-                .context("auth.tenant_members upsert")?;
-                Ok(())
+                let mut tx = $locked(&self.pool, tenant_id).await?;
+                crate::authz::membership::write_membership!(
+                    tx, $conv, tenant_id, user_id, Some(role), now
+                );
+                tx.commit().await.context("commit put member")
             }
 
             async fn join_member(
@@ -183,37 +193,39 @@ macro_rules! tenancy_store_impl {
                 role: &str,
                 now: f64,
             ) -> Result<bool> {
-                let sql = if tenant_id == user_id {
-                    "UPDATE auth.tenant_members SET role = ?, updated_at = ?
-                     WHERE tenant_id = ? AND user_id = ? AND role = 'none'"
-                } else {
-                    "INSERT INTO auth.tenant_members AS m (role, updated_at, tenant_id, user_id, created_at)
-                     VALUES (?, ?, ?, ?, ?)
-                     ON CONFLICT (tenant_id, user_id) DO UPDATE
-                         SET role = excluded.role, updated_at = excluded.updated_at
-                         WHERE m.role = 'none'"
-                };
-                let sql = $conv(sql);
-                let q = sqlx::query(&sql)
-                    .bind(role)
-                    .bind(now)
+                let mut tx = $locked(&self.pool, tenant_id).await?;
+                let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
+                let granted: i64 = sqlx::query_scalar(&$conv(ROLE_GRANTS))
+                    .bind(user_id)
                     .bind(tenant_id)
-                    .bind(user_id);
-                let q = if tenant_id == user_id { q } else { q.bind(now) };
-                let res = q.execute(&self.pool).await.context("auth.tenant_members join")?;
-                Ok(res.rows_affected() == 1)
+                    .bind(tenant_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .context("auth.authz_grants role")?;
+                let joins = granted == 0
+                    && match old.as_deref() {
+                        Some(r) => r == "none",
+                        None => tenant_id != user_id,
+                    };
+                if joins {
+                    crate::authz::membership::write_membership!(
+                        tx, $conv, tenant_id, user_id, Some(role), now
+                    );
+                }
+                tx.commit().await.context("commit join member")?;
+                Ok(joins)
             }
 
             async fn delete_member(&self, tenant_id: &str, user_id: &str) -> Result<bool> {
-                let res = sqlx::query(&$conv(
-                    "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
-                ))
-                .bind(tenant_id)
-                .bind(user_id)
-                .execute(&self.pool)
-                .await
-                .context("auth.tenant_members delete")?;
-                Ok(res.rows_affected() == 1)
+                let mut tx = $locked(&self.pool, tenant_id).await?;
+                let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
+                if old.is_some() {
+                    crate::authz::membership::write_membership!(
+                        tx, $conv, tenant_id, user_id, None, 0.0
+                    );
+                }
+                tx.commit().await.context("commit delete member")?;
+                Ok(old.is_some())
             }
 
             async fn change_roles(
@@ -222,7 +234,14 @@ macro_rules! tenancy_store_impl {
                 changes: &[RoleChange],
                 now: f64,
             ) -> Result<bool> {
-                $change(&self.pool, tenant_id, changes, now).await
+                let mut tx = $locked(&self.pool, tenant_id).await?;
+                let ok = run_role_changes!(tx, $conv, tenant_id, changes, now);
+                if ok {
+                    tx.commit().await.context("commit role change")?;
+                } else {
+                    tx.rollback().await.context("roll back role change")?;
+                }
+                Ok(ok)
             }
 
             async fn memberships(&self, user_id: &str) -> Result<Vec<Member>> {
@@ -234,6 +253,59 @@ macro_rules! tenancy_store_impl {
                 .await
                 .context("auth.tenant_members memberships")?;
                 Ok(rows.iter().map(map_member).collect())
+            }
+
+            async fn principal_grants(&self, principal: &str) -> Result<Vec<Grant>> {
+                let rows = sqlx::query(&$conv(&format!("{SELECT_GRANTS} WHERE principal = ?")))
+                    .bind(principal)
+                    .fetch_all(&self.pool)
+                    .await
+                    .context("auth.authz_grants of principal")?;
+                Ok(rows.iter().map(map_grant).collect())
+            }
+
+            async fn org_grants(&self, org: &str) -> Result<Vec<Grant>> {
+                let rows = sqlx::query(&$conv(&format!(
+                    "{SELECT_GRANTS} WHERE org = ? ORDER BY principal, scope, policy"
+                )))
+                .bind(org)
+                .fetch_all(&self.pool)
+                .await
+                .context("auth.authz_grants of org")?;
+                Ok(rows.iter().map(map_grant).collect())
+            }
+
+            async fn put_grant(&self, g: &Grant, granted_by: &str, now: f64) -> Result<bool> {
+                let res = sqlx::query(&$conv(INSERT_GRANT))
+                    .bind(&g.principal)
+                    .bind(&g.org)
+                    .bind(&g.scope)
+                    .bind(&g.policy)
+                    .bind(granted_by)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await
+                    .context("auth.authz_grants put")?;
+                Ok(res.rows_affected() == 1)
+            }
+
+            async fn delete_grant(&self, g: &Grant) -> Result<bool> {
+                let mut tx = $locked(&self.pool, &g.org).await?;
+                let res = sqlx::query(&$conv(
+                    "DELETE FROM auth.authz_grants WHERE principal = ? AND scope = ? AND policy = ?",
+                ))
+                .bind(&g.principal)
+                .bind(&g.scope)
+                .bind(&g.policy)
+                .execute(&mut *tx)
+                .await
+                .context("auth.authz_grants delete")?;
+                if g.policy == "role:owner" && count_owners!(tx, $conv, &g.org) == 0 {
+                    tx.rollback().await.context("roll back grant delete")?;
+                    return Err(crate::console::tenancy_store::LastOwner.into());
+                }
+                tx.commit().await.context("commit grant delete")?;
+                Ok(res.rows_affected() == 1)
             }
 
             async fn create_invite(&self, i: &Invite) -> Result<()> {
@@ -563,34 +635,26 @@ mod pg {
         crate::store::numbered(sql)
     }
 
-    /// A transaction-scoped advisory lock per tenant serialises role
-    /// changes, including inserts of rows that do not exist yet.
-    async fn change_roles(
+    /// A transaction holding the tenant's advisory lock, which serialises
+    /// member and grant writes, including inserts of rows not there yet.
+    async fn locked(
         pool: &sqlx::PgPool,
         tenant: &str,
-        changes: &[RoleChange],
-        now: f64,
-    ) -> Result<bool> {
-        let mut tx = pool.begin().await.context("begin role change")?;
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        let mut tx = pool.begin().await.context("begin tenant write")?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('tenant_members:' || $1))")
             .bind(tenant)
             .execute(&mut *tx)
             .await
             .context("lock tenant members")?;
-        let ok = run_role_changes!(tx, numbered, tenant, changes, now);
-        if ok {
-            tx.commit().await.context("commit role change")?;
-        } else {
-            tx.rollback().await.context("roll back role change")?;
-        }
-        Ok(ok)
+        Ok(tx)
     }
 
     tenancy_store_impl!(
         crate::console::PostgresConsoleStore,
         sqlx::postgres::PgRow,
         numbered,
-        change_roles
+        locked
     );
 }
 
@@ -602,37 +666,22 @@ mod sqlite {
         sql.to_string()
     }
 
-    /// `BEGIN IMMEDIATE` takes the write lock before the count, so two
-    /// changes cannot both count the owner the other is removing.
-    async fn change_roles(
+    /// `BEGIN IMMEDIATE` takes the database write lock before any count,
+    /// so two writes cannot both count the owner the other is removing.
+    async fn locked(
         pool: &sqlx::SqlitePool,
         tenant: &str,
-        changes: &[RoleChange],
-        now: f64,
-    ) -> Result<bool> {
-        let mut conn = pool.acquire().await.context("acquire for role change")?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(&mut *conn)
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        let _ = tenant;
+        pool.begin_with("BEGIN IMMEDIATE")
             .await
-            .context("begin role change")?;
-        let result: Result<bool> =
-            async { Ok(run_role_changes!(conn, verbatim, tenant, changes, now)) }.await;
-        let end = if matches!(result, Ok(true)) {
-            "COMMIT"
-        } else {
-            "ROLLBACK"
-        };
-        sqlx::query(end)
-            .execute(&mut *conn)
-            .await
-            .context("end role change")?;
-        result
+            .context("begin tenant write")
     }
 
     tenancy_store_impl!(
         crate::console::SqliteConsoleStore,
         sqlx::sqlite::SqliteRow,
         verbatim,
-        change_roles
+        locked
     );
 }

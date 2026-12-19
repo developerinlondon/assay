@@ -10,12 +10,14 @@ use serde_json::{Value, json};
 
 use super::model::{Agent, Directory, Fail, perm};
 use crate::agent_lifecycle::profile::ProfilePatch;
+use crate::authz::catalogue::role_policy;
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::subjects::{group_object, live_subject};
+use crate::console::routes::tenant::members::keep_an_owner;
 use crate::console::routes::{
-    Access, Reply, Scope, console_store, fail, flatten, internal, now_secs, owner, zanzibar,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, now_secs, zanzibar,
 };
-use crate::console::tenancy::Role;
+use crate::console::tenancy::{ROLE_NONE, Role, effective_role};
 use crate::ctx::AuthCtx;
 use crate::principal::{
     AGENT_TYPE, CallerError, MEMBER_RELATION, Principal, PrincipalKind, caller_principal,
@@ -81,7 +83,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
+    let o = caller(headers, ctx, keys, Access::Read(Scope::GrantsRead)).await?;
     let dir = Directory::load(ctx, &o.tenant_id).await?;
     let seen = last_seen(ctx, &o.tenant_id).await?;
     let agents: Vec<Value> = dir
@@ -120,7 +122,7 @@ pub async fn get_one(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let o = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let dir = Directory::load(&ctx, &o.tenant_id).await?;
             let a = dir
                 .by_ref(&id)
@@ -190,7 +192,7 @@ async fn edit_inner(
     id: &str,
     body: EditBody,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let dir = Directory::load(ctx, &o.tenant_id).await?;
     let agent = dir
         .by_ref(id)
@@ -395,7 +397,7 @@ async fn change_avatar(
     id: &str,
     avatar: Option<String>,
 ) -> Reply {
-    let o = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let o = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     store_avatar(ctx, &o.tenant_id, id, avatar, &o.actor(), None).await
 }
 
@@ -533,13 +535,8 @@ pub async fn set_admin(
 ) -> Response {
     flatten(
         async {
-            let o = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
-            if !crate::console::tenancy::may_grant(o.role, Role::Admin) {
-                return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    "only an owner can make an agent an admin",
-                ));
-            }
+            let o = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            crate::authz::gate::require(&ctx, &o, "roles.elevate").await?;
             let dir = Directory::load(&ctx, &o.tenant_id).await?;
             let agent = dir
                 .by_ref(&id)
@@ -547,14 +544,34 @@ pub async fn set_admin(
                 .ok_or_else(|| fail(StatusCode::NOT_FOUND, "agent not found"))?;
             let store = console_store(&ctx)?;
             let did = &agent.instance.did;
-            if body.admin {
-                store
-                    .put_member(&o.tenant_id, did, Role::Admin.as_str(), now_secs())
-                    .await
+            let target = if body.admin {
+                Role::Admin
             } else {
-                store.delete_member(&o.tenant_id, did).await.map(|_| ())
+                Role::Member
+            };
+            let current = effective_role(store.as_ref(), &o.tenant_id, did)
+                .await
+                .map_err(|e| internal("role", e))?;
+            for r in [Some(target), current].into_iter().flatten() {
+                crate::authz::gate::holds_all(&ctx, &o, &role_policy(r), None).await?;
             }
-            .map_err(|e| internal("set agent role", e))?;
+            let row = store
+                .get_member(&o.tenant_id, did)
+                .await
+                .map_err(|e| internal("get member", e))?;
+            if row.is_some_and(|m| m.role != ROLE_NONE) {
+                keep_an_owner(store.as_ref(), &o.tenant_id, did, Some(target.as_str())).await?;
+            } else if current.is_some() {
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    "this agent's role is granted; change it through /api/authz-grants",
+                ));
+            } else if body.admin {
+                store
+                    .put_member(&o.tenant_id, did, target.as_str(), now_secs())
+                    .await
+                    .map_err(|e| internal("set agent role", e))?;
+            }
             record(
                 &ctx,
                 Event::new(&o.tenant_id, "member", "member.role", &o.actor())

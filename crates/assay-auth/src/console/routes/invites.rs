@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::audit::{Event, record};
-use super::{Access, Owner, Reply, fail, flatten, internal, now_secs, owner};
+use super::{Access, Caller, Reply, caller, fail, flatten, internal, now_secs};
 use crate::ctx::AuthCtx;
 use crate::session::invite_code_hash;
 use crate::signup::{InviteMail, InviteStatus, ORG_INVITE_QUOTA, new_invite_code};
@@ -38,7 +38,7 @@ async fn org_name(ctx: &AuthCtx, user: &str) -> Option<String> {
     ctx.users.get_tenant_name(user).await.ok().flatten()
 }
 
-async fn event(ctx: &AuthCtx, owner: &Owner, action: &str, id: &str, detail: Value) {
+async fn event(ctx: &AuthCtx, owner: &Caller, action: &str, id: &str, detail: Value) {
     record(
         ctx,
         Event::new(&owner.user_id, "signup_invite", action, &owner.actor())
@@ -84,7 +84,7 @@ pub async fn list(
 }
 
 async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     let rows = ctx
         .users
         .list_signup_invites_for_tenant(&owner.user_id)
@@ -136,7 +136,7 @@ async fn mint_inner(
     headers: &HeaderMap,
     body: MintBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     let hours = body.expires_in_hours.unwrap_or(DEFAULT_EXPIRY_HOURS);
     if !(1..=MAX_EXPIRY_HOURS).contains(&hours) {
         return Err(fail(
@@ -239,7 +239,7 @@ fn signup_link(ctx: &AuthCtx, code: &str) -> String {
 
 async fn deliver(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     invite: &SignupInvite,
     code: &str,
     email: &str,
@@ -310,7 +310,7 @@ async fn send_inner(
     headers: &HeaderMap,
     body: SendBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Account).await?;
+    let owner = caller(headers, ctx, keys, Access::Account).await?;
     let email = body.email.trim();
     if !valid_email(email) {
         return Err(fail(
@@ -352,7 +352,7 @@ pub async fn revoke(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
             let revoked = ctx
                 .users
                 .revoke_signup_invite(&owner.user_id, &id, now_secs())

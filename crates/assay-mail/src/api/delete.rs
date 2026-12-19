@@ -11,7 +11,7 @@ use serde_json::json;
 
 use assay_auth::AuthCtx;
 use assay_auth::console::routes::audit::{Event, record};
-use assay_auth::console::routes::{Access, owner};
+use assay_auth::console::routes::{Access, caller};
 use assay_auth::state::AdminApiKeys;
 
 use super::error::{ApiError, api_error, internal};
@@ -50,7 +50,7 @@ async fn mailbox(
             by: DELETED_BY_AGENT,
         });
     };
-    let admin = owner(headers, auth, keys, Access::Admin).await?;
+    let admin = caller(headers, auth, keys, Access::Admin).await?;
     let identity = assay_auth::agent_identity::identity_store(auth)?;
     identity
         .get_instance_by_did(&did)

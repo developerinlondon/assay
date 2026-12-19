@@ -2,6 +2,71 @@
 
 All notable changes to Assay are documented here.
 
+## Unreleased
+
+Agents manage their Org through the console API and MCP under the same role and grant rules as
+people. Additive only: no public item changed or removed. Migration: auth V32 adds the grants table
+and backfills one role grant per membership.
+
+### Added
+
+- **Access is decided by grants.** Every console and mail route names a permission from one
+  catalogue (`assay_auth::authz::catalogue::ACTIONS`) and checks it with `authz_check` against the
+  caller's grants in the Org it acts in (deny wins). A grant is keyed by principal (user id or agent
+  DID) at `org/<id>` or `org/<id>/<kind>/<object>`, so an agent or person holds permissions in any
+  Org it is granted, member or not. Owner, Admin, Member and Viewer are bundles of those
+  permissions. Every membership change (creating an Org, joining, accepting an invite, a role
+  change, leaving, removal) writes the member row and its `role:<role>` grant in one transaction, in
+  Rust with no database trigger, under a per-Org lock. Every role change replaces every Org-wide
+  `role:*` grant the member holds, however it was granted, even when the row already names that
+  role; leaving or removal drops every grant the principal holds in that Org. Revoking a membership
+  grant leaves the row and any narrower grants. Changing a role (members or the agent admin switch)
+  needs every permission of both the old and the new role. Owners are counted from `role:owner`
+  grants, not rows, excluding accounts being purged or deleted, for the last-owner checks, account
+  deletion, the operator purge and owner notices; revoking the last one answers 409 "the Org must
+  keep an owner". Unsetting an agent's admin role demotes it to member and keeps its other grants.
+  The role a member list shows is the one its grants confer. A caller names the Org with
+  `x-agentid-tenant` (an agent defaults to its home Org); a principal with no grant there gets 404,
+  one whose grants lack the permission 403. Every deny is audited with the principal and permission.
+  MCP console and mail tools take an optional `org` argument. `GET`, `POST` and
+  `DELETE /api/authz-grants` list, add and revoke grants (`principal`, `policy` of `role:<role>` or
+  `action:<permission>`, optional `object` `{kind, id}`); a caller can only grant permissions it
+  holds at that scope.
+
+- **Every console route accepts an agent's token.** The agent-token exchange and MCP OAuth tokens
+  are resolved by one function, `console::routes::caller`, which returns a `Caller` whose `by` is
+  the new `ConsoleCaller { Session, Token, Agent { did } }`. An agent's access is its role in
+  `tenant_members` (keyed by its DID) plus its grants, checked exactly as a person's: an Owner agent
+  transfers the Org and runs the owner danger actions, an Admin agent manages agents, groups,
+  grants, messaging policy, invites up to member, members, services, audit and storage. No principal
+  can raise its own role. Account-only routes (personal tokens, sessions, data export, account
+  deletion) answer 404 "not applicable to agents". A revoked agent, an agent whose instance is not
+  active, and an agent of another Org are refused. The audit actor is the agent's DID.
+- **`console::routes::ROUTES`** lists every console route as `(method, path)`; the router is built
+  from the same list.
+- **MCP: one `console_<method>_<path>` tool per console route**, listed for an agent that holds a
+  role in its Org. A call runs the console route in process with the caller's own token, so REST and
+  MCP answer the same. Path parameters are top-level arguments; `query` and `body` carry the rest.
+- The Org routes accept agents the same way: join codes, joins, Org links and Org services by role,
+  and `/orgs/{id}` for the agent's own Org only (another Org is 404). An Admin agent's enrolments
+  have no account epoch to check.
+- An invite created by an agent dies when the agent stops being active, as it does when a person
+  leaves.
+- `console::routes::owner` keeps working and still refuses agents (403).
+- **MCP: one `mail_<method>_<path>` tool per messages route** (inbox, threads, endpoints, uploads,
+  storage, files, the owner inbox and notifications), listed and called like the console tools. The
+  two raw blob routes stay REST only. `assay_mail::api::ROUTES` lists the messages routes, built
+  from the exported `assay_auth::route_table!` macro the console uses.
+- The messages routes accept an agent's MCP access token wherever they accept its engine token.
+- assay-mail moves `tower` 0.5.3 (`util`) from dev-dependencies to dependencies, to run the console
+  router in process.
+
+### Changed
+
+- A console or mail route called by someone with no grant in the Org now answers 404 instead of 403,
+  and a route's check counts that principal's grants rather than its role name. A `ConsoleStore`
+  without a grants table derives `principal_grants` and `org_grants` from its member rows.
+
 ## Unreleased: assay-auth and assay-engine
 
 Versions are assigned by the release that carries this. Orgs become first-class tenants, with the

@@ -1,19 +1,29 @@
-//! Who may call a console route: a signed-in user with the route's role in
-//! the selected tenant, or that user's personal access token carrying the
-//! route's scope. Machine tokens, user JWTs and the admin api-key are
-//! refused, so an agent or an OAuth client can never manage a tenant.
+//! Who may call a console route: a signed-in user granted the route's
+//! permission in the selected tenant, that user's personal access token carrying the
+//! route's scope, or an agent (its engine token or MCP access token) with the
+//! route's permission in the Org it names. Access comes from the caller's
+//! grants, so an agent passes exactly the routes a person with its grants passes.
+//! User JWTs and the admin api-key are refused.
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 
 use super::{console_store, fail, internal, now_secs};
-use crate::agent_lifecycle::proof::sha256_hex;
-use crate::console::tenancy::{Role, effective_role, lifecycle_block, selected_tenant};
+use crate::agent_lifecycle::proof::{
+    AgentTokenClaims, LiveAgent, agent_caller, is_agent_did, live_agent, sha256_hex,
+};
+use crate::authz::catalogue::{OPEN, SELF};
+use crate::authz::gate::{self, Ask};
+use crate::authz::need;
+use crate::console::tenancy::{
+    Role, TENANT_HEADER, effective_role, lifecycle_block, selected_tenant,
+};
 use crate::console::tenancy_store::TENANT_DELETED;
 use crate::ctx::AuthCtx;
 use crate::gate::bearer_token;
 use crate::session::{SESSION_COOKIE, SessionManager};
 use crate::state::AdminApiKeys;
+use crate::store::AgentInstance;
 
 pub const PAT_PREFIX: &str = "aid_pat_";
 
@@ -128,6 +138,56 @@ impl Owner {
     }
 }
 
+/// How a [`Caller`] authenticated.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConsoleCaller {
+    Session {
+        session_id: String,
+    },
+    Token {
+        token_id: String,
+        tenant_id: String,
+    },
+    /// An agent in its own tenant; [`Caller::user_id`] is this DID.
+    Agent {
+        did: String,
+    },
+}
+
+/// The caller of a console route: a user or an agent, with its role in the
+/// tenant the call acts in.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub tenant_id: String,
+    /// The user id, or the agent's DID.
+    pub user_id: String,
+    /// `None` for [`Access::Account`] routes.
+    pub role: Option<Role>,
+    pub by: ConsoleCaller,
+}
+
+impl Caller {
+    /// The actor recorded in the tenant audit feed.
+    pub fn actor(&self) -> String {
+        match &self.by {
+            ConsoleCaller::Session { .. } => format!("user:{}", self.user_id),
+            ConsoleCaller::Token { token_id, .. } => {
+                format!("user:{}/token:{token_id}", self.user_id)
+            }
+            ConsoleCaller::Agent { did } => did.clone(),
+        }
+    }
+
+    pub fn session_id(&self) -> Option<&str> {
+        match &self.by {
+            ConsoleCaller::Session { session_id } => Some(session_id),
+            _ => None,
+        }
+    }
+}
+
 fn session_cookie(headers: &HeaderMap) -> Option<String> {
     let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
     raw.split(';').find_map(|kv| {
@@ -137,13 +197,68 @@ fn session_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 /// Resolve the caller for a console route needing `access`.
-pub async fn owner(
+pub async fn caller(
     headers: &HeaderMap,
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     access: Access,
-) -> Result<Owner, Box<Response>> {
-    let (user_id, via) = authenticate(headers, ctx, keys, access).await?;
+) -> Result<Caller, Box<Response>> {
+    resolve(headers, ctx, keys, access, None).await
+}
+
+/// [`caller`] checking `action` instead of the route's own permission, for
+/// a handler that asks about a second permission.
+pub async fn caller_as(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+    action: &'static str,
+) -> Result<Caller, Box<Response>> {
+    resolve(headers, ctx, keys, access, Some(action)).await
+}
+
+/// The permission and Org a call is checked against: the route's, else a
+/// role-level permission for `access`. `explicit` replaces the action.
+fn ask_for(access: Access, explicit: Option<&'static str>) -> (Ask, Option<String>) {
+    let need = need::current().filter(|n| n.action != SELF && n.action != OPEN);
+    let (mut ask, org) = match need {
+        Some(n) => (Ask::from_need(&n), n.org),
+        None => (
+            Ask {
+                action: coarse(access),
+                object: None,
+            },
+            None,
+        ),
+    };
+    if let Some(action) = explicit {
+        ask.action = action;
+        ask.object = None;
+    }
+    (ask, org)
+}
+
+fn coarse(access: Access) -> &'static str {
+    match access.role() {
+        Some(Role::Viewer) => "org.read",
+        Some(Role::Member) => "org.member",
+        Some(Role::Admin) => "org.admin",
+        _ => "org.owner",
+    }
+}
+
+async fn resolve(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+    explicit: Option<&'static str>,
+) -> Result<Caller, Box<Response>> {
+    if let Some(agent) = agent_of(headers, ctx).await? {
+        return as_agent(ctx, headers, agent, access, explicit).await;
+    }
+    let (user_id, by) = authenticate(headers, ctx, keys, access).await?;
     let pending = console_store(ctx)?
         .account_state(&user_id)
         .await
@@ -159,20 +274,20 @@ pub async fn owner(
             },
         ));
     }
-    let Some(needed) = access.role() else {
-        return Ok(Owner {
+    if access.role().is_none() {
+        return Ok(Caller {
             tenant_id: user_id.clone(),
             user_id,
             role: None,
-            via,
+            by,
         });
     };
-    let selected = selected_tenant(headers, &user_id);
-    let tenant = match &via {
-        OwnerVia::Token { tenant_id, .. } => {
-            if headers.contains_key(crate::console::tenancy::TENANT_HEADER)
-                && selected != *tenant_id
-            {
+    let (ask, named) = ask_for(access, explicit);
+    let named_any = named.is_some() || headers.contains_key(TENANT_HEADER);
+    let selected = named.unwrap_or_else(|| selected_tenant(headers, &user_id));
+    let tenant = match &by {
+        ConsoleCaller::Token { tenant_id, .. } => {
+            if named_any && selected != *tenant_id {
                 return Err(fail(
                     StatusCode::FORBIDDEN,
                     "this token is bound to another tenant",
@@ -180,20 +295,152 @@ pub async fn owner(
             }
             tenant_id.clone()
         }
-        OwnerVia::Session { .. } => selected,
+        _ => selected,
     };
-    let store = console_store(ctx)?;
-    let role = effective_role(store.as_ref(), &tenant, &user_id)
-        .await
-        .map_err(|e| internal("resolve role", e))?
-        .ok_or_else(|| fail(StatusCode::FORBIDDEN, "not a member of that tenant"))?;
-    if role < needed {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            &format!("this needs the {} role", needed.as_str()),
-        ));
+    let role = role_in(ctx, &tenant, &user_id, &ask, access).await?;
+    Ok(Caller {
+        tenant_id: tenant,
+        user_id,
+        role,
+        by,
+    })
+}
+
+/// [`caller`] for a user only: an agent is refused, since an [`Owner`]
+/// cannot name one.
+pub async fn owner(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+) -> Result<Owner, Box<Response>> {
+    user_owner(caller(headers, ctx, keys, access).await?)
+}
+
+fn user_owner(c: Caller) -> Result<Owner, Box<Response>> {
+    let via = match c.by {
+        ConsoleCaller::Session { session_id } => OwnerVia::Session { session_id },
+        ConsoleCaller::Token {
+            token_id,
+            tenant_id,
+        } => OwnerVia::Token {
+            token_id,
+            tenant_id,
+        },
+        ConsoleCaller::Agent { .. } => {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                "this route needs a signed-in session or a personal access token",
+            ));
+        }
+    };
+    Ok(Owner {
+        tenant_id: c.tenant_id,
+        user_id: c.user_id,
+        role: c.role,
+        via,
+    })
+}
+
+/// The live agent a bearer names: an engine-issued token for an agent DID,
+/// or an MCP access token. Such a caller is judged only as that agent, never
+/// by a session cookie sent alongside.
+async fn agent_of(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+) -> Result<Option<AgentInstance>, Box<Response>> {
+    let (Some(token), Some(jwt)) = (bearer_token(headers), ctx.jwt.as_ref()) else {
+        return Ok(None);
+    };
+    if token.starts_with(PAT_PREFIX) {
+        return Ok(None);
     }
-    let blocked = lifecycle_block(store.as_ref(), &tenant)
+    if let Ok(data) = jwt.verify::<AgentTokenClaims>(token) {
+        return Ok(live_agent(ctx, &data.claims).await?.map(|a| a.instance));
+    }
+    Ok(
+        crate::oidc_provider::mcp::grant::authorize_mcp_bearer(ctx, headers)
+            .await
+            .ok()
+            .map(|(_, instance)| instance),
+    )
+}
+
+/// `agent` for a route needing `access`, in the Org the call names, else
+/// its home Org, by its grants there. An agent has no account of its own,
+/// so the account routes do not apply to it.
+async fn as_agent(
+    ctx: &AuthCtx,
+    headers: &HeaderMap,
+    agent: AgentInstance,
+    access: Access,
+    explicit: Option<&'static str>,
+) -> Result<Caller, Box<Response>> {
+    if access.role().is_none() {
+        return Err(fail(StatusCode::NOT_FOUND, "not applicable to agents"));
+    }
+    let (ask, named) = ask_for(access, explicit);
+    let tenant = named
+        .or_else(|| header_tenant(headers))
+        .unwrap_or_else(|| agent.tenant_id.clone());
+    let role = role_in(ctx, &tenant, &agent.did, &ask, access).await?;
+    Ok(Caller {
+        tenant_id: tenant,
+        user_id: agent.did.clone(),
+        role,
+        by: ConsoleCaller::Agent { did: agent.did },
+    })
+}
+
+fn header_tenant(headers: &HeaderMap) -> Option<String> {
+    Some(selected_tenant(headers, "")).filter(|t| !t.is_empty())
+}
+
+/// The caller of a route about one named Org: a person by their account,
+/// an agent as itself in its own Org. The route checks the role it needs
+/// in the named Org.
+pub(crate) async fn org_caller(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+) -> Result<Caller, Box<Response>> {
+    caller(headers, ctx, keys, Access::Member).await
+}
+
+/// The calling agent itself, for a route an agent uses only on its own
+/// behalf, such as filing an access request: no tenant role is needed.
+pub(crate) async fn calling_agent(
+    ctx: &AuthCtx,
+    headers: &HeaderMap,
+) -> Result<LiveAgent, Box<Response>> {
+    agent_caller(ctx, headers).await
+}
+
+/// Whether `principal` may still act: always for a user, and for an agent
+/// only while its instance is active.
+pub(crate) async fn still_live(ctx: &AuthCtx, principal: &str) -> Result<bool, Box<Response>> {
+    if !is_agent_did(principal) {
+        return Ok(true);
+    }
+    Ok(crate::agent_identity::identity_store(ctx)?
+        .get_instance_by_did(principal)
+        .await
+        .map_err(|e| internal("look up agent", e))?
+        .is_some_and(|i| i.status == "active"))
+}
+
+/// `principal`'s membership role in `tenant` once [`gate::decide`] allows
+/// `ask` there, refused while the tenant's lifecycle blocks `access`.
+async fn role_in(
+    ctx: &AuthCtx,
+    tenant: &str,
+    principal: &str,
+    ask: &Ask,
+    access: Access,
+) -> Result<Option<Role>, Box<Response>> {
+    gate::decide(ctx, principal, tenant, ask).await?;
+    let store = console_store(ctx)?;
+    let blocked = lifecycle_block(store.as_ref(), tenant)
         .await
         .map_err(|e| internal("tenant state", e))?;
     match blocked.as_deref() {
@@ -208,24 +455,25 @@ pub async fn owner(
         }
         _ => {}
     }
-    Ok(Owner {
-        tenant_id: tenant,
-        user_id,
-        role: Some(role),
-        via,
-    })
+    effective_role(store.as_ref(), tenant, principal)
+        .await
+        .map_err(|e| internal("resolve role", e))
 }
 
-/// [`owner`] plus the user's `auth_epoch`, for a write that grants access
-/// to the account. The caller is authenticated again after the read, so a
+/// [`caller`] plus a user's `auth_epoch`, for a write that grants access to
+/// the account. The user is authenticated again after the read, so a
 /// takeover before it revoked the credential and one after moved the epoch.
-pub async fn owner_at_epoch(
+/// An agent has no epoch (`None`): its writes stop with its revocation.
+pub async fn caller_at_epoch(
     headers: &HeaderMap,
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     access: Access,
-) -> Result<(Owner, i64), Box<Response>> {
-    let found = owner(headers, ctx, keys, access).await?;
+) -> Result<(Caller, Option<i64>), Box<Response>> {
+    let found = caller(headers, ctx, keys, access).await?;
+    if matches!(found.by, ConsoleCaller::Agent { .. }) {
+        return Ok((found, None));
+    }
     let epoch = ctx
         .users
         .auth_epoch(&found.user_id)
@@ -236,6 +484,19 @@ pub async fn owner_at_epoch(
     if again != found.user_id {
         return Err(fail(StatusCode::UNAUTHORIZED, "sign in again"));
     }
+    Ok((found, Some(epoch)))
+}
+
+/// [`caller_at_epoch`] for a user only.
+pub async fn owner_at_epoch(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+    keys: &AdminApiKeys,
+    access: Access,
+) -> Result<(Owner, i64), Box<Response>> {
+    let (found, epoch) = caller_at_epoch(headers, ctx, keys, access).await?;
+    let found = user_owner(found)?;
+    let epoch = epoch.ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "user unknown"))?;
     Ok((found, epoch))
 }
 
@@ -252,7 +513,7 @@ async fn authenticate(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     access: Access,
-) -> Result<(String, OwnerVia), Box<Response>> {
+) -> Result<(String, ConsoleCaller), Box<Response>> {
     if let Some(token) = bearer_token(headers) {
         if token.starts_with(PAT_PREFIX) {
             return token_user(ctx, token, access.scope()).await;
@@ -269,7 +530,7 @@ async fn authenticate(
         if let Ok(Some(session)) = mgr.resolve(&sid).await
             && !session.user_id.starts_with("did:")
         {
-            return Ok((session.user_id, OwnerVia::Session { session_id: sid }));
+            return Ok((session.user_id, ConsoleCaller::Session { session_id: sid }));
         }
     }
     if bearer_token(headers).is_some() {
@@ -285,7 +546,7 @@ async fn token_user(
     ctx: &AuthCtx,
     token: &str,
     scope: Option<Scope>,
-) -> Result<(String, OwnerVia), Box<Response>> {
+) -> Result<(String, ConsoleCaller), Box<Response>> {
     let store = console_store(ctx)?;
     let now = now_secs();
     let row = store
@@ -327,7 +588,7 @@ async fn token_user(
     }
     Ok((
         row.user_id,
-        OwnerVia::Token {
+        ConsoleCaller::Token {
             token_id: row.id,
             tenant_id: row.tenant_id,
         },

@@ -118,13 +118,13 @@ async fn nobody_else_sees_an_agents_mail_through_the_owner_view() {
         .call(Who::Session("usr_b"), "GET", &path, None)
         .await;
     assert_eq!(other.status, StatusCode::NOT_FOUND, "another owner");
-    for who in [Who::Token(&l.paul), Who::Admin, Who::Nobody] {
+    for (who, refused) in [
+        (Who::Token(&l.paul), StatusCode::NOT_FOUND),
+        (Who::Admin, StatusCode::FORBIDDEN),
+        (Who::Nobody, StatusCode::UNAUTHORIZED),
+    ] {
         let r = l.world.call(who, "GET", &path, None).await;
-        assert!(
-            r.status == StatusCode::FORBIDDEN || r.status == StatusCode::UNAUTHORIZED,
-            "{:?}",
-            r.status
-        );
+        assert_eq!(r.status, refused, "{:?}", r.body);
     }
     let counts = l
         .world
@@ -193,12 +193,21 @@ async fn as_member(l: &Lab, user: &str, role: &str) {
     .execute(&l.world.pool)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at) VALUES ('usr_a', ?, ?, 0, 0)")
-        .bind(user)
-        .bind(role)
-        .execute(&l.world.pool)
-        .await
-        .unwrap();
+    seat(l, user, role).await;
+}
+
+async fn seat(l: &Lab, user: &str, role: &str) {
+    for sql in [
+        "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at) VALUES ('usr_a', ?, ?, 0, 0)",
+        "INSERT INTO auth.authz_grants (principal, org, scope, policy, source, granted_at) VALUES (?, 'usr_a', 'org/usr_a', 'role:' || ?, 'membership', 0)",
+    ] {
+        sqlx::query(sql)
+            .bind(user)
+            .bind(role)
+            .execute(&l.world.pool)
+            .await
+            .unwrap();
+    }
 }
 
 async fn view_in_tenant(l: &Lab, user: &str) -> StatusCode {
@@ -294,12 +303,7 @@ async fn founder_role(l: &Lab, role: &str) {
         .await
         .unwrap();
     for (user, r) in [("usr_heir", "owner"), ("usr_a", role)] {
-        sqlx::query("INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at) VALUES ('usr_a', ?, ?, 0, 0)")
-            .bind(user)
-            .bind(r)
-            .execute(&l.world.pool)
-            .await
-            .unwrap();
+        seat(l, user, r).await;
     }
 }
 

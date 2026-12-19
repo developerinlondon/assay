@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::profile::photo_url;
-use super::super::{Access, Reply, console_store, fail, flatten, internal, now_secs, owner};
+use super::super::{Access, Reply, caller, console_store, fail, flatten, internal, now_secs};
 use super::orgs::org_label;
 use crate::agent_lifecycle::proof::sha256_hex;
 use crate::console::tenancy::effective_role;
@@ -33,7 +33,7 @@ async fn member_inner(
     headers: &HeaderMap,
     user_id: &str,
 ) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Member).await?;
+    let me = caller(headers, ctx, keys, Access::Member).await?;
     let store = console_store(ctx)?;
     let not_found = || fail(StatusCode::NOT_FOUND, "no such member");
     let role = effective_role(store.as_ref(), &me.tenant_id, user_id)
@@ -106,7 +106,7 @@ pub async fn get_member_of(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Account).await?;
             member_of_view(&ctx, &me.user_id).await
         }
         .await,
@@ -126,7 +126,7 @@ pub async fn put_member_of(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Account).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Account).await?;
             console_store(&ctx)?
                 .set_member_of_published(&me.user_id, body.publish, now_secs())
                 .await

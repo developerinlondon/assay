@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::console::chain::{self, AuditHead, GENESIS};
 use crate::console::routes::{
-    Access, Reply, console_store, fail, flatten, internal, now_secs, owner,
+    Access, Reply, caller, console_store, fail, flatten, internal, now_secs,
 };
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
@@ -65,7 +65,7 @@ async fn verify_inner(
     headers: &HeaderMap,
     body: VerifyBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     let store = console_store(ctx)?;
     let tenant = owner.tenant_id.clone();
     let head = store

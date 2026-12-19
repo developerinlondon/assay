@@ -11,9 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
-use super::super::owner::{account_changed, owner_at_epoch};
+use super::super::owner::{account_changed, caller_at_epoch};
 use super::super::{
-    Access, Owner, Reply, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use super::orgs::org_label;
 use crate::agent_identity::{
@@ -82,7 +82,7 @@ fn no_store(mut r: Response) -> Response {
     r
 }
 
-async fn join_event(ctx: &AuthCtx, me: &Owner, action: &str, subject: &str, detail: Value) {
+async fn join_event(ctx: &AuthCtx, me: &Caller, action: &str, subject: &str, detail: Value) {
     record(
         ctx,
         Event::new(&me.tenant_id, "agent_join", action, &me.actor())
@@ -114,7 +114,7 @@ async fn create_code_inner(
     headers: &HeaderMap,
     body: CodeBody,
 ) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Admin).await?;
+    let me = caller(headers, ctx, keys, Access::Admin).await?;
     let ttl = body.ttl_minutes.unwrap_or(DEFAULT_TTL_MINUTES);
     let max_uses = body.max_uses.unwrap_or(1);
     if !(1..=MAX_TTL_MINUTES).contains(&ttl) || !(1..=MAX_USES).contains(&max_uses) {
@@ -180,7 +180,7 @@ pub async fn list_codes(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let now = now_secs();
             let codes: Vec<Value> = console_store(&ctx)?
                 .list_join_codes(&me.tenant_id)
@@ -214,7 +214,7 @@ async fn revoke_code_inner(
     headers: &HeaderMap,
     id: &str,
 ) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Admin).await?;
+    let me = caller(headers, ctx, keys, Access::Admin).await?;
     let revoked = console_store(ctx)?
         .revoke_join_code(&me.tenant_id, id, now_secs())
         .await
@@ -404,7 +404,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let me = owner(&headers, &ctx, &keys, Access::Admin).await?;
+            let me = caller(&headers, &ctx, &keys, Access::Admin).await?;
             let joins = console_store(&ctx)?
                 .list_joins(&me.tenant_id)
                 .await
@@ -460,7 +460,7 @@ pub async fn approve(
 /// The join is claimed first, so two approvals cannot make two agents; if
 /// the agent cannot be made the join goes back to pending.
 async fn approve_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, id: &str) -> Reply {
-    let (me, epoch) = owner_at_epoch(headers, ctx, keys, Access::Admin).await?;
+    let (me, epoch) = caller_at_epoch(headers, ctx, keys, Access::Admin).await?;
     let store = console_store(ctx)?;
     let identity = identity_store(ctx)?;
     let join = decided(ctx, &me, id, JOIN_APPROVED).await?;
@@ -519,7 +519,7 @@ async fn approve_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, 
 /// not this tenant's, 409 when it was decided already.
 async fn decided(
     ctx: &AuthCtx,
-    me: &Owner,
+    me: &Caller,
     id: &str,
     status: &str,
 ) -> Result<AgentJoin, Box<Response>> {
@@ -550,7 +550,7 @@ pub async fn reject(
 }
 
 async fn reject_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, id: &str) -> Reply {
-    let me = owner(headers, ctx, keys, Access::Admin).await?;
+    let me = caller(headers, ctx, keys, Access::Admin).await?;
     decided(ctx, &me, id, JOIN_REJECTED).await?;
     join_event(ctx, &me, "agent_join.reject", id, Value::Null).await;
     Ok(Json(json!({ "id": id, "status": JOIN_REJECTED })).into_response())

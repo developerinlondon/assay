@@ -724,17 +724,22 @@ async fn a_failed_issuance_after_the_transfer_says_what_happened() {
 
 async fn founder_becomes(l: &Lab, role: &str) {
     for (user, r) in [(STRANGER, "owner"), (OWNER, role)] {
-        sqlx::query(
+        for sql in [
             "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
              VALUES (?, ?, ?, 0, 0)
              ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = excluded.role",
-        )
-        .bind(OWNER)
-        .bind(user)
-        .bind(r)
-        .execute(&l.pool)
-        .await
-        .unwrap();
+            "DELETE FROM auth.authz_grants WHERE org = ? AND principal = ? AND policy <> 'role:' || ?",
+            "INSERT INTO auth.authz_grants (org, principal, policy, scope, source, granted_at)
+             VALUES (?1, ?2, 'role:' || ?3, 'org/' || ?1, 'membership', 0) ON CONFLICT DO NOTHING",
+        ] {
+            sqlx::query(sql)
+                .bind(OWNER)
+                .bind(user)
+                .bind(r)
+                .execute(&l.pool)
+                .await
+                .unwrap();
+        }
     }
 }
 

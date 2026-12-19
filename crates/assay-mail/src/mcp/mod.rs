@@ -21,6 +21,7 @@ use crate::principal::{Principal, PrincipalKind};
 use crate::types::MailCtx;
 
 mod avatar_tools;
+mod console_tools;
 mod endpoint_tools;
 mod files;
 mod grant_tools;
@@ -166,7 +167,7 @@ async fn handle(
     let Some(id) = request.id.clone() else {
         return StatusCode::ACCEPTED.into_response();
     };
-    match dispatch(&ctx, &auth, &caller, &request).await {
+    match dispatch(&ctx, &auth, &caller, &headers, &request).await {
         Ok(result) => rpc::success(id, request.era, result),
         Err(err) => rpc::failure(id, request.era, &err),
     }
@@ -176,14 +177,15 @@ async fn dispatch(
     ctx: &MailCtx,
     auth: &AuthCtx,
     caller: &McpCaller,
+    headers: &HeaderMap,
     request: &rpc::Request,
 ) -> Result<Value, RpcError> {
     match (request.method.as_str(), request.era) {
         ("initialize", Era::Legacy) => Ok(initialize(&request.params)),
         ("server/discover", _) => Ok(discover()),
         ("ping", _) => Ok(json!({})),
-        ("tools/list", _) => Ok(tools::list()),
-        ("tools/call", _) => tools::call(ctx, auth, caller, &request.params).await,
+        ("tools/list", _) => Ok(tools::list(console_tools::listed(auth, caller).await)),
+        ("tools/call", _) => tools::call(ctx, auth, caller, headers, &request.params).await,
         (other, _) => Err(RpcError::new(
             METHOD_NOT_FOUND,
             format!("method not found: {other}"),

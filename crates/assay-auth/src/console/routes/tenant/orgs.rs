@@ -11,11 +11,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::audit::{Event, record};
+use super::super::owner::org_caller;
 use super::super::{
-    Access, Owner, console_store, fail, flatten, internal, new_id, now_secs, owner,
+    Access, Caller, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use super::danger::{DELETE, request_inner};
 use super::members::keep_an_owner;
+use crate::authz::gate;
+use crate::authz::{Grant, Verdict, authz_check};
 use crate::console::orgs::{MAX_ORG_NAME_CHARS, ORG_PREFIX, Org, org_did};
 use crate::console::store::ConsoleStore;
 use crate::console::tenancy::{
@@ -42,36 +45,33 @@ fn valid_name(raw: &str) -> Fallible<String> {
     Ok(name.to_string())
 }
 
-/// What the "+" menu offers: admins and owners add everything, everyone
-/// else only starts a new Org.
-pub fn capabilities(role: Role) -> Vec<&'static str> {
+/// What the "+" menu offers, by `principal`'s grants in `org`. Anyone
+/// signed in starts a new Org.
+pub fn capabilities(grants: &[Grant], principal: &str, org: &str) -> Vec<&'static str> {
+    const OFFERS: [(&str, &str); 6] = [
+        ("agent.add", "joins.manage"),
+        ("human.invite", "invites.manage"),
+        ("service.add", "services.add"),
+        ("org_link.create", "org_links.manage"),
+        ("org.rename", "org.rename"),
+        ("org.delete", "org.delete"),
+    ];
     let mut caps = vec!["org.create"];
-    if role >= Role::Admin {
-        caps.extend([
-            "agent.add",
-            "human.invite",
-            "service.add",
-            "org_link.create",
-        ]);
-    }
-    if role == Role::Owner {
-        caps.extend(["org.rename", "org.delete"]);
-    }
+    caps.extend(
+        OFFERS
+            .iter()
+            .filter(|(_, action)| {
+                authz_check(grants, principal, action, org, None) == Verdict::Allow
+            })
+            .map(|(cap, _)| *cap),
+    );
     caps
 }
 
-/// The caller's role in `tenant`; 404 when it has none or the Org is gone.
-async fn member_role(store: &dyn ConsoleStore, tenant: &str, user: &str) -> Fallible<Role> {
-    let role = effective_role(store, tenant, user)
+async fn is_deleted(store: &dyn ConsoleStore, tenant: &str) -> Fallible<bool> {
+    crate::console::tenancy::is_deleted(store, tenant)
         .await
-        .map_err(|e| internal("role", e))?;
-    let deleted = crate::console::tenancy::is_deleted(store, tenant)
-        .await
-        .map_err(|e| internal("tenant state", e))?;
-    match role {
-        Some(r) if !deleted => Ok(r),
-        _ => Err(fail(StatusCode::NOT_FOUND, "no such Org")),
-    }
+        .map_err(|e| internal("tenant state", e))
 }
 
 /// A personal tenant with no `auth.tenants` row is named after its founder.
@@ -108,20 +108,16 @@ pub(crate) async fn org_label(
             Err(e) => return Err(internal("look up tenant", e)),
         },
     };
-    let deleted = crate::console::tenancy::is_deleted(store, tenant)
-        .await
-        .map_err(|e| internal("tenant state", e))?;
+    let deleted = is_deleted(store, tenant).await?;
     Ok((!deleted).then(|| json!({ "id": tenant, "name": name, "did": did })))
 }
 
-async fn org_json(
-    ctx: &AuthCtx,
-    tenant: &str,
-    user: &str,
-    role: Role,
-    current: &str,
-) -> Fallible<Value> {
+async fn org_json(ctx: &AuthCtx, tenant: &str, user: &str, current: &str) -> Fallible<Value> {
     let store = console_store(ctx)?;
+    let role = effective_role(store.as_ref(), tenant, user)
+        .await
+        .map_err(|e| internal("role", e))?;
+    let grants = gate::grants_of(store.as_ref(), user, tenant).await?;
     let org = store
         .get_org(tenant)
         .await
@@ -156,43 +152,34 @@ async fn org_json(
         "id": tenant,
         "name": name,
         "did": did,
-        "role": role.as_str(),
+        "role": role.map(Role::as_str),
         "title": title,
         "member_count": member_count,
         "agent_count": agent_count,
         "is_current": tenant == current,
         "status": status,
-        "capabilities": capabilities(role),
+        "capabilities": capabilities(&grants, user, tenant),
         "created_at": created_at,
     }))
 }
 
-async fn account(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Fallible<Owner> {
-    owner(headers, ctx, keys, Access::Account).await
-}
-
-/// The signed-in caller and its role in Org `id`, which must be at least
-/// `needed`: 404 without a role, 403 below `needed`.
+/// The caller, checked against the route's permission in Org `id`: 404
+/// when it holds nothing there or the Org is gone, 403 when it holds too
+/// little.
 async fn caller_in(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
     headers: &HeaderMap,
     id: &str,
-    needed: Role,
-) -> Fallible<(Owner, Arc<dyn ConsoleStore>, Role)> {
-    let me = account(ctx, keys, headers).await?;
+) -> Fallible<(Caller, Arc<dyn ConsoleStore>)> {
     let store = console_store(ctx)?;
-    let role = member_role(store.as_ref(), id, &me.user_id).await?;
-    if role < needed {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            &format!("this needs the {} role", needed.as_str()),
-        ));
+    if is_deleted(store.as_ref(), id).await? {
+        return Err(fail(StatusCode::NOT_FOUND, "no such Org"));
     }
-    Ok((me, store, role))
+    Ok((caller(headers, ctx, keys, Access::Member).await?, store))
 }
 
-async fn org_event(ctx: &AuthCtx, tenant: &str, me: &Owner, action: &str, detail: Value) {
+async fn org_event(ctx: &AuthCtx, tenant: &str, me: &Caller, action: &str, detail: Value) {
     record(
         ctx,
         Event::new(tenant, "org", action, &me.actor()).detail(detail),
@@ -208,7 +195,7 @@ pub async fn create(
 ) -> Response {
     flatten(
         async {
-            let me = account(&ctx, &keys, &headers).await?;
+            let me = org_caller(&headers, &ctx, &keys).await?;
             let name = valid_name(&body.name)?;
             let id = new_id(ORG_PREFIX.trim_end_matches('_'));
             let org = Org {
@@ -223,14 +210,14 @@ pub async fn create(
                 .map_err(|e| internal("create org", e))?;
             org_event(&ctx, &id, &me, "org.create", json!({ "name": name })).await;
             let current = selected_tenant(&headers, &me.user_id);
-            let body = org_json(&ctx, &id, &me.user_id, Role::Owner, &current).await?;
+            let body = org_json(&ctx, &id, &me.user_id, &current).await?;
             Ok((StatusCode::CREATED, Json(body)).into_response())
         }
         .await,
     )
 }
 
-/// Every Org the caller holds a role in, its own personal tenant included.
+/// Every Org the caller holds a grant in, its own personal tenant included.
 pub async fn list(
     State(ctx): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
@@ -238,23 +225,26 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let me = account(&ctx, &keys, &headers).await?;
+            let me = org_caller(&headers, &ctx, &keys).await?;
             let store = console_store(&ctx)?;
             let mut tenants = vec![me.user_id.clone()];
-            for m in store
-                .memberships(&me.user_id)
+            let held = store
+                .principal_grants(&me.user_id)
                 .await
-                .map_err(|e| internal("memberships", e))?
-            {
-                if !tenants.contains(&m.tenant_id) {
-                    tenants.push(m.tenant_id);
+                .map_err(|e| internal("read grants", e))?;
+            for org in held.into_iter().map(|g| g.org) {
+                if !tenants.contains(&org) {
+                    tenants.push(org);
                 }
             }
             let current = selected_tenant(&headers, &me.user_id);
             let mut out = Vec::with_capacity(tenants.len());
             for tenant in tenants {
-                if let Ok(role) = member_role(store.as_ref(), &tenant, &me.user_id).await {
-                    out.push(org_json(&ctx, &tenant, &me.user_id, role, &current).await?);
+                let grants = gate::grants_of(store.as_ref(), &me.user_id, &tenant).await?;
+                let hidden =
+                    authz_check(&grants, &me.user_id, "", &tenant, None) == Verdict::Hidden;
+                if !hidden && !is_deleted(store.as_ref(), &tenant).await? {
+                    out.push(org_json(&ctx, &tenant, &me.user_id, &current).await?);
                 }
             }
             Ok(Json(json!({ "orgs": out })).into_response())
@@ -271,9 +261,9 @@ pub async fn get_one(
 ) -> Response {
     flatten(
         async {
-            let (me, _, role) = caller_in(&ctx, &keys, &headers, &id, Role::Viewer).await?;
+            let (me, _) = caller_in(&ctx, &keys, &headers, &id).await?;
             let current = selected_tenant(&headers, &me.user_id);
-            Ok(Json(org_json(&ctx, &id, &me.user_id, role, &current).await?).into_response())
+            Ok(Json(org_json(&ctx, &id, &me.user_id, &current).await?).into_response())
         }
         .await,
     )
@@ -288,7 +278,7 @@ pub async fn rename(
 ) -> Response {
     flatten(
         async {
-            let (me, store, role) = caller_in(&ctx, &keys, &headers, &id, Role::Owner).await?;
+            let (me, store) = caller_in(&ctx, &keys, &headers, &id).await?;
             let name = valid_name(&body.name)?;
             store
                 .rename_org(&id, &name, now_secs())
@@ -296,7 +286,7 @@ pub async fn rename(
                 .map_err(|e| internal("rename org", e))?;
             org_event(&ctx, &id, &me, "org.rename", json!({ "name": name })).await;
             let current = selected_tenant(&headers, &me.user_id);
-            Ok(Json(org_json(&ctx, &id, &me.user_id, role, &current).await?).into_response())
+            Ok(Json(org_json(&ctx, &id, &me.user_id, &current).await?).into_response())
         }
         .await,
     )
@@ -314,7 +304,7 @@ pub async fn remove(
 ) -> Response {
     flatten(
         async {
-            caller_in(&ctx, &keys, &headers, &id, Role::Owner).await?;
+            caller_in(&ctx, &keys, &headers, &id).await?;
             let mut selected = headers.clone();
             let value = HeaderValue::from_str(&id)
                 .map_err(|_| fail(StatusCode::NOT_FOUND, "no such Org"))?;
@@ -335,16 +325,10 @@ pub async fn leave(
 ) -> Response {
     flatten(
         async {
-            let (me, store, role) = caller_in(&ctx, &keys, &headers, &id, Role::Viewer).await?;
+            let (me, store) = caller_in(&ctx, &keys, &headers, &id).await?;
+            let role = me.role.map(Role::as_str);
             keep_an_owner(store.as_ref(), &id, &me.user_id, None).await?;
-            org_event(
-                &ctx,
-                &id,
-                &me,
-                "org.leave",
-                json!({ "role": role.as_str() }),
-            )
-            .await;
+            org_event(&ctx, &id, &me, "org.leave", json!({ "role": role })).await;
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         .await,

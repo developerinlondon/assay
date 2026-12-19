@@ -9,11 +9,15 @@
     feature = "auth-zanzibar"
 ))]
 
+#[path = "console/admin_agents.rs"]
+mod admin_agents;
 mod common;
 #[path = "console/harness.rs"]
 mod harness;
 #[path = "lifecycle/lab.rs"]
 mod lab;
+#[path = "console/route_table.rs"]
+mod route_table;
 
 use assay_auth::zanzibar::SubjectRef;
 use axum::http::StatusCode;

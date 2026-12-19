@@ -15,7 +15,9 @@ use super::subjects::{
     ObjectScope, all_tuples, grant_object, group_userset, live_subject, object_filter,
     subject_filter, subject_in_tenant,
 };
-use super::{Access, Owner, Reply, Scope, console_store, fail, flatten, internal, owner, zanzibar};
+use super::{
+    Access, Caller, Owner, Reply, Scope, caller, console_store, fail, flatten, internal, zanzibar,
+};
 use crate::console::store::REQUEST_PENDING;
 use crate::ctx::AuthCtx;
 use crate::principal::{AGENT_TYPE, SERVICE_TYPE, USER_TYPE};
@@ -142,7 +144,7 @@ pub async fn vocabulary(
     use crate::console::vocabulary::{GRANTS, ROLES, SCOPES};
     flatten(
         async {
-            owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             Ok(Json(json!({ "grants": GRANTS, "roles": ROLES, "scopes": SCOPES })).into_response())
         }
         .await,
@@ -157,7 +159,7 @@ pub async fn list(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let z = zanzibar(&ctx)?;
             let mut grants = collect(&ctx, z.as_ref(), &owner.tenant_id).await?;
             if let Some(agent) = params.agent.as_deref().filter(|a| !a.is_empty()) {
@@ -208,9 +210,17 @@ pub async fn validated_tuple(
 }
 
 pub async fn grant_event(ctx: &AuthCtx, owner: &Owner, action: &str, t: &Tuple) {
+    grant_record(ctx, &owner.tenant_id, &owner.actor(), action, t).await;
+}
+
+pub(crate) async fn grant_event_by(ctx: &AuthCtx, c: &Caller, action: &str, t: &Tuple) {
+    grant_record(ctx, &c.tenant_id, &c.actor(), action, t).await;
+}
+
+async fn grant_record(ctx: &AuthCtx, tenant_id: &str, actor: &str, action: &str, t: &Tuple) {
     record(
         ctx,
-        Event::new(&owner.tenant_id, "grant", action, &owner.actor())
+        Event::new(tenant_id, "grant", action, actor)
             .subject(&t.subject().render())
             .detail(json!({ "object": t.object().render(), "relation": t.relation })),
     )
@@ -232,7 +242,7 @@ async fn create_inner(
     headers: &HeaderMap,
     body: GrantBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let tuple = validated_tuple(
         ctx,
         &owner.tenant_id,
@@ -264,7 +274,7 @@ async fn remove_inner(
     headers: &HeaderMap,
     body: GrantBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let (object, scope) =
         grant_object(ctx, &owner.tenant_id, &body.object, &body.relation, false).await?;
     let subject = SubjectRef::parse(body.subject.trim())
@@ -280,6 +290,6 @@ async fn remove_inner(
     if !removed {
         return Err(fail(StatusCode::NOT_FOUND, "grant not found"));
     }
-    grant_event(ctx, &owner, "authz.grant.remove", &tuple).await;
+    grant_event_by(ctx, &owner, "authz.grant.remove", &tuple).await;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

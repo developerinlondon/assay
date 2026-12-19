@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::console::audit_store::AuditSink;
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::{
-    Access, Reply, console_store, fail, flatten, internal, now_secs, owner,
+    Access, Reply, caller, console_store, fail, flatten, internal, now_secs,
 };
 use crate::ctx::AuthCtx;
 use crate::outbound::Outbound;
@@ -66,7 +66,7 @@ async fn put_inner(
     headers: &HeaderMap,
     body: SinkBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Owner).await?;
+    let owner = caller(headers, ctx, keys, Access::Owner).await?;
     let out = outbound(ctx)?;
     out.guard
         .check_static(&body.url)
@@ -115,7 +115,7 @@ pub async fn get(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let sink = console_store(&ctx)?
                 .audit_sink(&owner.tenant_id)
                 .await
@@ -134,7 +134,7 @@ pub async fn delete(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let gone = console_store(&ctx)?
                 .delete_audit_sink(&owner.tenant_id)
                 .await
@@ -166,7 +166,7 @@ pub async fn test(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Owner).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Owner).await?;
             let store = console_store(&ctx)?;
             let sink = store
                 .audit_sink(&owner.tenant_id)

@@ -16,7 +16,7 @@ use crate::console::routes::subjects::{
     all_tuples, live_subject, object_filter, subject_in_tenant,
 };
 use crate::console::routes::{
-    Access, Reply, Scope, console_store, fail, flatten, internal, now_secs, owner, zanzibar,
+    Access, Reply, Scope, caller, console_store, fail, flatten, internal, now_secs, zanzibar,
 };
 use crate::ctx::AuthCtx;
 use crate::principal::messaging::{LOCK_INBOUND, LOCK_OUTBOUND, ORG_TYPE, OrgDefault, org_default};
@@ -70,7 +70,7 @@ pub async fn get(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Read(Scope::GrantsRead)).await?;
             let current = org_default(&ctx, &owner.tenant_id)
                 .await
                 .map_err(|e| internal("read messaging default", e))?;
@@ -98,7 +98,7 @@ pub async fn put_default(
 ) -> Response {
     flatten(
         async {
-            let owner = owner(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
+            let owner = caller(&headers, &ctx, &keys, Access::Manage(Scope::GrantsWrite)).await?;
             let new = OrgDefault::parse(body.agent_messaging_default.trim()).ok_or_else(|| {
                 fail(
                     StatusCode::BAD_REQUEST,
@@ -172,7 +172,7 @@ async fn put_lock_inner(
     headers: &HeaderMap,
     body: LockBody,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
+    let owner = caller(headers, ctx, keys, Access::Manage(Scope::GrantsWrite)).await?;
     let subject = lock_subject(ctx, &owner.tenant_id, &body).await?;
     let z = zanzibar(ctx)?;
     let rendered = subject.render();

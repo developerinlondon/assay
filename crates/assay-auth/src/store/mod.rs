@@ -14,17 +14,14 @@
 /// A new user's founder row in its own tenant, inside the user insert.
 macro_rules! insert_founder {
     ($tx:expr, $user:expr, $conv:expr) => {
-        sqlx::query(&$conv(
-            "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
-             VALUES (?, ?, 'owner', ?, ?)",
-        ))
-        .bind(&$user.id)
-        .bind(&$user.id)
-        .bind($user.created_at)
-        .bind($user.created_at)
-        .execute(&mut *$tx)
-        .await
-        .context("auth.tenant_members insert founder")?
+        crate::authz::membership::write_membership!(
+            $tx,
+            $conv,
+            &$user.id,
+            &$user.id,
+            Some("owner"),
+            $user.created_at
+        )
     };
 }
 
@@ -38,14 +35,7 @@ macro_rules! delete_founder_tenant {
         .execute(&mut *$tx)
         .await
         .context("auth.users delete tenant")?;
-        sqlx::query(&$conv(
-            "DELETE FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?",
-        ))
-        .bind($id)
-        .bind($id)
-        .execute(&mut *$tx)
-        .await
-        .context("auth.users delete tenant")?;
+        crate::authz::membership::write_membership!($tx, $conv, $id, $id, None, 0.0);
     };
 }
 

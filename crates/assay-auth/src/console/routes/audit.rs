@@ -7,8 +7,8 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::owner::Owner;
-use super::{Access, Reply, Scope, fail, flatten, internal, new_id, now_secs, owner};
+use super::owner::Caller;
+use super::{Access, Reply, Scope, caller, fail, flatten, internal, new_id, now_secs};
 use crate::console::store::{
     AuditQuery, AuditRecord, OUTCOME_DENIED, OUTCOME_HELD, OUTCOME_OK, SOURCES,
 };
@@ -241,7 +241,7 @@ async fn list_inner(
     headers: &HeaderMap,
     params: AuditParams,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
+    let owner = caller(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
     let store = super::console_store(ctx)?;
     let csv = params.format.as_deref() == Some("csv");
     let cap = if csv { MAX_CSV_ROWS } else { MAX_PAGE };
@@ -264,7 +264,7 @@ const MAX_SEARCH_CHARS: usize = 100;
 
 async fn audit_query(
     ctx: &AuthCtx,
-    owner: &Owner,
+    owner: &Caller,
     params: AuditParams,
     limit: i64,
 ) -> Result<AuditQuery, Box<Response>> {
@@ -318,7 +318,7 @@ async fn facets_inner(
     headers: &HeaderMap,
     params: AuditParams,
 ) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
+    let owner = caller(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
     let store = super::console_store(ctx)?;
     let query = audit_query(ctx, &owner, params, 0).await?;
     let rows = store
@@ -395,7 +395,7 @@ pub async fn summary(
 }
 
 async fn summary_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> Reply {
-    let owner = owner(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
+    let owner = caller(headers, ctx, keys, Access::Read(Scope::AuditRead)).await?;
     let store = super::console_store(ctx)?;
     let since = now_secs() - DAY_SECS;
     let denied = store
