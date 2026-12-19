@@ -510,6 +510,13 @@ pub async fn owner_at_epoch(
     Ok((found, epoch))
 }
 
+/// Whether `did` is shaped like an agent DID on this deployment's domain —
+/// format only, for validating identifiers a caller supplies (service
+/// bindings); identity judging stays in the lifecycle proof.
+pub fn is_agent_shaped_did(did: &str) -> bool {
+    crate::agent_lifecycle::proof::is_agent_did(did)
+}
+
 /// The account changed hands between authenticating and writing.
 pub fn account_changed() -> Box<Response> {
     fail(

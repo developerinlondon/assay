@@ -117,8 +117,9 @@ pub const MODULE_NAME: &str = "auth";
 /// V32: authz grants, see [`crate::authz::schema`].
 /// V33: DIDs move to the new domain, see [`crate::store::schema_v33`].
 /// V34: client-to-service links, see `oidc_provider::org_consent::services`.
-pub const MIGRATION_VERSION: i32 =
-    crate::oidc_provider::org_consent::services::CLIENT_SERVICES_VERSION;
+/// V35: engine contract for services — tenant revision counter and
+/// Org-to-service bindings, see [`crate::console::orgs::schema_v35`].
+pub const MIGRATION_VERSION: i32 = crate::console::orgs::schema_v35::PEG_CONTRACT_VERSION;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -1355,7 +1356,7 @@ pub const SQLITE_DDL_V25: &[(&str, &str)] = &[
 ];
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 32] = [
+pub(crate) const PG_DDL_PACKS: [&str; 33] = [
     PG_DDL_V1,
     PG_DDL_V2,
     PG_DDL_V3,
@@ -1388,6 +1389,7 @@ pub(crate) const PG_DDL_PACKS: [&str; 32] = [
     crate::oidc_provider::schema_v30::PG_DDL_ORG_CONSENT,
     crate::console::signin::schema_v31::PG_DDL_SIGN_IN_METHODS,
     crate::oidc_provider::org_consent::services::PG_DDL_CLIENT_SERVICES,
+    crate::console::orgs::schema_v35::PG_DDL_PEG_CONTRACT,
 ];
 
 /// Postgres migration runner.
@@ -1558,6 +1560,7 @@ pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         .chain(crate::console::orgs::schema_v29::SQLITE_DDL_SCREENS)
         .chain(crate::oidc_provider::schema_v30::SQLITE_DDL_ORG_CONSENT)
         .chain(crate::oidc_provider::org_consent::services::SQLITE_DDL_CLIENT_SERVICES)
+        .chain(crate::console::orgs::schema_v35::SQLITE_DDL_PEG_CONTRACT)
     {
         sqlx::query(stmt)
             .execute(pool)
@@ -1679,6 +1682,7 @@ mod tests {
             crate::authz::schema::AUTHZ_GRANTS_VERSION,
             crate::store::schema_v33::DID_DOMAIN_VERSION,
             crate::oidc_provider::org_consent::services::CLIENT_SERVICES_VERSION,
+            crate::console::orgs::schema_v35::PEG_CONTRACT_VERSION,
         ];
         assert!(
             named.windows(2).all(|w| w[1] == w[0] + 1),

@@ -326,6 +326,7 @@ async fn agent_whoami(
         "kind": profile::effective_kind(prof.as_ref()),
         "did": i.did,
         "org_id": i.tenant_id,
+        "org": i.tenant_id,
         "instance_id": i.id,
         "display_name": i.display_name,
         "status": i.status,

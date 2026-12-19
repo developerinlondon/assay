@@ -2,6 +2,7 @@
 //! preferences, the danger zone, and Orgs.
 
 pub mod agent_joins;
+pub mod bindings;
 pub mod danger;
 pub mod members;
 pub mod notifications;

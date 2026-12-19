@@ -4,6 +4,7 @@
 
 pub mod schema;
 pub mod schema_v29;
+pub mod schema_v35;
 pub mod screens;
 mod screens_sql;
 mod sql;

@@ -62,6 +62,8 @@ pub const ACTIONS: &[(&str, Role)] = &[
     ("storage.read", Role::Admin),
     ("storage.write", Role::Admin),
     ("files.delete", Role::Admin),
+    ("bindings.read", Role::Member),
+    ("bindings.manage", Role::Admin),
 ];
 
 /// The least role holding `action`; `None` for an unknown action.

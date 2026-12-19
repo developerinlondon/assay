@@ -974,9 +974,10 @@ async fn issue_token_pair(
     );
     let mut access_claims =
         tok::build_access_token_claims(&provider.issuer, user_id, &client.client_id, &sid, scopes);
+    let actor_did = user.as_ref().map(|u| u.did());
     if let Some(org) = &org {
-        org_consent::add_claims(&mut id_claims, org);
-        org_consent::add_claims(&mut access_claims, org);
+        org_consent::add_claims(&mut id_claims, org, actor_did.as_deref());
+        org_consent::add_claims(&mut access_claims, org, actor_did.as_deref());
     }
 
     let jwt = match ctx.jwt.as_ref() {
@@ -1115,7 +1116,7 @@ pub async fn userinfo_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Res
         .map(|d| d.claims.org_id)
         .unwrap_or_default();
     match org_consent::bound_org(&ctx, &user.id, &scopes, bound.as_deref()).await {
-        Ok(Some(org)) => org_consent::add_claims(&mut claims, &org),
+        Ok(Some(org)) => org_consent::add_claims(&mut claims, &org, Some(&user.did())),
         Ok(None) => {}
         Err(_) => {
             return (

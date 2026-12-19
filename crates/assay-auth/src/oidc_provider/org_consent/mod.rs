@@ -133,11 +133,15 @@ pub(crate) async fn bound_org(
 }
 
 /// Add the bound Org's claims to a token or userinfo object.
-pub(crate) fn add_claims(claims: &mut Value, org: &OrgChoice) {
+pub(crate) fn add_claims(claims: &mut Value, org: &OrgChoice, actor_did: Option<&str>) {
     if let Some(obj) = claims.as_object_mut() {
         obj.insert("org_id".into(), Value::String(org.id.clone()));
+        obj.insert("org".into(), Value::String(org.id.clone()));
         obj.insert("org_did".into(), Value::String(org.did.clone()));
         obj.insert("org_name".into(), Value::String(org.name.clone()));
         obj.insert("org_role".into(), Value::String(org.role.clone()));
+        if let Some(did) = actor_did {
+            obj.insert("actor_did".into(), Value::String(did.to_string()));
+        }
     }
 }

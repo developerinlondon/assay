@@ -35,7 +35,8 @@ pub fn build_discovery(issuer: &str) -> Value {
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
         "claims_supported": [
-            "sub", "email", "email_verified", "name", "preferred_username", "sid"
+            "sub", "email", "email_verified", "name", "preferred_username", "sid",
+            "org", "org_role", "actor_did"
         ],
     })
 }
