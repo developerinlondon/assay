@@ -47,7 +47,7 @@ pub const GRANTS: &[GrantKind] = &[
         relation: MESSAGE_SEND,
         subject_types: PRINCIPALS,
         title: "Message",
-        description: "The subject may send mail to this agent.",
+        description: "The subject may send messages to this agent.",
     },
     GrantKind {
         object_type: SERVICE_TYPE,
@@ -71,7 +71,7 @@ pub const ROLES: &[Described] = &[
     },
     Described {
         name: "admin",
-        description: "Also manages agents, groups, grants, invites for members, clients, subscriptions and agent mail.",
+        description: "Also manages agents, groups, grants, invites for members, clients, subscriptions and agent messages.",
     },
     Described {
         name: "owner",
@@ -94,7 +94,7 @@ pub const SCOPES: &[Described] = &[
     },
     Described {
         name: "mail:read",
-        description: "Read the tenant's agents' mail (needs the admin role).",
+        description: "Read the tenant's agents' messages (needs the admin role).",
     },
     Described {
         name: "storage:read",

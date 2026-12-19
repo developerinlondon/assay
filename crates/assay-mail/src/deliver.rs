@@ -276,7 +276,9 @@ pub async fn deliver(
     out: Outgoing<'_>,
 ) -> Result<Accepted, SendError> {
     if out.sender.did == out.recipient.did {
-        return Err(SendError::Invalid("cannot send mail to yourself".into()));
+        return Err(SendError::Invalid(
+            "cannot send a message to yourself".into(),
+        ));
     }
     let granted = authorize_send(auth, out.sender, out.recipient)
         .await

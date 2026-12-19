@@ -117,7 +117,7 @@ fn directory() -> Value {
     json!({
         "name": "directory",
         "title": "Who can I message",
-        "description": format!("Agents, services and people you may send mail to, each with the rule that allows it (`tenant_owner` or a `tuple` grant). Use a `did` or `name` as the `to` of send. {UNTRUSTED}"),
+        "description": format!("Agents, services and people you may send messages to, each with the rule that allows it (`tenant_owner` or a `tuple` grant). Use a `did` or `name` as the `to` of send. {UNTRUSTED}"),
         "inputSchema": no_input(),
         "outputSchema": {
             "type": "object",
@@ -149,7 +149,7 @@ fn inbox() -> Value {
     json!({
         "name": "inbox",
         "title": "Inbox",
-        "description": format!("Your received mail, unread first then newest first, without bodies (read a message to see its body). Pass next_cursor back as cursor for the next page. {UNTRUSTED}"),
+        "description": format!("Your received messages, unread first then newest first, without bodies (read a message to see its body). Pass next_cursor back as cursor for the next page. {UNTRUSTED}"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -249,7 +249,7 @@ fn send() -> Value {
     );
     json!({
         "name": "send",
-        "title": "Send mail",
+        "title": "Send a message",
         "description": "Send a message as yourself. Allowed only to principals listed by directory; anything else is refused with `recipient not reachable`. Rate limited per agent and per recipient.",
         "inputSchema": {
             "type": "object",
