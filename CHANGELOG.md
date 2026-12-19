@@ -2,7 +2,13 @@
 
 All notable changes to Assay are documented here.
 
-## Unreleased
+## assay-engine 0.7.17, assay-auth 0.10.3 and assay-mail 0.4.4 — 2026-12-19
+
+All patch releases. Consent for an Org on a linked OIDC client installs that Org's subscription to
+the service (auth V34, below), and agents manage their Org over MCP: the console tools ship with
+permission-naming descriptions and the `GET /authz-grants/policies` listing route (`authz.read`),
+each tool decided by the caller's own grants — 404 when it holds no grant in the Org, 403 when its
+grants lack the permission.
 
 Migration: auth V34 adds client-to-service links and a unique index allowing one live subscription
 per Org and service.
