@@ -89,19 +89,20 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
-            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth; then echo 'assay-mail and assay-auth not affected: skipped'; exit 0; fi
+            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth && ! sh scripts/ci-rust.sh has assay-engine; then echo 'assay-mail, assay-auth and assay-engine not affected: skipped'; exit 0; fi
             export DEBIAN_FRONTEND=noninteractive
             . /etc/os-release
             curl -fsSo /etc/apt/trusted.gpg.d/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
             echo "deb https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main" > /etc/apt/sources.list.d/pgdg.list
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends postgresql-18 >/dev/null
-            bin=/usr/lib/postgresql/18/bin
+            apt-get install -y -qq --no-install-recommends postgresql-19 >/dev/null
+            bin=/usr/lib/postgresql/19/bin
             mkdir -p /tmp/pg && chown postgres /tmp/pg
             su postgres -c "$bin/initdb -D /tmp/pg/data --auth=trust" >/dev/null
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
             cargo test --locked -p assay-mail --test store_pg --test files_pg
+            cargo test --locked -p assay-engine --test store_migrate_pg
             # assay-auth's Postgres tests reset the shared auth schema, so they
             # run one at a time, and a test that skipped instead of reaching
             # Postgres fails the job.
@@ -216,19 +217,20 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
-            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth; then echo 'assay-mail and assay-auth not affected: skipped'; exit 0; fi
+            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth && ! sh scripts/ci-rust.sh has assay-engine; then echo 'assay-mail, assay-auth and assay-engine not affected: skipped'; exit 0; fi
             export DEBIAN_FRONTEND=noninteractive
             . /etc/os-release
             curl -fsSo /etc/apt/trusted.gpg.d/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
             echo "deb https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main" > /etc/apt/sources.list.d/pgdg.list
             apt-get update -qq
-            apt-get install -y -qq --no-install-recommends postgresql-18 >/dev/null
-            bin=/usr/lib/postgresql/18/bin
+            apt-get install -y -qq --no-install-recommends postgresql-19 >/dev/null
+            bin=/usr/lib/postgresql/19/bin
             mkdir -p /tmp/pg && chown postgres /tmp/pg
             su postgres -c "$bin/initdb -D /tmp/pg/data --auth=trust" >/dev/null
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
             cargo test --locked -p assay-mail --test store_pg --test files_pg
+            cargo test --locked -p assay-engine --test store_migrate_pg
             # assay-auth's Postgres tests reset the shared auth schema, so they
             # run one at a time, and a test that skipped instead of reaching
             # Postgres fails the job.

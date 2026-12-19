@@ -100,6 +100,10 @@ async fn migrate_carries_workflows_and_the_vault_pg() {
         stdout.contains("workflow.workflows") && stdout.contains("vault.kv"),
         "the report should count every table:\n{stdout}"
     );
+    assert!(
+        stdout.contains("rows and checksums match"),
+        "the report should confirm content parity, not only row counts:\n{stdout}"
+    );
 
     let mut engine = EngineProcess::spawn(fx.dir.path(), "pg", &pg_backend(&fx.db.url()));
     let http = client();

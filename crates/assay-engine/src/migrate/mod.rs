@@ -5,6 +5,7 @@
 //! with ids and timestamps preserved. A target that already holds rows
 //! is refused: merging would have to reconcile ids unique to one side.
 
+mod checksum;
 mod copy;
 mod schema;
 mod value;
@@ -37,6 +38,13 @@ pub struct TableCount {
     pub target: i64,
 }
 
+/// A finished run plus the content digest each copied table matched on,
+/// in `report.counts` order. Empty on a dry run.
+pub struct Verified {
+    pub report: Report,
+    pub checksums: Vec<String>,
+}
+
 /// Accept `sqlite:<dir>`, `sqlite://<dir>` or a bare directory path, so
 /// the flag takes either the config's backend URL or the data directory
 /// an operator can see on the volume.
@@ -59,6 +67,10 @@ pub fn parse_target(raw: &str) -> Result<String> {
 }
 
 pub async fn run(plan: Plan) -> Result<Report> {
+    run_verified(plan).await.map(|v| v.report)
+}
+
+pub async fn run_verified(plan: Plan) -> Result<Verified> {
     let source = crate::init::sqlite_pool(&plan.source_dir).await?;
     let tables = schema::source_tables(&source, crate::init::SQLITE_MODULE_DBS).await?;
     if tables.is_empty() {
@@ -83,11 +95,14 @@ pub async fn run(plan: Plan) -> Result<Report> {
                 target: 0,
             });
         }
-        return Ok(Report {
-            counts,
-            skipped: Vec::new(),
-            sequences: 0,
-            dry_run: true,
+        return Ok(Verified {
+            report: Report {
+                counts,
+                skipped: Vec::new(),
+                sequences: 0,
+                dry_run: true,
+            },
+            checksums: Vec::new(),
         });
     }
 
@@ -110,31 +125,43 @@ pub async fn run(plan: Plan) -> Result<Report> {
 
     let ordered = schema::insert_order(&target, &migratable).await?;
     clear_bootstrap_rows(&target, &ordered).await?;
+    let mut copied = Vec::with_capacity(ordered.len());
     for table in &ordered {
-        copy::copy_table(&source, &target, table).await?;
+        copied.push(copy::copy_table(&source, &target, table).await?);
     }
     let sequences = schema::resync_sequences(&target, &ordered).await?;
 
     let mut counts = Vec::new();
-    for table in &ordered {
+    for (table, copy) in ordered.iter().zip(&copied) {
         let source_rows = schema::count_rows_sqlite(&source, table).await?;
         let target_rows = schema::count_rows_pg(&target, table).await?;
         if source_rows != target_rows {
             bail!("{table}: copied {target_rows} rows but the source holds {source_rows}");
         }
-        counts.push(TableCount {
-            table: table.clone(),
-            source: source_rows,
-            target: target_rows,
-        });
+        let target_digest = checksum::target_digest(&target, table, &copy.columns).await?;
+        if target_digest != copy.digest {
+            return Err(checksum::mismatch(table, copy.digest, target_digest));
+        }
+        counts.push((
+            TableCount {
+                table: table.clone(),
+                source: source_rows,
+                target: target_rows,
+            },
+            target_digest.to_string(),
+        ));
     }
-    counts.sort_by_key(|c| c.table.to_string());
+    counts.sort_by_key(|(c, _)| c.table.to_string());
+    let (counts, checksums) = counts.into_iter().unzip();
 
-    Ok(Report {
-        counts,
-        skipped,
-        sequences,
-        dry_run: false,
+    Ok(Verified {
+        report: Report {
+            counts,
+            skipped,
+            sequences,
+            dry_run: false,
+        },
+        checksums,
     })
 }
 
@@ -247,9 +274,19 @@ async fn clear_bootstrap_rows(target: &sqlx::PgPool, tables: &[Table]) -> Result
     Ok(())
 }
 
+impl Verified {
+    pub fn render(&self) -> String {
+        self.report.render_with(&self.checksums)
+    }
+}
+
 impl Report {
     /// Per-table counts, widest column first so the output lines up.
     pub fn render(&self) -> String {
+        self.render_with(&[])
+    }
+
+    fn render_with(&self, checksums: &[String]) -> String {
         let width = self
             .counts
             .iter()
@@ -258,24 +295,45 @@ impl Report {
             .unwrap_or(5)
             .max(5);
         let mut out = String::new();
-        let header = if self.dry_run { "rows" } else { "copied" };
-        out.push_str(&format!("{:<width$}  {:>10}\n", "table", header));
-        out.push_str(&format!("{}  {}\n", "-".repeat(width), "-".repeat(10)));
-        let mut total = 0;
-        for count in &self.counts {
-            let rows = if self.dry_run {
-                count.source
-            } else {
-                count.target
-            };
-            total += rows;
+        let verified = !self.dry_run && checksums.len() == self.counts.len();
+        let mut rule = format!("{}  {}", "-".repeat(width), "-".repeat(10));
+        if verified {
+            rule.push_str(&format!("  {}  {}", "-".repeat(10), "-".repeat(32)));
             out.push_str(&format!(
-                "{:<width$}  {rows:>10}\n",
-                count.table.to_string()
+                "{:<width$}  {:>10}  {:>10}  checksum\n{rule}\n",
+                "table", "source", "target"
+            ));
+        } else {
+            let header = if self.dry_run { "rows" } else { "copied" };
+            out.push_str(&format!("{:<width$}  {:>10}\n{rule}\n", "table", header));
+        }
+        let (mut source_total, mut target_total) = (0, 0);
+        for (idx, count) in self.counts.iter().enumerate() {
+            source_total += count.source;
+            target_total += count.target;
+            let name = count.table.to_string();
+            match checksums.get(idx).filter(|_| verified) {
+                Some(sum) => out.push_str(&format!(
+                    "{name:<width$}  {:>10}  {:>10}  {sum}\n",
+                    count.source, count.target
+                )),
+                None if self.dry_run => {
+                    out.push_str(&format!("{name:<width$}  {:>10}\n", count.source))
+                }
+                None => out.push_str(&format!("{name:<width$}  {:>10}\n", count.target)),
+            }
+        }
+        out.push_str(&format!("{rule}\n"));
+        if self.dry_run {
+            out.push_str(&format!("{:<width$}  {source_total:>10}\n", "total"));
+        } else if !verified {
+            out.push_str(&format!("{:<width$}  {target_total:>10}\n", "total"));
+        } else {
+            out.push_str(&format!(
+                "{:<width$}  {source_total:>10}  {target_total:>10}  rows and checksums match\n",
+                "total"
             ));
         }
-        out.push_str(&format!("{}  {}\n", "-".repeat(width), "-".repeat(10)));
-        out.push_str(&format!("{:<width$}  {total:>10}\n", "total"));
         for skip in &self.skipped {
             out.push_str(&format!(
                 "\nskipped {} ({} rows): no Postgres counterpart.\n",

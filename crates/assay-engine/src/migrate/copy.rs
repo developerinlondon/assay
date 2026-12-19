@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use sqlx::Row;
 use std::collections::HashMap;
 
+use super::checksum::TableDigest;
 use super::schema::{Column, Table, quoted, source_columns, target_columns};
 use super::value::{Bound, coerce, pg_cast, read_cell};
 
@@ -13,13 +14,19 @@ use super::value::{Bound, coerce, pg_cast, read_cell};
 const PARAMS_PER_BATCH: usize = 30_000;
 const MAX_ROWS_PER_BATCH: usize = 1_000;
 
-/// Copy every row of `table`, preserving ids and timestamps. Returns the
-/// number of rows written.
+/// What one table's copy wrote: the columns carried and a digest of the
+/// values as they were bound.
+pub struct Copied {
+    pub columns: Vec<Column>,
+    pub digest: TableDigest,
+}
+
+/// Copy every row of `table`, preserving ids and timestamps.
 pub async fn copy_table(
     source: &sqlx::SqlitePool,
     target: &sqlx::PgPool,
     table: &Table,
-) -> Result<i64> {
+) -> Result<Copied> {
     let columns = shared_columns(source, target, table).await?;
     if columns.is_empty() {
         bail!("{table} has no columns in common between the two stores");
@@ -38,7 +45,7 @@ pub async fn copy_table(
     );
 
     let mut cursor: i64 = 0;
-    let mut copied: i64 = 0;
+    let mut digest = TableDigest::default();
     loop {
         let rows = sqlx::query(&select)
             .bind(cursor)
@@ -46,12 +53,13 @@ pub async fn copy_table(
             .await
             .with_context(|| format!("read rows of {table}"))?;
         if rows.is_empty() {
-            return Ok(copied);
+            return Ok(Copied { columns, digest });
         }
 
         let mut bounds: Vec<Bound> = Vec::with_capacity(rows.len() * columns.len());
         for row in &rows {
             cursor = row.try_get::<i64, _>(0)?;
+            let start = bounds.len();
             for (offset, column) in columns.iter().enumerate() {
                 let cell = read_cell(row, offset + 1)
                     .with_context(|| format!("{table}.{}", column.name))?;
@@ -61,6 +69,7 @@ pub async fn copy_table(
                     &format!("{table}.{}", column.name),
                 )?);
             }
+            digest.add_row(&bounds[start..], &columns);
         }
 
         let statement = insert_statement(table, &columns, rows.len());
@@ -80,7 +89,6 @@ pub async fn copy_table(
             .execute(target)
             .await
             .with_context(|| format!("insert into {table}"))?;
-        copied += rows.len() as i64;
     }
 }
 

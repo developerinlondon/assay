@@ -50,8 +50,9 @@ enum Command {
         /// SQLite data directory, as `sqlite:<dir>` or a bare path.
         #[arg(long)]
         from: String,
-        /// Target Postgres URL, holding no engine data.
-        #[arg(long)]
+        /// Target Postgres URL, holding no engine data. Read it from
+        /// DATABASE_URL to keep the password out of the process list.
+        #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
         to: String,
         /// Print the plan and row counts; write nothing.
         #[arg(long)]
@@ -219,7 +220,7 @@ async fn migrate(from: &str, to: &str, dry_run: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match assay_engine::migrate::run(plan).await {
+    match assay_engine::migrate::run_verified(plan).await {
         Ok(report) => {
             print!("{}", report.render());
             ExitCode::SUCCESS

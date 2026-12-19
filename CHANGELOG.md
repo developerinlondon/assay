@@ -10,10 +10,22 @@ permission-naming descriptions and the `GET /authz-grants/policies` listing rout
 each tool decided by the caller's own grants — 404 when it holds no grant in the Org, 403 when its
 grants lack the permission.
 
+`assay-engine migrate` now proves the copy as well as counting it. Additive: a new
+`migrate::Verified` type and `migrate::run_verified`; `migrate::run` is unchanged. No migration.
+
 Migration: auth V34 adds client-to-service links and a unique index allowing one live subscription
 per Org and service.
 
 ### Added
+
+- **`assay-engine migrate` checks content, not only row counts.** Each copied table is hashed on
+  both sides: a sha256 per row over every column, summed so the order the backends return rows in
+  does not matter. A table whose digests differ fails the run with
+  `content checksum differs after
+  the copy`. The parity table gains a checksum column and ends
+  `rows and checksums match`.
+- **`--to` reads `DATABASE_URL`** when the flag is absent, so a cutover keeps the password out of
+  the process list. The value is hidden from `--help`.
 
 - **Consent installs a service.** An operator links an OIDC client to a registered service
   (`PUT`/`DELETE /admin/oidc/clients/{id}/service`, auth V34). Approving consent for an Org on a
@@ -21,6 +33,11 @@ per Org and service.
   `services.install` permission (Owner and Admin); a member without it is told the service isn't on
   for the Org yet. Once the Org is subscribed, any member signs in; remembered consent re-checks the
   subscription, and deleting a client removes its link.
+
+### Changed
+
+- CI runs the Postgres tests against PostgreSQL 19 (was 18) and adds the engine's `store_migrate_pg`
+  test to them.
 
 ## assay-engine 0.7.16, assay-auth 0.10.2, assay-mail 0.4.3, assay-dashboard 0.6.5 and assay-lua 0.24.2 — 2026-12-19
 
