@@ -36,13 +36,13 @@ else
   git checkout -q -b "$branch"
 fi
 
-# The lab host block is the one that enables the AgentID engine; a second host further
+# The lab host block is the one that enables the NeutronID engine; a second host further
 # down the file has the same keys and must stay untouched.
 python3 - "$file" "$version" "$sum" <<'PY'
 import re, sys
 path, version, checksum = sys.argv[1:]
 text = open(path).read()
-anchor = text.index("assay_agentid_engine_enabled: true")
+anchor = min(i for i in (text.find("neutronid_assay_engine_enabled: true"), text.find("assay_agentid_engine_enabled: true")) if i >= 0)
 pat = re.compile(r'(assay_engine_version: ")[^"]*(".*\n\s*assay_engine_checksum: ")[0-9a-f]{64}(")')
 m = pat.search(text, anchor)
 if not m:
