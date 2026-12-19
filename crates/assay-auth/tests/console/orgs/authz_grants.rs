@@ -2,7 +2,7 @@
 //! no grant in an Org gets 404 there, one whose grants lack the permission
 //! 403, and agents and people are judged alike.
 
-use super::lab::{Auth, Lab, OWNER};
+use super::lab::{Auth, Lab, OWNER, STRANGER};
 use super::orgs::{create, join_org};
 use super::{THIRD, as_in, with_third};
 use axum::http::StatusCode;
@@ -97,6 +97,153 @@ async fn a_grant_in_the_home_org_reaches_no_other_org() {
         call(&l, who, Some(&b), "GET", "/api/members").await,
         NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn an_object_grant_opens_that_object_and_no_other() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    let owner = format!("/api/members/{OWNER}");
+    let third = format!("/api/members/{THIRD}");
+    let object = Some(("member", OWNER));
+    let granted = change(&l, "POST", &b, THIRD, "action:members.read", object).await;
+    assert_eq!(granted, StatusCode::CREATED);
+    let who = Who::Human(THIRD);
+    assert_eq!(call(&l, who, Some(&b), "GET", &owner).await, OK);
+    assert_eq!(call(&l, who, Some(&b), "GET", &third).await, FORBIDDEN);
+    assert_eq!(
+        call(&l, who, Some(&b), "GET", "/api/members").await,
+        FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn revoking_the_role_grant_leaves_narrow_grants_working() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    join_org(&l, OWNER, &b, THIRD, "member").await;
+    let who = Who::Human(THIRD);
+    assert_eq!(call(&l, who, Some(&b), "GET", "/api/members").await, OK);
+    let object = Some(("member", OWNER));
+    let granted = change(&l, "POST", &b, THIRD, "action:members.read", object).await;
+    assert_eq!(granted, StatusCode::CREATED);
+    let revoked = change(&l, "DELETE", &b, THIRD, "role:member", None).await;
+    assert_eq!(revoked, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&l, who, Some(&b), "GET", "/api/members").await,
+        FORBIDDEN
+    );
+    let owner = format!("/api/members/{OWNER}");
+    assert_eq!(call(&l, who, Some(&b), "GET", &owner).await, OK);
+}
+
+#[tokio::test]
+async fn an_agent_in_two_orgs_acts_in_both_and_leaving_one_keeps_the_other() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    let (did, token) = agent_token(&l).await;
+    let store = l.ctx.console.as_ref().unwrap();
+    for org in [OWNER, b.as_str()] {
+        store.put_member(org, &did, "member", 1.0).await.unwrap();
+    }
+    let who = Who::Agent(&token);
+    for org in [OWNER, b.as_str()] {
+        let seen = call(&l, who, Some(org), "GET", "/api/members").await;
+        assert_eq!(seen, OK, "{org}");
+    }
+    let left = l
+        .call_in(
+            "POST",
+            &format!("/api/orgs/{b}/leave"),
+            Auth::Bearer(&token),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(left.status, StatusCode::NO_CONTENT, "{:?}", left.body);
+    assert_eq!(
+        call(&l, who, Some(&b), "GET", "/api/members").await,
+        NOT_FOUND
+    );
+    assert_eq!(call(&l, who, Some(OWNER), "GET", "/api/members").await, OK);
+}
+
+/// `THIRD`'s answer on an Admin route in `b`.
+async fn admin_route(l: &Lab, b: &str) -> StatusCode {
+    call(l, Who::Human(THIRD), Some(b), "GET", "/api/authz-grants").await
+}
+
+#[tokio::test]
+async fn a_granted_role_goes_when_the_member_is_demoted_or_removed() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    join_org(&l, OWNER, &b, THIRD, "member").await;
+    let member = format!("/api/members/{THIRD}");
+    for (step, body, want) in [
+        ("PATCH", Some(json!({ "role": "viewer" })), FORBIDDEN),
+        ("DELETE", None, NOT_FOUND),
+    ] {
+        let granted = change(&l, "POST", &b, THIRD, "role:admin", None).await;
+        assert_eq!(granted, StatusCode::CREATED, "{step}");
+        assert_eq!(admin_route(&l, &b).await, OK, "{step}");
+        let r = as_in(&l, OWNER, &b, step, &member, body).await;
+        assert!(r.status.is_success(), "{step}: {:?}", r.body);
+        assert_eq!(admin_route(&l, &b).await, want, "after {step}");
+    }
+    let again = as_in(&l, OWNER, &b, "DELETE", &member, None).await;
+    assert_eq!(again.status, NOT_FOUND, "{:?}", again.body);
+}
+
+#[tokio::test]
+async fn a_transfer_leaves_the_old_owner_admin_whatever_it_was_granted() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    join_org(&l, OWNER, &b, THIRD, "member").await;
+    join_org(&l, OWNER, &b, STRANGER, "member").await;
+    let granted = change(&l, "POST", &b, THIRD, "role:owner", None).await;
+    assert_eq!(granted, StatusCode::CREATED);
+    let to = json!({ "to_user_id": STRANGER });
+    let asked = as_in(
+        &l,
+        THIRD,
+        &b,
+        "POST",
+        "/api/danger/transfer-ownership",
+        Some(to),
+    )
+    .await;
+    let token = json!({ "confirm_token": asked.body["confirm_token"] });
+    let confirm = "/api/danger/transfer-ownership/confirm";
+    let r = as_in(&l, THIRD, &b, "POST", confirm, Some(token)).await;
+    assert_eq!(r.status, OK, "{:?}", r.body);
+    let again = json!({ "to_user_id": OWNER });
+    let r = as_in(
+        &l,
+        THIRD,
+        &b,
+        "POST",
+        "/api/danger/transfer-ownership",
+        Some(again),
+    )
+    .await;
+    assert_eq!(r.status, FORBIDDEN, "no longer an owner: {:?}", r.body);
+    assert_eq!(admin_route(&l, &b).await, OK, "now an admin");
+}
+
+#[tokio::test]
+async fn the_last_owner_grant_cannot_be_revoked() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    let last = change(&l, "DELETE", &b, OWNER, "role:owner", None).await;
+    assert_eq!(last, StatusCode::CONFLICT);
+    assert_eq!(
+        call(&l, Who::Human(OWNER), Some(&b), "GET", "/api/members").await,
+        OK
+    );
+    let second = change(&l, "POST", &b, THIRD, "role:owner", None).await;
+    assert_eq!(second, StatusCode::CREATED);
+    let revoked = change(&l, "DELETE", &b, OWNER, "role:owner", None).await;
+    assert_eq!(revoked, StatusCode::NO_CONTENT, "another owner remains");
 }
 
 #[tokio::test]

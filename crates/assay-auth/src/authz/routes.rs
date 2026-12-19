@@ -14,6 +14,7 @@ use crate::console::routes::audit::{Event, record};
 use crate::console::routes::{
     Access, Caller, caller, console_store, fail, flatten, internal, now_secs,
 };
+use crate::console::tenancy_store::LastOwner;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
 
@@ -121,7 +122,10 @@ async fn change(
     } else {
         store.delete_grant(&grant).await
     }
-    .map_err(|e| internal("change grant", e))?;
+    .map_err(|e| match e.downcast_ref::<LastOwner>() {
+        Some(last) => fail(StatusCode::CONFLICT, &last.to_string()),
+        None => internal("change grant", e),
+    })?;
     if changed {
         let action = if add {
             "authz.granted"

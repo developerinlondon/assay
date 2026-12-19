@@ -33,6 +33,11 @@ pub struct Invite {
     pub email: Option<String>,
 }
 
+/// A revoke refused because it would leave the Org with no owner.
+#[derive(Debug, thiserror::Error)]
+#[error("the Org must keep an owner")]
+pub(crate) struct LastOwner;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoleChange {
     pub user_id: String,

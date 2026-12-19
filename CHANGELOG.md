@@ -17,11 +17,14 @@ and backfills one role grant per membership.
   Org it is granted, member or not. Owner, Admin, Member and Viewer are bundles of those
   permissions. Every membership change (creating an Org, joining, accepting an invite, a role
   change, leaving, removal) writes the member row and its `role:<role>` grant in one transaction, in
-  Rust with no database trigger; revoking that grant leaves the row and any narrower grants. The
-  role a member list shows is the one its grants confer. A caller names the Org with
-  `x-agentid-tenant` (an agent defaults to its home Org); a principal with no grant there gets 404,
-  one whose grants lack the permission 403. Every deny is audited with the principal and permission.
-  MCP console and mail tools take an optional `org` argument. `GET`, `POST` and
+  Rust with no database trigger, under a per-Org lock. A role change replaces every Org-wide
+  `role:*` grant the member holds, however it was granted; leaving or removal drops every grant the
+  principal holds in that Org. Revoking a membership grant leaves the row and any narrower grants.
+  Owners are counted from `role:owner` grants, and revoking the last one answers 409 "the Org must
+  keep an owner". The role a member list shows is the one its grants confer. A caller names the Org
+  with `x-agentid-tenant` (an agent defaults to its home Org); a principal with no grant there gets
+  404, one whose grants lack the permission 403. Every deny is audited with the principal and
+  permission. MCP console and mail tools take an optional `org` argument. `GET`, `POST` and
   `DELETE /api/authz-grants` list, add and revoke grants (`principal`, `policy` of `role:<role>` or
   `action:<permission>`, optional `object` `{kind, id}`); a caller can only grant permissions it
   holds at that scope.

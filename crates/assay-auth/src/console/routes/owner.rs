@@ -1,8 +1,8 @@
-//! Who may call a console route: a signed-in user with the route's role in
-//! the selected tenant, that user's personal access token carrying the
+//! Who may call a console route: a signed-in user granted the route's
+//! permission in the selected tenant, that user's personal access token carrying the
 //! route's scope, or an agent (its engine token or MCP access token) with the
-//! route's role in its own tenant. Roles come from `tenant_members` alone, so
-//! an agent passes exactly the routes a human member with its role passes.
+//! route's permission in the Org it names. Access comes from the caller's
+//! grants, so an agent passes exactly the routes a person with its grants passes.
 //! User JWTs and the admin api-key are refused.
 
 use axum::http::{HeaderMap, StatusCode};

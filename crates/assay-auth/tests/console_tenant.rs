@@ -477,11 +477,13 @@ async fn accepting_rechecks_the_creators_role() {
         .unwrap()
         .to_string();
     for sql in [
-        "UPDATE auth.tenant_members SET role = 'member' WHERE user_id = ?",
-        "UPDATE auth.authz_grants SET policy = 'role:member' WHERE principal = ?",
+        "UPDATE auth.tenant_members SET role = 'member' WHERE user_id = ? AND tenant_id = ?",
+        "UPDATE auth.authz_grants SET policy = 'role:member'
+         WHERE principal = ? AND scope = 'org/' || ? AND policy LIKE 'role:%'",
     ] {
         sqlx::query(sql)
             .bind(STRANGER)
+            .bind(OWNER)
             .execute(&l.pool)
             .await
             .unwrap();
