@@ -22,6 +22,18 @@ pub(super) async fn create(l: &Lab, user: &str, name: &str) -> String {
 }
 
 pub(super) async fn join_org(l: &Lab, owner: &str, org: &str, user: &str, role: &str) {
+    let r = accept_invite(l, owner, org, user, role).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+}
+
+/// `owner` invites to `org` with `role` and `user` accepts; the accept's reply.
+pub(super) async fn accept_invite(
+    l: &Lab,
+    owner: &str,
+    org: &str,
+    user: &str,
+    role: &str,
+) -> Reply {
     let r = as_in(
         l,
         owner,
@@ -33,15 +45,13 @@ pub(super) async fn join_org(l: &Lab, owner: &str, org: &str, user: &str, role: 
     .await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let code = r.body["code"].as_str().unwrap();
-    let r = l
-        .call(
-            "POST",
-            "/api/members/accept",
-            Auth::Session(user),
-            Some(json!({ "code": code })),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    l.call(
+        "POST",
+        "/api/members/accept",
+        Auth::Session(user),
+        Some(json!({ "code": code })),
+    )
+    .await
 }
 
 async fn orgs(l: &Lab, user: &str, current: Option<&str>) -> Vec<Value> {

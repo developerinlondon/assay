@@ -367,16 +367,6 @@ async fn accept_inner(
             "that tenant is scheduled for deletion",
         ));
     }
-    if effective_role(store.as_ref(), &tenant, &caller.user_id)
-        .await
-        .map_err(|e| internal("role", e))?
-        .is_some()
-    {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "already a member of that tenant",
-        ));
-    }
     let joined = store
         .join_member(&tenant, &caller.user_id, &invite.role, now)
         .await

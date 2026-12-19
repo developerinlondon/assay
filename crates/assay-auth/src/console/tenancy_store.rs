@@ -87,8 +87,8 @@ pub trait TenancyStore: Send + Sync + 'static {
     async fn delete_member(&self, tenant_id: &str, user_id: &str) -> anyhow::Result<bool>;
     /// Add a member from an accepted invite: insert when absent, or revive a
     /// removed (`none`) row. Never changes a live member's role, and never
-    /// gives the founder a row unless it was removed. `false` when nothing
-    /// changed.
+    /// gives the founder a row unless it was removed, nor joins a principal
+    /// already granted an Org-wide role. `false` when nothing changed.
     async fn join_member(
         &self,
         tenant_id: &str,

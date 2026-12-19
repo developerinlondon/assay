@@ -31,6 +31,10 @@ const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(DISTINCT g.principal) FROM auth
                                    AND status IN ('purging', 'deleted'))
                       THEN 0 ELSE 1 END) AS n";
 
+/// Org-wide role grants a principal holds; a join requires none.
+const ROLE_GRANTS: &str = "SELECT COUNT(*) FROM auth.authz_grants
+     WHERE principal = ? AND org = ? AND scope = 'org/' || ? AND policy LIKE 'role:%'";
+
 /// The role a change leaves the member with; `None` removes the row.
 fn changed_role<'a>(tenant: &str, c: &'a RoleChange) -> Option<&'a str> {
     match (
@@ -191,10 +195,18 @@ macro_rules! tenancy_store_impl {
             ) -> Result<bool> {
                 let mut tx = $locked(&self.pool, tenant_id).await?;
                 let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
-                let joins = match old.as_deref() {
-                    Some(r) => r == "none",
-                    None => tenant_id != user_id,
-                };
+                let granted: i64 = sqlx::query_scalar(&$conv(ROLE_GRANTS))
+                    .bind(user_id)
+                    .bind(tenant_id)
+                    .bind(tenant_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .context("auth.authz_grants role")?;
+                let joins = granted == 0
+                    && match old.as_deref() {
+                        Some(r) => r == "none",
+                        None => tenant_id != user_id,
+                    };
                 if joins {
                     crate::authz::membership::write_membership!(
                         tx, $conv, tenant_id, user_id, Some(role), now

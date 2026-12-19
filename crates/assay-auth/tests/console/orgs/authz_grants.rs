@@ -3,7 +3,7 @@
 //! 403, and agents and people are judged alike.
 
 use super::lab::{Auth, Lab, OWNER, STRANGER};
-use super::orgs::{create, join_org};
+use super::orgs::{accept_invite, create, join_org};
 use super::{THIRD, as_in, with_third};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -302,4 +302,15 @@ async fn an_owner_being_purged_does_not_keep_the_org_owned() {
     .await;
     let last = change(&l, "DELETE", &b, OWNER, "role:owner", None).await;
     assert_eq!(last, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn an_invite_cannot_replace_a_granted_role() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    let granted = change(&l, "POST", &b, THIRD, "role:admin", None).await;
+    assert_eq!(granted, StatusCode::CREATED);
+    let r = accept_invite(&l, OWNER, &b, THIRD, "member").await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{:?}", r.body);
+    assert_eq!(admin_route(&l, &b).await, OK, "still an admin");
 }
