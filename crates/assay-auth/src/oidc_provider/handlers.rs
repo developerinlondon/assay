@@ -974,10 +974,10 @@ async fn issue_token_pair(
     );
     let mut access_claims =
         tok::build_access_token_claims(&provider.issuer, user_id, &client.client_id, &sid, scopes);
-    let human_did = user.as_ref().map(|u| u.did());
+    let actor_did = user.as_ref().map(|u| u.did());
     if let Some(org) = &org {
-        org_consent::add_claims(&mut id_claims, org, human_did.as_deref());
-        org_consent::add_claims(&mut access_claims, org, human_did.as_deref());
+        org_consent::add_claims(&mut id_claims, org, actor_did.as_deref());
+        org_consent::add_claims(&mut access_claims, org, actor_did.as_deref());
     }
 
     let jwt = match ctx.jwt.as_ref() {

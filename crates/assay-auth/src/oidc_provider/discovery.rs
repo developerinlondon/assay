@@ -36,7 +36,7 @@ pub fn build_discovery(issuer: &str) -> Value {
         "authorization_response_iss_parameter_supported": true,
         "claims_supported": [
             "sub", "email", "email_verified", "name", "preferred_username", "sid",
-            "org", "org_role", "human_did"
+            "org", "org_role", "actor_did"
         ],
     })
 }

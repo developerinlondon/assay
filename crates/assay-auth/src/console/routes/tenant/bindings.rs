@@ -132,8 +132,9 @@ pub async fn list(
     State(keys): State<AdminApiKeys>,
     headers: HeaderMap,
     Path(org): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    flatten(list_inner(&ctx, &keys, &headers, org).await)
+    flatten(list_inner(&ctx, &keys, &headers, org, query.get("service_did").map(String::as_str)).await)
 }
 
 async fn list_inner(
@@ -141,10 +142,11 @@ async fn list_inner(
     keys: &AdminApiKeys,
     headers: &HeaderMap,
     org: String,
+    service_did: Option<&str>,
 ) -> Reply {
     let (_me, store) = caller_in_org(ctx, keys, headers, &org, false).await?;
     let bindings = store
-        .list_service_bindings(&org, None)
+        .list_service_bindings(&org, service_did)
         .await
         .map_err(|e| internal("list bindings", e))?;
     Ok(Json(json!({
@@ -221,32 +223,29 @@ fn subject_user_id(did: &str) -> Option<String> {
 
 /// `POST /orgs/{id}/role/check`: the subject's role in the Org and the
 /// Org revision fingerprint a service can cache against. Callers are
-/// services acting server-side, so a console session or any bearer
-/// identity (agent or user token) authenticates.
+/// services acting server-side: only an agent bearer authenticates, so
+/// a browser session probing other subjects' roles gets 403.
 pub async fn role_check(
     State(ctx): State<AuthCtx>,
-    State(keys): State<AdminApiKeys>,
     headers: HeaderMap,
     Path(org): Path<String>,
     Json(body): Json<RoleCheckBody>,
 ) -> Response {
-    flatten(role_check_inner(&ctx, &keys, &headers, org, body).await)
+    flatten(role_check_inner(&ctx, &headers, org, body).await)
 }
 
 async fn role_check_inner(
     ctx: &AuthCtx,
-    keys: &AdminApiKeys,
     headers: &HeaderMap,
     org: String,
     body: RoleCheckBody,
 ) -> Reply {
-    let authed = caller(headers, ctx, keys, Access::Member).await.is_ok()
-        || matches!(
-            bearer_identity(ctx, headers).await,
-            Some(Ok(BearerIdentity::Agent(_))) | Some(Ok(BearerIdentity::User(_)))
-        );
+    let authed = matches!(
+        bearer_identity(ctx, headers).await,
+        Some(Ok(BearerIdentity::Agent(_)))
+    );
     if !authed {
-        return Err(fail(StatusCode::UNAUTHORIZED, "invalid token"));
+        return Err(fail(StatusCode::FORBIDDEN, "service credential required"));
     }
     let Some(user_id) = subject_user_id(&body.subject_did) else {
         return Err(fail(
