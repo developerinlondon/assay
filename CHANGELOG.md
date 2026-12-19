@@ -2,6 +2,18 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.7.18 and assay-auth 0.10.4 — 2026-12-19
+
+Patch releases. Actor endpoints land: `GET /actor` names the caller as an org, service, human or
+agent actor, and `GET /actors` lists an Org's principals by kind with counts (`?org=`, `?kind=`).
+Many-to-many relations between actors remain assay tuples behind the grants endpoints.
+
+Breaking change, patch-bumped by policy: `tenant_id` is renamed to `org_id` across API bodies
+(whoami, members, danger state, org services, agents list, export, bearer identity, token create,
+client service link) and `GET /me/tenants` is deleted; `GET /orgs` is the Org list. assay-auth
+0.10.3 published but nothing downstream had built on it yet, so the break ships in 0.10.4 rather
+than a minor. Internal store fields and DB columns are unchanged. No migration.
+
 ## assay-engine 0.7.17, assay-auth 0.10.3 and assay-mail 0.4.4 — 2026-12-19
 
 All patch releases. Consent for an Org on a linked OIDC client installs that Org's subscription to
