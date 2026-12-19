@@ -502,6 +502,33 @@ impl TenancyStore for FailingStore {
             .put_messaging_default(tenant_id, value, now)
             .await
     }
+    async fn tenant_rev(&self, tenant_id: &str) -> anyhow::Result<i64> {
+        self.inner.tenant_rev(tenant_id).await
+    }
+    async fn create_service_binding(
+        &self,
+        binding: &assay_auth::console::tenancy_store::ServiceBinding,
+    ) -> anyhow::Result<bool> {
+        self.inner.create_service_binding(binding).await
+    }
+    async fn list_service_bindings(
+        &self,
+        tenant_id: &str,
+        service_did: Option<&str>,
+    ) -> anyhow::Result<Vec<assay_auth::console::tenancy_store::ServiceBinding>> {
+        self.inner
+            .list_service_bindings(tenant_id, service_did)
+            .await
+    }
+    async fn delete_service_binding(&self, tenant_id: &str, id: &str) -> anyhow::Result<bool> {
+        self.inner.delete_service_binding(tenant_id, id).await
+    }
+    async fn org_for_service(
+        &self,
+        service_did: &str,
+    ) -> anyhow::Result<Option<assay_auth::console::tenancy_store::ServiceBinding>> {
+        self.inner.org_for_service(service_did).await
+    }
 }
 
 #[tokio::test]
