@@ -202,7 +202,7 @@ async fn add_inner(
     set_kind(identity.as_ref(), &inst, KIND_SERVICE).await?;
     service_event(ctx, &me, "service.add", &inst).await;
     let out = json!({
-        "tenant_id": inst.tenant_id,
+        "org_id": inst.tenant_id,
         "instance_id": inst.id,
         "slug": inst.slug,
         "did": inst.did,

@@ -63,10 +63,7 @@ async fn an_admin_agent_edits_another_agents_name_and_role_and_is_the_audited_ac
         .call("GET", &format!("{BASE}/agents"), Auth::Bearer(&token), None)
         .await;
     assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
-    assert_eq!(
-        listed.body["tenant_id"], OWNER,
-        "an agent acts in its own Org"
-    );
+    assert_eq!(listed.body["org_id"], OWNER, "an agent acts in its own Org");
     assert_eq!(listed.body["role"], "admin");
 
     let events = audit(&l, Auth::Session(OWNER), "?kind=agent").await;

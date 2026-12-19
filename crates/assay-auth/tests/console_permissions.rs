@@ -9,6 +9,8 @@
     feature = "auth-zanzibar"
 ))]
 
+#[path = "console/actors.rs"]
+mod actors;
 #[path = "console/admin_agents.rs"]
 mod admin_agents;
 mod common;

@@ -381,7 +381,7 @@ pub async fn state(
                 .map_err(|e| internal("tenant state", e))?;
             let impact = impact(&ctx, store.as_ref(), &owner.tenant_id).await?;
             Ok(
-                Json(json!({ "tenant_id": owner.tenant_id, "state": state, "impact": impact }))
+                Json(json!({ "org_id": owner.tenant_id, "state": state, "impact": impact }))
                     .into_response(),
             )
         }

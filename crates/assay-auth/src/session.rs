@@ -669,7 +669,7 @@ async fn whoami_response(ctx: &AuthCtx, user: &User) -> Response {
             "email_verified": user.email_verified,
             "display_name": user.display_name,
             "did": user.did(),
-            "tenant_id": user.id,
+            "org_id": user.id,
             "org_name": ctx.users.get_tenant_name(&user.id).await.ok().flatten(),
             "has_password": has_password,
             "passkey_count": passkey_count,
@@ -2275,7 +2275,7 @@ mod tests {
         let (status, body) = call(ctx, "GET", "/whoami", Some(&sid), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["user_id"], json!("user_a"));
-        assert_eq!(body["tenant_id"], json!("user_a"));
+        assert_eq!(body["org_id"], json!("user_a"));
         assert_eq!(body["did"], json!("did:web:neutronid.ai:user_a:a"));
         assert_eq!(body["has_password"], json!(false));
         assert_eq!(body["passkey_count"], json!(0));

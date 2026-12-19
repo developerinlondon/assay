@@ -105,7 +105,7 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         .collect();
     let active = dir.agents.iter().filter(|a| a.active()).count();
     Ok(Json(json!({
-        "tenant_id": o.tenant_id,
+        "org_id": o.tenant_id,
         "role": o.role.map(Role::as_str),
         "agents": agents,
         "teams": teams,

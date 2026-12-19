@@ -30,7 +30,7 @@ pub struct CreateBody {
     pub scopes: Vec<String>,
     pub expires_in_days: Option<u32>,
     /// The tenant the token acts in; the caller's own when absent.
-    pub tenant_id: Option<String>,
+    pub org_id: Option<String>,
 }
 
 fn mint() -> String {
@@ -93,7 +93,7 @@ async fn create_inner(
     }
     let store = console_store(ctx)?;
     let tenant = body
-        .tenant_id
+        .org_id
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())

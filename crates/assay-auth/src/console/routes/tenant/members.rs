@@ -118,39 +118,7 @@ async fn list_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap) -> 
         }
         out.push(row);
     }
-    Ok(Json(json!({ "tenant_id": owner.tenant_id, "members": out })).into_response())
-}
-
-/// Tenants the caller belongs to, its own included.
-pub async fn my_tenants(
-    State(ctx): State<AuthCtx>,
-    State(keys): State<AdminApiKeys>,
-    headers: HeaderMap,
-) -> Response {
-    flatten(
-        async {
-            let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
-            let store = console_store(&ctx)?;
-            let mut out: Vec<Value> = Vec::new();
-            if let Some(role) = effective_role(store.as_ref(), &owner.user_id, &owner.user_id)
-                .await
-                .map_err(|e| internal("own role", e))?
-            {
-                out.push(json!({ "tenant_id": owner.user_id, "role": role.as_str() }));
-            }
-            for m in store
-                .memberships(&owner.user_id)
-                .await
-                .map_err(|e| internal("memberships", e))?
-            {
-                if m.tenant_id != owner.user_id && Role::parse(&m.role).is_some() {
-                    out.push(json!({ "tenant_id": m.tenant_id, "role": m.role }));
-                }
-            }
-            Ok(Json(json!({ "tenants": out })).into_response())
-        }
-        .await,
-    )
+    Ok(Json(json!({ "org_id": owner.tenant_id, "members": out })).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -389,7 +357,7 @@ async fn accept_inner(
         .detail(json!({ "role": invite.role, "invite_id": invite.id })),
     )
     .await;
-    Ok(Json(json!({ "tenant_id": tenant, "role": invite.role })).into_response())
+    Ok(Json(json!({ "org_id": tenant, "role": invite.role })).into_response())
 }
 
 /// Change one member's role (`None` removes them) unless that would leave

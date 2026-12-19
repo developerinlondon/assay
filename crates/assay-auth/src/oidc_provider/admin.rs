@@ -416,7 +416,7 @@ pub async fn rotate_client_secret(
 #[derive(Clone, Debug, Deserialize)]
 #[non_exhaustive]
 pub struct ClientServiceBody {
-    pub tenant_id: String,
+    pub org_id: String,
     pub slug: String,
 }
 
@@ -444,18 +444,18 @@ pub async fn set_client_service(
         Err(e) => return server_error(&format!("load client: {e}")),
     }
     if let Err(r) =
-        crate::agent_identity::active_service(identity.as_ref(), &body.tenant_id, &body.slug).await
+        crate::agent_identity::active_service(identity.as_ref(), &body.org_id, &body.slug).await
     {
         return *r;
     }
     if let Err(e) = provider
         .clients
-        .set_service(&id, &body.tenant_id, &body.slug)
+        .set_service(&id, &body.org_id, &body.slug)
         .await
     {
         return server_error(&format!("link service: {e}"));
     }
-    let link = json!({ "tenant_id": body.tenant_id, "slug": body.slug });
+    let link = json!({ "org_id": body.org_id, "slug": body.slug });
     audit(
         &ctx,
         &headers,

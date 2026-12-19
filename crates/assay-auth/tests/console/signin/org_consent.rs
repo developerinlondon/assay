@@ -468,7 +468,7 @@ async fn one_org_is_shown_and_none_is_an_error_pg() {
 }
 
 async fn link_service(r: &Rig, tenant: &str, slug: &str) -> StatusCode {
-    let body = serde_json::json!({ "tenant_id": tenant, "slug": slug }).to_string();
+    let body = serde_json::json!({ "org_id": tenant, "slug": slug }).to_string();
     let req = Request::put("/admin/oidc/clients/example-app/service")
         .header(header::AUTHORIZATION, format!("Bearer {ADMIN_KEY}"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -686,7 +686,7 @@ async fn service_link_admin(r: &Rig, method: &str, auth: Option<&str>) -> Status
     if let Some(a) = auth {
         req = req.header(header::AUTHORIZATION, a);
     }
-    let body = serde_json::json!({ "tenant_id": "t", "slug": "s" }).to_string();
+    let body = serde_json::json!({ "org_id": "t", "slug": "s" }).to_string();
     send(r, req.body(Body::from(body)).unwrap()).await.status
 }
 

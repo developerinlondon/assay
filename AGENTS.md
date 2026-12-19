@@ -123,6 +123,12 @@ consumers. While there aren't, a patch bump is both sufficient and keeps Cargo d
 - **Don't pick a minor bump unilaterally.** If a change looks like it justifies one (e.g. a public
   enum becomes a struct, a trait signature changes), surface the tradeoff to the user and ask before
   touching the version field. Discussion first, edit second.
+- **Published but unused still patch-bumps, even for a break.** If the previous version shipped but
+  nothing downstream has built on it yet, a breaking change still rides the next release as a patch
+  bump. Do not burn a minor on a version nobody consumed (owner direction, 2026-12-19, after the
+  assay-auth 0.11.0 bump was reverted: the actor-endpoint break ships as 0.10.4). No buildspec
+  exceptions for this: `semver-checks` stays red against the published baseline until the patch
+  release publishes and becomes the new baseline, then goes green on its own.
 
 The binary version and sub-crate version are independent. It's normal for `assay-lua 0.11.5` to ship
 `assay-workflow 0.1.3`; they have unrelated bump cadences.

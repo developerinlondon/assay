@@ -9,8 +9,9 @@ use axum::http::StatusCode;
 use serde_json::json;
 
 /// Routes an agent calls only on its own behalf, with no tenant role: they
-/// must still refuse an unauthenticated caller.
-const SELF_ROUTES: [&str; 2] = ["/agents/me/avatar", "/grant-requests"];
+/// must still refuse an unauthenticated caller. `/actor` describes the
+/// caller itself; every other actor route keeps the role judgement.
+const SELF_ROUTES: [&str; 3] = ["/actor", "/agents/me/avatar", "/grant-requests"];
 
 #[tokio::test]
 async fn every_console_route_refuses_an_agent_without_a_role() {

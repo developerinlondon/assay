@@ -342,6 +342,16 @@ fn user_owner(c: Caller) -> Result<Owner, Box<Response>> {
     })
 }
 
+/// The live agent a bearer names, without any role judgement: for routes
+/// that describe the agent itself, where any live agent may read its own
+/// descriptor but nothing wider.
+pub async fn agent_instance(
+    headers: &HeaderMap,
+    ctx: &AuthCtx,
+) -> Result<Option<AgentInstance>, Box<Response>> {
+    agent_of(headers, ctx).await
+}
+
 /// The live agent a bearer names: an engine-issued token for an agent DID,
 /// or an MCP access token. Such a caller is judged only as that agent, never
 /// by a session cookie sent alongside.

@@ -111,7 +111,7 @@ async fn build(ctx: &AuthCtx, owner: &Caller) -> Built {
             "photo": super::super::profile::photo_url(ctx, user_id).await,
         },
         "memberships": memberships.iter().map(|m| json!({
-            "tenant_id": m.tenant_id, "role": m.role, "created_at": m.created_at,
+            "org_id": m.tenant_id, "role": m.role, "created_at": m.created_at,
         })).collect::<Vec<_>>(),
         "sessions": sessions,
         "passkeys": passkeys,

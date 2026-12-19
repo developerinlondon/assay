@@ -1,6 +1,7 @@
 //! Permissions console API: agents, per-action grants, the messaging
 //! matrix and policy, and staged changes, mounted under `/permissions`.
 
+pub mod actors;
 pub mod agents;
 pub mod audit_view;
 pub mod changes;

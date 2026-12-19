@@ -34,7 +34,7 @@ pub mod subscriptions;
 pub mod tenant;
 pub mod tokens;
 
-pub use owner::{Access, Caller, ConsoleCaller, Owner, Scope, caller, owner};
+pub use owner::{Access, Caller, ConsoleCaller, Owner, Scope, agent_instance, caller, owner};
 
 pub(crate) type Reply = Result<Response, Box<Response>>;
 
@@ -195,7 +195,6 @@ crate::route_table! {
     post "/members/invites" => tenant::members::create_invite ["invites.manage"],
     delete "/members/invites/{id}" => tenant::members::revoke_invite ["invites.manage" invite = "id"],
     post "/members/accept" => tenant::members::accept ["self"],
-    get "/me/tenants" => tenant::members::my_tenants ["self"],
     get "/me/notifications" => tenant::notifications::get ["self"],
     put "/me/notifications" => tenant::notifications::put ["self"],
     get "/danger" => tenant::danger::state ["danger.manage"],
@@ -272,4 +271,6 @@ crate::route_table! {
     patch "/orgs/{id}" => tenant::orgs::rename ["org.rename" org = "id"],
     delete "/orgs/{id}" => tenant::orgs::remove ["org.delete" org = "id"],
     post "/orgs/{id}/leave" => tenant::orgs::leave ["org.leave" org = "id"],
+    get "/actor" => perm::actors::self_actor ["agents.read"],
+    get "/actors" => perm::actors::list ["agents.read"],
 }

@@ -215,7 +215,7 @@ async fn notify_key_change(ctx: &AuthCtx, record: Option<Value>, what: &str) {
     let Some(record) = record else {
         return;
     };
-    let (Some(tenant), Some(did)) = (record["tenant_id"].as_str(), record["did"].as_str()) else {
+    let (Some(tenant), Some(did)) = (record["org_id"].as_str(), record["did"].as_str()) else {
         return;
     };
     let name = record["display_name"].as_str().unwrap_or(did);

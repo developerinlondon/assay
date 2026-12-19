@@ -551,7 +551,7 @@ async fn a_token_acts_only_in_the_tenant_it_was_made_for() {
             "POST",
             "/api/me/tokens",
             Auth::Session(STRANGER),
-            Some(json!({ "name": "t", "scopes": ["grants:read"], "tenant_id": OWNER })),
+            Some(json!({ "name": "t", "scopes": ["grants:read"], "org_id": OWNER })),
         )
         .await;
     assert_eq!(r.status, StatusCode::CREATED);
@@ -586,7 +586,7 @@ async fn a_token_acts_only_in_the_tenant_it_was_made_for() {
             "POST",
             "/api/me/tokens",
             Auth::Session(THIRD),
-            Some(json!({ "name": "t", "scopes": ["grants:read"], "tenant_id": OWNER })),
+            Some(json!({ "name": "t", "scopes": ["grants:read"], "org_id": OWNER })),
         )
         .await;
     assert_eq!(
