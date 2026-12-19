@@ -57,7 +57,7 @@ fn config(engine_url: &str, command: &[&str]) -> ServeConfig {
         secret: SECRET.to_string(),
         engine_url: engine_url.to_string(),
         did: "did:web:neutronid.ai:usr_a:agent0000001".to_string(),
-        private_key: assay::agentid::keygen().private_key,
+        private_key: assay::neutronid::keygen().private_key,
         command: command.iter().map(|s| s.to_string()).collect(),
         concurrency: 1,
         timeout: Duration::from_secs(10),
@@ -87,7 +87,7 @@ async fn deliver(
     secret: &str,
 ) -> (StatusCode, Value) {
     let raw = body.to_string();
-    let ts = assay::agentid::now_secs();
+    let ts = assay::neutronid::now_secs();
     let sig = sign(secret, webhook_id, ts, raw.as_bytes()).unwrap();
     let req = Request::post("/")
         .header("content-type", "application/json")
@@ -176,7 +176,7 @@ async fn unsigned_stale_or_unversioned_requests_are_refused() {
     assert_eq!(forged, StatusCode::UNAUTHORIZED);
 
     let raw = msg.to_string();
-    let old = assay::agentid::now_secs() - 3600;
+    let old = assay::neutronid::now_secs() - 3600;
     let stale = Request::post("/")
         .header("a2a-version", "1.0")
         .header("webhook-id", "msg_4")
@@ -192,7 +192,7 @@ async fn unsigned_stale_or_unversioned_requests_are_refused() {
         StatusCode::UNAUTHORIZED
     );
 
-    let now = assay::agentid::now_secs();
+    let now = assay::neutronid::now_secs();
     let unversioned = Request::post("/")
         .header("webhook-id", "msg_5")
         .header("webhook-timestamp", now.to_string())
@@ -294,7 +294,7 @@ async fn a_command_that_never_reads_stdin_still_times_out() {
 }
 
 #[tokio::test]
-async fn a_full_queue_answers_503_so_agentid_retries_later() {
+async fn a_full_queue_answers_503_so_neutronid_retries_later() {
     let (url, _calls) = engine().await;
     let mut cfg = config(&url, &["sh", "-c", "sleep 5"]);
     cfg.timeout = Duration::from_secs(10);

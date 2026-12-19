@@ -1,4 +1,4 @@
-mod agentid;
+mod neutronid;
 pub mod approval;
 mod apt;
 mod assert;
@@ -35,7 +35,7 @@ pub use http::LuaAxumRouter;
 
 pub fn register_all(lua: &mlua::Lua, client: reqwest::Client) -> mlua::Result<()> {
     http::register_http(lua, client.clone())?;
-    agentid::register_agentid(lua, client)?;
+    neutronid::register_neutronid(lua, client)?;
     json::register_json(lua)?;
     serialization::register_yaml(lua)?;
     serialization::register_toml(lua)?;

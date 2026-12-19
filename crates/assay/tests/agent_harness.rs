@@ -77,7 +77,7 @@ fn cfg(engine: &str, harness: Harness, store: &BindingStore, command: &[&str]) -
         secret: SECRET.to_string(),
         engine_url: engine.to_string(),
         did: "did:web:neutronid.ai:usr_a:agent0000001".to_string(),
-        private_key: assay::agentid::keygen().private_key,
+        private_key: assay::neutronid::keygen().private_key,
         command: command.iter().map(|s| s.to_string()).collect(),
         concurrency: 1,
         timeout: Duration::from_secs(10),
@@ -115,7 +115,7 @@ async fn deliver_as(
         } },
     })
     .to_string();
-    let ts = assay::agentid::now_secs();
+    let ts = assay::neutronid::now_secs();
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let wid = format!(
         "{id}-{}",
@@ -160,7 +160,7 @@ async fn send_with_bind_records_the_thread_and_names_task_and_context() {
         engine_url: url.clone(),
         publisher_url: url.clone(),
         did: "did:web:neutronid.ai:usr_a:eda".into(),
-        private_key: assay::agentid::keygen().private_key,
+        private_key: assay::neutronid::keygen().private_key,
         to_did: "did:web:neutronid.ai:usr_a:colossus".into(),
         text: "hello".into(),
         task_id: Some("T-PARENT".into()),
@@ -196,7 +196,7 @@ async fn openbot_reply_in_a_bound_conversation_wakes_that_threads_wait() {
     .unwrap();
     let store = BindingStore::new(dir.path().join("state"));
     store
-        .put(CTX, "openbot", "wait-7", assay::agentid::now_secs())
+        .put(CTX, "openbot", "wait-7", assay::neutronid::now_secs())
         .unwrap();
     let harness = Harness::from_spec(
         "openbot",
@@ -248,7 +248,7 @@ async fn command_harness_gets_the_bound_reference() {
     let (engine, seen) = stub().await;
     let store = BindingStore::new(tempfile::tempdir().unwrap().keep());
     store
-        .put(CTX, "command", "thread-9", assay::agentid::now_secs())
+        .put(CTX, "command", "thread-9", assay::neutronid::now_secs())
         .unwrap();
     let app = router(cfg(
         &engine,
@@ -296,7 +296,7 @@ async fn codex_resumes_the_bound_session_and_binds_the_one_it_starts() {
     let codex = script(bin.path(), "codex", FAKE_CODEX);
     let store = BindingStore::new(tempfile::tempdir().unwrap().keep());
     store
-        .put(CTX, "codex", "sess-3", assay::agentid::now_secs())
+        .put(CTX, "codex", "sess-3", assay::neutronid::now_secs())
         .unwrap();
     let harness = Harness::from_spec("codex", &[("program".into(), codex)]).unwrap();
     let app = router(cfg(&engine, harness, &store, &[])).unwrap();
@@ -320,7 +320,7 @@ async fn a_binding_made_for_another_adapter_is_ignored() {
     let codex = script(bin.path(), "codex", FAKE_CODEX);
     let store = BindingStore::new(tempfile::tempdir().unwrap().keep());
     store
-        .put(CTX, "openbot", "wait-1", assay::agentid::now_secs())
+        .put(CTX, "openbot", "wait-1", assay::neutronid::now_secs())
         .unwrap();
     let harness = Harness::from_spec("codex", &[("program".into(), codex)]).unwrap();
     let app = router(cfg(&engine, harness, &store, &[])).unwrap();
@@ -349,7 +349,7 @@ async fn grok_gets_a_signed_event_carrying_the_context() {
     deliver(&app, "M1", CTX, "ping").await;
     let got = until(&hook_seen, "/hook", 1).await;
     let (h, body) = &got[0];
-    assert_eq!(body["type"], "rs.agentid.message.received");
+    assert_eq!(body["type"], "rs.neutronid.message.received");
     assert_eq!(body["data"]["contextId"], CTX);
     assert!(body["data"]["text"].as_str().unwrap().contains("ping"));
     let ts: i64 = h["webhook-timestamp"].to_str().unwrap().parse().unwrap();
@@ -562,7 +562,7 @@ async fn openbot_delivers_a_response_into_the_thread_flagged_as_needing_no_reply
     std::fs::write(dir.path().join("headers"), "Authorization: Bearer t\n").unwrap();
     let store = BindingStore::new(dir.path().join("state"));
     store
-        .put(CTX, "openbot", "wait-7", assay::agentid::now_secs())
+        .put(CTX, "openbot", "wait-7", assay::neutronid::now_secs())
         .unwrap();
     let harness = Harness::from_spec(
         "openbot",
@@ -638,7 +638,7 @@ async fn a_binding_made_for_another_peer_is_not_used() {
             CTX,
             "codex",
             "sess-theirs",
-            assay::agentid::now_secs(),
+            assay::neutronid::now_secs(),
             Some("did:web:neutronid.ai:usr_a:someone-else"),
         )
         .unwrap();
@@ -750,7 +750,7 @@ fn send_args_in_task(engine: &str, state: &std::path::Path) -> SendArgs {
         engine_url: engine.into(),
         publisher_url: engine.into(),
         did: "did:web:neutronid.ai:usr_a:eda".into(),
-        private_key: assay::agentid::keygen().private_key,
+        private_key: assay::neutronid::keygen().private_key,
         to_did: "did:web:neutronid.ai:usr_a:colossus".into(),
         text: "done".into(),
         task_id: Some("T-IN".into()),
@@ -827,7 +827,7 @@ async fn an_in_thread_response_is_delivered_with_no_interim_reply_and_no_pending
     let (openbot, ob_seen) = stub().await;
     let dir = tempfile::tempdir().unwrap();
     BindingStore::new(dir.path())
-        .put(CTX, "openbot", "wait-7", assay::agentid::now_secs())
+        .put(CTX, "openbot", "wait-7", assay::neutronid::now_secs())
         .unwrap();
     let app = openbot_app(&engine, &openbot, dir.path(), None).await;
     deliver_as(&app, "R1", CTX, "the build passed", "ROLE_AGENT", None).await;
@@ -884,7 +884,7 @@ async fn a_response_whose_delivery_fails_is_acked_plainly_not_as_failed() {
     .unwrap();
     let store = BindingStore::new(dir.path().join("state"));
     store
-        .put(CTX, "openbot", "wait-7", assay::agentid::now_secs())
+        .put(CTX, "openbot", "wait-7", assay::neutronid::now_secs())
         .unwrap();
     let app = router(cfg(&engine, harness, &store, &[])).unwrap();
     deliver_as(&app, "R1", CTX, "the build passed", "ROLE_AGENT", None).await;

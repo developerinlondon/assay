@@ -290,7 +290,7 @@ impl Lab {
     }
 
     pub async fn exchange(&self, did: &str, key: &SigningKey) -> Reply {
-        let statement = format!("agentid-token-exchange/v1\n{did}\n{}", now() + 120);
+        let statement = format!("neutronid-token-exchange/v1\n{did}\n{}", now() + 120);
         self.call(
             "POST",
             "/api/agent-token",

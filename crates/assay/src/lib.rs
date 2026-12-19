@@ -5,7 +5,7 @@ pub mod agent_pending;
 pub mod agent_send;
 pub mod agent_serve;
 pub mod agent_tools;
-pub mod agentid;
+pub mod neutronid;
 pub mod install;
 pub mod lua;
 pub mod metadata;

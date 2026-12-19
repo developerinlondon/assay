@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 
 use super::apply::expand_home;
-use crate::agentid::{AgentIdClient, now_secs, sign_statement};
+use crate::neutronid::{NeutronIdClient, now_secs, sign_statement};
 
 const AUD_PREFIX: &str = "agentid-aud/v1";
 const HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
@@ -100,7 +100,7 @@ async fn token(t: &Target) -> Result<String, String> {
     let seed = t.key["private_key"]
         .as_str()
         .ok_or("the key has no private_key")?;
-    let resp = AgentIdClient::new(t.engine_url.clone())
+    let resp = NeutronIdClient::new(t.engine_url.clone())
         .exchange_token(did, seed)
         .await?;
     resp["access_token"]

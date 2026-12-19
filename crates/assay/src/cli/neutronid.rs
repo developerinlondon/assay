@@ -3,13 +3,13 @@ use std::process::ExitCode;
 
 use serde_json::{Value, json};
 
-use assay::agentid::{AgentIdClient, KeyPair, keygen as generate_keypair};
+use assay::neutronid::{NeutronIdClient, KeyPair, keygen as generate_keypair};
 
 use crate::cli::GlobalOpts;
 use crate::cli::output::print_record;
 
-fn client(opts: &GlobalOpts) -> AgentIdClient {
-    let mut client = AgentIdClient::new(opts.engine_url.clone());
+fn client(opts: &GlobalOpts) -> NeutronIdClient {
+    let mut client = NeutronIdClient::new(opts.engine_url.clone());
     if let Some(key) = &opts.api_key {
         client = client.with_bearer(key.clone());
     }

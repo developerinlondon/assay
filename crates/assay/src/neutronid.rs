@@ -1,6 +1,6 @@
 //! NeutronID client: blueprints, stamped instances, signed cards, machine
 //! tokens, and subscriptions against assay-auth's identity surface.
-//! Backs the `agentid` Lua builtin and the `assay agentid` CLI. Private
+//! Backs the `neutronid` Lua builtin and the `assay neutronid` CLI. Private
 //! keys never leave the machine: keygen and signing happen here.
 
 use data_encoding::BASE64URL_NOPAD;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 pub const IDENTITY_PREFIX: &str = "/api/v1/engine/auth";
 /// Statement signed per machine-token exchange; see assay-auth
 /// `parse_statement` (prefix + newline + did + newline + exp).
-pub const TOKEN_STATEMENT_PREFIX: &str = "agentid-token-exchange/v1";
+pub const TOKEN_STATEMENT_PREFIX: &str = "neutronid-token-exchange/v1";
 /// Statements are accepted for five minutes server-side; sign with two
 /// minutes of validity so a slow round trip cannot expire mid-flight.
 pub const STATEMENT_TTL_SECS: i64 = 120;
@@ -49,10 +49,10 @@ pub fn keypair_from_seed(seed: &[u8; 32]) -> KeyPair {
 fn signing_key(private_key_b64url: &str) -> Result<SigningKey, String> {
     let bytes = BASE64URL_NOPAD
         .decode(private_key_b64url.trim().as_bytes())
-        .map_err(|e| format!("agentid: private_key is not base64url(no-pad): {e}"))?;
+        .map_err(|e| format!("neutronid: private_key is not base64url(no-pad): {e}"))?;
     let seed: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
         format!(
-            "agentid: private_key must decode to 32 bytes, got {}",
+            "neutronid: private_key must decode to 32 bytes, got {}",
             bytes.len()
         )
     })?;
@@ -134,7 +134,7 @@ fn key_id_in(did_doc: &Value, private_key_b64url: &str) -> Result<String, String
 /// endpoints live under [`IDENTITY_PREFIX`]); `publisher_url` serves the
 /// public DID/card documents and defaults to the same origin.
 #[derive(Clone)]
-pub struct AgentIdClient {
+pub struct NeutronIdClient {
     http: reqwest::Client,
     base_url: String,
     publisher_url: String,
@@ -142,7 +142,7 @@ pub struct AgentIdClient {
     session_cookie: Option<String>,
 }
 
-impl AgentIdClient {
+impl NeutronIdClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let base_url = trim_slash(base_url.into());
         Self {
@@ -212,17 +212,17 @@ impl AgentIdClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| format!("agentid: request to {path} failed: {e}"))?;
+            .map_err(|e| format!("neutronid: request to {path} failed: {e}"))?;
         let status = resp.status();
         let text = resp
             .text()
             .await
-            .map_err(|e| format!("agentid: reading {path} response: {e}"))?;
+            .map_err(|e| format!("neutronid: reading {path} response: {e}"))?;
         if !status.is_success() {
-            return Err(format!("agentid: {path} -> {status}: {text}"));
+            return Err(format!("neutronid: {path} -> {status}: {text}"));
         }
         serde_json::from_str(&text)
-            .map_err(|e| format!("agentid: {path} returned non-JSON ({e}): {text}"))
+            .map_err(|e| format!("neutronid: {path} returned non-JSON ({e}): {text}"))
     }
 
     async fn publisher_text(&self, path: &str) -> Result<String, String> {
@@ -232,14 +232,14 @@ impl AgentIdClient {
             .get(&url)
             .send()
             .await
-            .map_err(|e| format!("agentid: GET {url} failed: {e}"))?;
+            .map_err(|e| format!("neutronid: GET {url} failed: {e}"))?;
         let status = resp.status();
         let text = resp
             .text()
             .await
-            .map_err(|e| format!("agentid: reading {url}: {e}"))?;
+            .map_err(|e| format!("neutronid: reading {url}: {e}"))?;
         if !status.is_success() {
-            return Err(format!("agentid: {url} -> {status}: {text}"));
+            return Err(format!("neutronid: {url} -> {status}: {text}"));
         }
         Ok(text)
     }
@@ -261,7 +261,7 @@ fn trim_slash(mut s: String) -> String {
     s
 }
 
-impl AgentIdClient {
+impl NeutronIdClient {
     /// POST /agent-blueprints — body is the server's CreateBlueprintBody
     /// (display_name, harness, transport required; skills/grants/policy
     /// optional).
@@ -496,7 +496,7 @@ mod tests {
     fn statement_formats_match_server_contract() {
         assert_eq!(
             token_statement("did:web:neutronid.ai:usr_x:abc", 42),
-            "agentid-token-exchange/v1\ndid:web:neutronid.ai:usr_x:abc\n42"
+            "neutronid-token-exchange/v1\ndid:web:neutronid.ai:usr_x:abc\n42"
         );
         assert_eq!(
             canonical_json(&json!({ "b": [1, true, null], "a": { "d": "x", "c": "\u{1}" } })),
@@ -527,7 +527,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "bpt_1" })))
             .mount(&server)
             .await;
-        let client = AgentIdClient::new(server.uri()).with_bearer("tok-1");
+        let client = NeutronIdClient::new(server.uri()).with_bearer("tok-1");
         let out = client
             .create_blueprint(&json!({
                 "display_name": "Coder",
@@ -552,7 +552,7 @@ mod tests {
             .await;
         let kp = fixed_keypair();
         let did = "did:web:neutronid.ai:usr_x:abc";
-        let client = AgentIdClient::new(server.uri());
+        let client = NeutronIdClient::new(server.uri());
         let out = client.exchange_token(did, &kp.private_key).await.unwrap();
         assert_eq!(out["access_token"], "jwt-1");
         let received = server.received_requests().await.unwrap();
@@ -596,7 +596,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ok": true })))
             .mount(&server)
             .await;
-        let client = AgentIdClient::new(server.uri());
+        let client = NeutronIdClient::new(server.uri());
         client
             .sign_card(did, &kp.private_key, "usr_x", "abc")
             .await
