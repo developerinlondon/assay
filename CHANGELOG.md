@@ -2,7 +2,10 @@
 
 All notable changes to Assay are documented here.
 
-## Unreleased
+## assay-engine 0.7.16, assay-auth 0.10.2, assay-mail 0.4.3, assay-dashboard 0.6.5 and assay-lua 0.24.2 — 2026-12-19
+
+All patch releases. assay-dashboard adds `public_router_at` for an engine whose OIDC endpoints sit
+at the host root.
 
 NeutronID rebrand and cutover. DIDs, metadata keys and default URLs move from `agentid.rs` to
 `neutronid.ai`; auth V33 and mail V7 rewrite stored DIDs once, tokens on the old prefix are refused,
@@ -73,13 +76,13 @@ and backfills one role grant per membership.
   and a route's check counts that principal's grants rather than its role name. A `ConsoleStore`
   without a grants table derives `principal_grants` and `org_grants` from its member rows.
 
-## Unreleased: assay-auth and assay-engine
+### Orgs
 
-Versions are assigned by the release that carries this. Orgs become first-class tenants, with the
-screens' backend, Org-scoped sign-in to apps, and account sign-in methods. Additive public API.
-Migrations: auth V28 to V31; V28 backfills existing tenants once.
+Orgs become first-class tenants, with the screens' backend, Org-scoped sign-in to apps, and account
+sign-in methods. Additive public API. Migrations: auth V28 to V31; V28 backfills existing tenants
+once.
 
-### Added
+#### Added
 
 - **Orgs.** A user creates any number of Orgs (`org_` ids) and owns each one. Every Org is a tenant:
   membership, roles, invites and the danger zone work in it through the `x-agentid-tenant` header.
@@ -113,7 +116,7 @@ Migrations: auth V28 to V31; V28 backfills existing tenants once.
   returns `Some(self)`. The OIDC code and refresh stores gain `create_bound`, `consume_bound` and
   `get_bound`, which carry the Org; their defaults refuse to bind one.
 
-### Changed
+#### Changed
 
 - Agents no longer reference `auth.users`, so an Org's id need not be a user's (the foreign keys are
   dropped; SQLite rebuilds the two agent tables). The last-owner check no longer assumes an implicit
