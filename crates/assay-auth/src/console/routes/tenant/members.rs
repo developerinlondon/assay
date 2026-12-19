@@ -15,6 +15,7 @@ use super::super::{
     Access, Caller, Reply, caller, console_store, fail, flatten, internal, new_id, now_secs,
 };
 use crate::agent_lifecycle::proof::sha256_hex;
+use crate::authz::catalogue::role_policy;
 use crate::authz::gate;
 use crate::console::orgs::{MAX_TITLE_CHARS, ORG_PREFIX};
 use crate::console::store::ConsoleStore;
@@ -515,6 +516,9 @@ pub async fn patch_member(
                     "role must be member, admin or owner",
                 )
             })?;
+            for r in [Some(role), current].into_iter().flatten() {
+                gate::holds_all(&ctx, &owner, &role_policy(r), None).await?;
+            }
             keep_an_owner(
                 store.as_ref(),
                 &owner.tenant_id,

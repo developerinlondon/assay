@@ -180,6 +180,7 @@ async fn a_granted_role_goes_when_the_member_is_demoted_or_removed() {
     join_org(&l, OWNER, &b, THIRD, "member").await;
     let member = format!("/api/members/{THIRD}");
     for (step, body, want) in [
+        ("PATCH", Some(json!({ "role": "member" })), FORBIDDEN),
         ("PATCH", Some(json!({ "role": "viewer" })), FORBIDDEN),
         ("DELETE", None, NOT_FOUND),
     ] {
@@ -194,14 +195,20 @@ async fn a_granted_role_goes_when_the_member_is_demoted_or_removed() {
     assert_eq!(again.status, NOT_FOUND, "{:?}", again.body);
 }
 
-#[tokio::test]
-async fn a_transfer_leaves_the_old_owner_admin_whatever_it_was_granted() {
+/// An Org `b` with `THIRD` and `STRANGER` as members, `THIRD` also granted `policy`.
+async fn two_members_and(policy: &str) -> (Lab, String) {
     let l = with_third().await;
     let b = create(&l, OWNER, "B").await;
     join_org(&l, OWNER, &b, THIRD, "member").await;
     join_org(&l, OWNER, &b, STRANGER, "member").await;
-    let granted = change(&l, "POST", &b, THIRD, "role:owner", None).await;
+    let granted = change(&l, "POST", &b, THIRD, policy, None).await;
     assert_eq!(granted, StatusCode::CREATED);
+    (l, b)
+}
+
+#[tokio::test]
+async fn a_transfer_leaves_the_old_owner_admin_whatever_it_was_granted() {
+    let (l, b) = two_members_and("role:owner").await;
     let to = json!({ "to_user_id": STRANGER });
     let asked = as_in(
         &l,
@@ -256,4 +263,43 @@ async fn no_one_grants_a_permission_it_does_not_hold() {
     let body = json!({ "principal": THIRD, "policy": "role:owner" });
     let r = as_in(&l, THIRD, &b, "POST", "/api/authz-grants", Some(body)).await;
     assert_eq!(r.status, FORBIDDEN, "{:?}", r.body);
+}
+
+#[tokio::test]
+async fn changing_roles_confers_no_permission_the_changer_lacks() {
+    let (l, b) = two_members_and("action:members.role").await;
+    for (who, role) in [(THIRD, "owner"), (THIRD, "admin"), (STRANGER, "admin")] {
+        let uri = format!("/api/members/{who}");
+        let body = json!({ "role": role });
+        let r = as_in(&l, THIRD, &b, "PATCH", &uri, Some(body)).await;
+        assert_eq!(r.status, FORBIDDEN, "{who} to {role}: {:?}", r.body);
+    }
+    let demote = json!({ "role": "member" });
+    let r = as_in(
+        &l,
+        THIRD,
+        &b,
+        "PATCH",
+        &format!("/api/members/{OWNER}"),
+        Some(demote),
+    )
+    .await;
+    assert_eq!(r.status, FORBIDDEN, "nor demotes an owner: {:?}", r.body);
+    assert_eq!(admin_route(&l, &b).await, FORBIDDEN);
+}
+
+#[tokio::test]
+async fn an_owner_being_purged_does_not_keep_the_org_owned() {
+    let l = with_third().await;
+    let b = create(&l, OWNER, "B").await;
+    let second = change(&l, "POST", &b, THIRD, "role:owner", None).await;
+    assert_eq!(second, StatusCode::CREATED);
+    l.exec(
+        "INSERT INTO auth.account_state (user_id, status, delete_after, erase, requested_at, updated_at)
+         VALUES (?, 'purging', NULL, 0, 0, 0)",
+        &[THIRD],
+    )
+    .await;
+    let last = change(&l, "DELETE", &b, OWNER, "role:owner", None).await;
+    assert_eq!(last, StatusCode::CONFLICT);
 }

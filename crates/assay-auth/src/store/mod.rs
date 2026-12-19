@@ -19,7 +19,6 @@ macro_rules! insert_founder {
             $conv,
             &$user.id,
             &$user.id,
-            None,
             Some("owner"),
             $user.created_at
         )
@@ -36,16 +35,7 @@ macro_rules! delete_founder_tenant {
         .execute(&mut *$tx)
         .await
         .context("auth.users delete tenant")?;
-        let old = crate::authz::membership::member_role!($tx, $conv, $id, $id);
-        crate::authz::membership::write_membership!(
-            $tx,
-            $conv,
-            $id,
-            $id,
-            old.as_deref(),
-            None,
-            0.0
-        );
+        crate::authz::membership::write_membership!($tx, $conv, $id, $id, None, 0.0);
     };
 }
 

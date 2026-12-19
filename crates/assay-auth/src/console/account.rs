@@ -128,18 +128,20 @@ const ACCOUNT_SCRUB: &[&str] = &[
     "UPDATE auth.grant_requests SET decided_by = 'erased' WHERE decided_by IN (?, ?)",
 ];
 
-/// Tenants the user owns: owner rows, and their own tenant unless a row
-/// there says otherwise.
-const OWNED: &str = "SELECT tenant_id FROM auth.tenant_members WHERE user_id = ? AND role = 'owner'
+/// Tenants the user owns: Org-wide `role:owner` grants, and their own
+/// tenant unless a row there says otherwise.
+const OWNED: &str = "SELECT org FROM auth.authz_grants
+     WHERE principal = ? AND policy = 'role:owner' AND scope = 'org/' || org
      UNION SELECT ? WHERE NOT EXISTS
          (SELECT 1 FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?)";
 
 /// Owners of a tenant besides the user, not counting any account being
 /// purged or gone; the founder counts unless a row demotes them.
 const OTHER_OWNERS: &str = "SELECT
-     (SELECT COUNT(*) FROM auth.tenant_members m WHERE m.tenant_id = ? AND m.role = 'owner'
-         AND m.user_id <> ?
-         AND NOT EXISTS (SELECT 1 FROM auth.account_state a WHERE a.user_id = m.user_id
+     (SELECT COUNT(DISTINCT g.principal) FROM auth.authz_grants g
+         WHERE g.org = ? AND g.scope = 'org/' || g.org AND g.policy = 'role:owner'
+         AND g.principal <> ?
+         AND NOT EXISTS (SELECT 1 FROM auth.account_state a WHERE a.user_id = g.principal
              AND a.status IN ('purging', 'deleted')))
    + (SELECT COUNT(*) FROM auth.users u WHERE u.id = ? AND u.id <> ?
          AND NOT EXISTS (SELECT 1 FROM auth.tenant_members m WHERE m.tenant_id = u.id AND m.user_id = u.id)

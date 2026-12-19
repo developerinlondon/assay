@@ -98,6 +98,27 @@ pub(crate) async fn require(
     decide(ctx, &caller.user_id, &caller.tenant_id, &ask).await
 }
 
+/// 403 unless the caller holds every permission `policy` carries at
+/// `object` in its Org, so no one confers more than it holds.
+pub(crate) async fn holds_all(
+    ctx: &AuthCtx,
+    caller: &Caller,
+    policy: &str,
+    object: Option<(&str, &str)>,
+) -> Result<(), Box<Response>> {
+    let store = console_store(ctx)?;
+    let held = grants_of(store.as_ref(), &caller.user_id, &caller.tenant_id).await?;
+    match super::catalogue::policy_actions(policy).iter().find(|a| {
+        authz_check(&held, &caller.user_id, a, &caller.tenant_id, object) != Verdict::Allow
+    }) {
+        Some(over) => Err(fail(
+            StatusCode::FORBIDDEN,
+            &format!("you cannot grant {over}, which you do not hold"),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Whether the caller holds `action` in its Org, unaudited: for what a
 /// reply shows, never for what a route does.
 pub(crate) async fn allows(

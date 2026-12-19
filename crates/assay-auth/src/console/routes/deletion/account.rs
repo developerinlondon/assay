@@ -406,7 +406,7 @@ pub struct PurgeScope {
 }
 
 /// The tenants an operator purge deletes: those the account owns alone
-/// (owner rows plus its own tenant, by the same owner count the last-owner
+/// (`role:owner` grants plus its own tenant, by the same owner count the last-owner
 /// check uses) that are not deleted or being purged right now. A tenant
 /// with another owner is left alone, and the account's membership in it is
 /// dropped as in any account deletion.
@@ -415,11 +415,11 @@ pub async fn purge_scope(ctx: &AuthCtx, user_id: &str) -> anyhow::Result<PurgeSc
         return Ok(PurgeScope::default());
     };
     let mut candidates: Vec<String> = store
-        .memberships(user_id)
+        .principal_grants(user_id)
         .await?
         .into_iter()
-        .filter(|m| m.role == "owner")
-        .map(|m| m.tenant_id)
+        .filter(|g| g.policy == "role:owner" && g.scope == crate::authz::scope_of(&g.org, None))
+        .map(|g| g.org)
         .collect();
     candidates.push(user_id.to_string());
     candidates.sort();

@@ -8,8 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::catalogue::policy_actions;
-use super::gate::grants_of;
-use super::{Grant, Verdict, authz_check, scope_of};
+use super::{Grant, scope_of};
 use crate::console::routes::audit::{Event, record};
 use crate::console::routes::{
     Access, Caller, caller, console_store, fail, flatten, internal, now_secs,
@@ -80,17 +79,7 @@ async fn named(ctx: &AuthCtx, me: &Caller, body: &GrantBody) -> Fallible<Grant> 
     if actions.is_empty() {
         return Err(bad("policy is role:<role> or action:<permission>"));
     }
-    let store = console_store(ctx)?;
-    let held = grants_of(store.as_ref(), &me.user_id, &me.tenant_id).await?;
-    if let Some(over) = actions
-        .iter()
-        .find(|a| authz_check(&held, &me.user_id, a, &me.tenant_id, object) != Verdict::Allow)
-    {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            &format!("you cannot grant {over}, which you do not hold"),
-        ));
-    }
+    super::gate::holds_all(ctx, me, &body.policy, object).await?;
     Ok(Grant::new(
         &body.principal,
         &me.tenant_id,

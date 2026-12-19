@@ -504,3 +504,64 @@ async fn agents_reach_the_org_routes_by_their_role_in_their_own_org() {
         "join codes need the admin role"
     );
 }
+
+#[tokio::test]
+async fn unsetting_admin_demotes_to_member_and_keeps_other_grants() {
+    let l = console_lab().await;
+    let (adm, _) = admin_agent(&l).await;
+    let grant = json!({ "principal": adm.did, "policy": "action:mail.read" });
+    let r = l
+        .call(
+            "POST",
+            "/api/authz-grants",
+            Auth::Session(OWNER),
+            Some(grant),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
+    let r = l
+        .call(
+            "PUT",
+            &format!("{BASE}/agents/{}/admin", adm.id),
+            Auth::Session(OWNER),
+            Some(json!({ "admin": false })),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{:?}", r.body);
+    let listed = l
+        .call("GET", "/api/authz-grants", Auth::Session(OWNER), None)
+        .await;
+    let mut held: Vec<&str> = listed.body["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["principal"] == adm.did.as_str())
+        .map(|g| g["policy"].as_str().unwrap())
+        .collect();
+    held.sort();
+    assert_eq!(held, ["action:mail.read", "role:member"]);
+}
+
+#[tokio::test]
+async fn elevating_an_agent_confers_no_permission_the_elevator_lacks() {
+    let l = console_lab().await;
+    let ada = l.agent(OWNER, "ada", 1).await;
+    let bob = l.agent(OWNER, "bob", 2).await;
+    for policy in ["action:roles.elevate", "action:agents.manage"] {
+        let grant = json!({ "principal": ada.did, "policy": policy });
+        let r = l
+            .call(
+                "POST",
+                "/api/authz-grants",
+                Auth::Session(OWNER),
+                Some(grant),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{policy}: {:?}", r.body);
+    }
+    let token = l.token(&ada.did, &ada.key).await;
+    for a in [&bob, &ada] {
+        let r = set_admin(&l, &token, a).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{:?}", r.body);
+    }
+}

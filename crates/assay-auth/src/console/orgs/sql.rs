@@ -45,7 +45,7 @@ macro_rules! org_store_impl {
                 .await
                 .context("auth.tenants insert")?;
                 crate::authz::membership::write_membership!(
-                    tx, $conv, &org.tenant_id, owner, None, Some("owner"), org.created_at
+                    tx, $conv, &org.tenant_id, owner, Some("owner"), org.created_at
                 );
                 tx.commit().await.context("commit create org")?;
                 Ok(())

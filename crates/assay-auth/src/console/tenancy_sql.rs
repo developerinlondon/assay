@@ -20,11 +20,15 @@ const INSERT_GRANT: &str =
 const VOID_ISSUED_CODES: &str = "UPDATE auth.agent_reenrol_codes SET used_at = ?
      WHERE tenant_id = ? AND issued_by = ? AND used_at IS NULL";
 /// Principals granted `role:owner` Org-wide, plus a founder with no member row.
-const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(DISTINCT principal) FROM auth.authz_grants
-                  WHERE org = ? AND scope = 'org/' || ? AND policy = 'role:owner')
+const COUNT_OWNERS: &str = "SELECT (SELECT COUNT(DISTINCT g.principal) FROM auth.authz_grants g
+                  WHERE g.org = ? AND g.scope = 'org/' || ? AND g.policy = 'role:owner'
+                    AND NOT EXISTS (SELECT 1 FROM auth.account_state a WHERE a.user_id = g.principal
+                                    AND a.status IN ('purging', 'deleted')))
               + (CASE WHEN EXISTS (SELECT 1 FROM auth.tenant_members
                                    WHERE tenant_id = ? AND user_id = ?)
                         OR NOT EXISTS (SELECT 1 FROM auth.users WHERE id = ?)
+                        OR EXISTS (SELECT 1 FROM auth.account_state WHERE user_id = ?
+                                   AND status IN ('purging', 'deleted'))
                       THEN 0 ELSE 1 END) AS n";
 
 /// The role a change leaves the member with; `None` removes the row.
@@ -51,14 +55,11 @@ macro_rules! run_role_changes {
             };
         }
         for c in $changes.iter().filter(|_| members) {
-            let old: Option<String> =
-                crate::authz::membership::member_role!($conn, $conv, $tenant, &c.user_id);
             crate::authz::membership::write_membership!(
                 $conn,
                 $conv,
                 $tenant,
                 &c.user_id,
-                old.as_deref(),
                 changed_role($tenant, c),
                 $now
             );
@@ -81,7 +82,7 @@ macro_rules! count_owners {
         use sqlx::Row;
         let sql = $conv(COUNT_OWNERS);
         let mut q = sqlx::query(&sql);
-        for _ in 0..5 {
+        for _ in 0..6 {
             q = q.bind($tenant);
         }
         q.fetch_one(&mut *$conn)
@@ -175,9 +176,8 @@ macro_rules! tenancy_store_impl {
                 now: f64,
             ) -> Result<()> {
                 let mut tx = $locked(&self.pool, tenant_id).await?;
-                let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
                 crate::authz::membership::write_membership!(
-                    tx, $conv, tenant_id, user_id, old.as_deref(), Some(role), now
+                    tx, $conv, tenant_id, user_id, Some(role), now
                 );
                 tx.commit().await.context("commit put member")
             }
@@ -197,7 +197,7 @@ macro_rules! tenancy_store_impl {
                 };
                 if joins {
                     crate::authz::membership::write_membership!(
-                        tx, $conv, tenant_id, user_id, old.as_deref(), Some(role), now
+                        tx, $conv, tenant_id, user_id, Some(role), now
                     );
                 }
                 tx.commit().await.context("commit join member")?;
@@ -209,7 +209,7 @@ macro_rules! tenancy_store_impl {
                 let old = crate::authz::membership::member_role!(tx, $conv, tenant_id, user_id);
                 if old.is_some() {
                     crate::authz::membership::write_membership!(
-                        tx, $conv, tenant_id, user_id, old.as_deref(), None, 0.0
+                        tx, $conv, tenant_id, user_id, None, 0.0
                     );
                 }
                 tx.commit().await.context("commit delete member")?;

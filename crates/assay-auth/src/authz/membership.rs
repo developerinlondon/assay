@@ -1,7 +1,7 @@
-//! The only writer of `auth.tenant_members` rows. A role change replaces the
-//! member's Org-wide `role:*` grants with the new role's, and leaving drops
-//! every grant it held in the Org, in the same transaction. An unchanged role
-//! touches no grant, so a revoked default grant stays revoked.
+//! The only writer of `auth.tenant_members` rows. Every write of a role
+//! replaces the member's Org-wide `role:*` grants with that role's, even when
+//! the row already says it, and leaving drops every grant it held in the Org,
+//! in the same transaction.
 
 pub(crate) const MEMBER_ROLE: &str =
     "SELECT role FROM auth.tenant_members WHERE tenant_id = ? AND user_id = ?";
@@ -41,12 +41,12 @@ macro_rules! member_role {
     }};
 }
 
-/// Moves a member from role `$old` to `$new` (`None` is no row) on `$conn`,
-/// which the caller holds inside its transaction.
+/// Sets a member's role to `$new` (`None` is no row) on `$conn`, which the
+/// caller holds inside its transaction.
 macro_rules! write_membership {
-    ($conn:expr, $conv:tt, $tenant:expr, $user:expr, $old:expr, $new:expr, $now:expr) => {{
+    ($conn:expr, $conv:tt, $tenant:expr, $user:expr, $new:expr, $now:expr) => {{
         use $crate::authz::membership as m;
-        let (old, new): (Option<&str>, Option<&str>) = ($old, $new);
+        let new: Option<&str> = $new;
         let (tenant, user, now): (&str, &str, f64) = ($tenant, $user, $now);
         let upsert = $conv(m::UPSERT_MEMBER);
         let delete = $conv(m::DELETE_MEMBER);
@@ -62,32 +62,30 @@ macro_rules! write_membership {
         q.execute(&mut *$conn)
             .await
             .context("auth.tenant_members write")?;
-        if old != new {
-            let scope = $crate::authz::scope_of(tenant, None);
-            let role = new.filter(|r| *r != "none");
-            let drop = $conv(if role.is_some() {
-                m::DROP_ROLES
-            } else {
-                m::DROP_ALL
-            });
-            let mut q = sqlx::query(&drop).bind(user).bind(tenant);
-            if role.is_some() {
-                q = q.bind(&scope);
-            }
-            q.execute(&mut *$conn)
+        let scope = $crate::authz::scope_of(tenant, None);
+        let role = new.filter(|r| *r != "none");
+        let drop = $conv(if role.is_some() {
+            m::DROP_ROLES
+        } else {
+            m::DROP_ALL
+        });
+        let mut q = sqlx::query(&drop).bind(user).bind(tenant);
+        if role.is_some() {
+            q = q.bind(&scope);
+        }
+        q.execute(&mut *$conn)
+            .await
+            .context("auth.authz_grants drop membership")?;
+        if let Some(role) = role {
+            sqlx::query(&$conv(m::ADD_GRANT))
+                .bind(user)
+                .bind(tenant)
+                .bind(&scope)
+                .bind(format!("role:{role}"))
+                .bind(now)
+                .execute(&mut *$conn)
                 .await
-                .context("auth.authz_grants drop membership")?;
-            if let Some(role) = role {
-                sqlx::query(&$conv(m::ADD_GRANT))
-                    .bind(user)
-                    .bind(tenant)
-                    .bind(&scope)
-                    .bind(format!("role:{role}"))
-                    .bind(now)
-                    .execute(&mut *$conn)
-                    .await
-                    .context("auth.authz_grants add membership")?;
-            }
+                .context("auth.authz_grants add membership")?;
         }
     }};
 }

@@ -399,6 +399,62 @@ async fn the_last_owner_of_a_tenant_with_an_active_agent_cannot_leave() {
     assert_eq!(rows, 1);
 }
 
+/// `STRANGER` owns `OWNER`'s Org by grant alone, while `OWNER`'s row still
+/// says owner over a member grant: rows say the opposite of the grants.
+async fn owner_by_grant_alone(l: &Lab) {
+    let scope = format!("org/{OWNER}");
+    l.exec(
+        "DELETE FROM auth.authz_grants WHERE principal = ? AND org = ?",
+        &[OWNER, OWNER],
+    )
+    .await;
+    for (user, row, grant) in [(STRANGER, "member", "owner"), (OWNER, "owner", "member")] {
+        l.exec(
+            "INSERT INTO auth.tenant_members (tenant_id, user_id, role, created_at, updated_at)
+             VALUES (?, ?, ?, 0, 0)
+             ON CONFLICT (tenant_id, user_id) DO UPDATE SET role = excluded.role",
+            &[OWNER, user, row],
+        )
+        .await;
+        l.exec(
+            "INSERT INTO auth.authz_grants (principal, org, scope, policy, source, granted_by, granted_at)
+             VALUES (?, ?, ?, ?, 'grant', NULL, 0)",
+            &[user, OWNER, &scope, &format!("role:{grant}")],
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn an_owner_by_grant_alone_is_the_last_owner_and_cannot_leave() {
+    let l = console_lab().await;
+    l.agent(OWNER, "ada", 1).await;
+    owner_by_grant_alone(&l).await;
+    fresh_sign_in(&l, STRANGER, "passkey").await;
+    let (status, body) = delete_account(&l, STRANGER, false).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body:?}");
+    assert_eq!(
+        body["blockers"],
+        json!([{ "tenant_id": OWNER, "reasons": ["members", "agents"] }])
+    );
+}
+
+async fn assert_purged(l: &Lab, tenant: &str) {
+    assert_eq!(tenant_status(l, tenant).await.as_deref(), Some("deleted"));
+    assert_eq!(active_agents(l, tenant).await, 0);
+}
+
+#[tokio::test]
+async fn an_operator_purge_takes_an_org_its_account_owns_by_grant_alone() {
+    use assay_auth::console::routes::deletion::account::purge_account_now;
+
+    let l = console_lab().await;
+    l.agent(OWNER, "ada", 1).await;
+    owner_by_grant_alone(&l).await;
+    purge_account_now(&l.ctx, STRANGER, false).await.unwrap();
+    assert_purged(&l, OWNER).await;
+}
+
 #[tokio::test]
 async fn the_purge_scrubs_the_account_and_erasure_keeps_every_chain_verifiable() {
     let l = console_lab().await;
@@ -1241,8 +1297,7 @@ async fn an_operator_purge_leaves_a_tenant_another_owner_shares() {
         Some("deleted")
     );
     assert!(store.get_member(STRANGER, OWNER).await.unwrap().is_none());
-    assert_eq!(tenant_status(&l, OWNER).await.as_deref(), Some("deleted"));
-    assert_eq!(active_agents(&l, OWNER).await, 0);
+    assert_purged(&l, OWNER).await;
 }
 
 #[tokio::test]
