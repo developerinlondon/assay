@@ -213,7 +213,7 @@ async fn a_webhook_recipient_gets_a_signed_doorbell_that_carries_no_content() {
     assert_eq!(hit.header("content-type"), "application/cloudevents+json");
     let event = hit.json();
     assert_eq!(event["specversion"], "1.0");
-    assert_eq!(event["type"], "rs.agentid.message.received");
+    assert_eq!(event["type"], "rs.neutronid.message.received");
     assert_eq!(event["data"]["messageId"], id.as_str());
     assert_eq!(event["data"]["sender"], l.paul.as_str());
     assert_eq!(
@@ -430,7 +430,7 @@ async fn endpoint_test_queues_a_doorbell() {
     assert_eq!(t.status, StatusCode::ACCEPTED);
     l.drain().await;
     let hit = &l.rx.hits()[0];
-    assert_eq!(hit.json()["type"], "rs.agentid.endpoint.test");
+    assert_eq!(hit.json()["type"], "rs.neutronid.endpoint.test");
     assert_eq!(
         hit.header("webhook-id"),
         t.body["webhook_id"].as_str().unwrap()
