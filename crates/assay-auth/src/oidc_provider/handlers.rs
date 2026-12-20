@@ -238,14 +238,7 @@ async fn agent_authorize(
         &ctx, &client, &req, &session, &scopes, &resume, None,
     )
     .await;
-    if let Ok(value) = format!(
-        "{}={}; Path=/;{} HttpOnly; SameSite=Lax",
-        resume_cookie(provider).0,
-        resume,
-        resume_cookie(provider).1
-    )
-    .parse()
-    {
+    if let Ok(value) = resume_set_cookie(provider, &resume).parse() {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     response
@@ -314,12 +307,13 @@ async fn authorize_post_validate(
 
     if needs_consent {
         let resume = encode_resume(&req);
+        let signed = signed_resume(&session.csrf_token, &resume);
         let page = ConsentPage {
             client_name: &client.name,
             issuer: &provider.issuer,
             scopes: &scopes,
             csrf_token: &session.csrf_token,
-            resume_token: &resume,
+            resume_token: &signed,
         };
         let mut response = Html(page.render_html()).into_response();
         // Set the resume cookie so the consent POST can rebuild the
@@ -407,28 +401,8 @@ pub async fn consent_post(
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
 
-    // Pull the resume payload from the cookie (defended against form
-    // tampering by anchoring on the cookie, not the form field).
-    let resume = match parse_cookie(&headers, resume_cookie(provider).0) {
-        Some(c) => c,
-        None => {
-            return error_html(
-                StatusCode::BAD_REQUEST,
-                "consent flow has no resume token (cookie missing)",
-            );
-        }
-    };
-    let req = match decode_resume(&resume) {
-        Some(r) => r,
-        None => {
-            return error_html(
-                StatusCode::BAD_REQUEST,
-                "consent resume payload is malformed",
-            );
-        }
-    };
-
-    // CSRF: token must match the session's stored csrf_token.
+    // CSRF first: the session's token also keys the signed form resume
+    // below, so authentication precedes any resume handling.
     let session = match parse_cookie(&headers, crate::session::SESSION_COOKIE) {
         Some(sid) => ctx.sessions.get(&sid).await.ok().flatten(),
         None => None,
@@ -444,14 +418,36 @@ pub async fn consent_post(
     ) {
         return error_html(StatusCode::FORBIDDEN, "csrf mismatch");
     }
-    // The form carries the resume token it was rendered with; a cookie
-    // overwritten by a later authorize navigation must not be approved.
-    if !bool::from(resume.as_bytes().ct_eq(submission.resume_token.as_bytes())) {
-        return error_html(
-            StatusCode::BAD_REQUEST,
-            "this approval no longer matches the request it showed",
-        );
-    }
+    // Resume payload: the cookie when present (the form token must then
+    // match it, signed or raw — a cookie overwritten by a later authorize
+    // navigation must not be approved), otherwise the HMAC-signed form
+    // token alone, for browsers that drop the cookie between render and
+    // POST. Both present but disagreeing is refused.
+    let cookie_resume = parse_cookie(&headers, resume_cookie(provider).0);
+    let signed = verify_signed_resume(&session.csrf_token, &submission.resume_token);
+    let resume = match (cookie_resume, signed) {
+        (Some(c), Some(f)) if c == f => c,
+        (Some(c), _) if bool::from(c.as_bytes().ct_eq(submission.resume_token.as_bytes())) => c,
+        (Some(_), _) => {
+            return error_html(
+                StatusCode::BAD_REQUEST,
+                "this approval no longer matches the request it showed",
+            );
+        }
+        (None, Some(f)) => f,
+        (None, None) => {
+            return error_html(StatusCode::BAD_REQUEST, "consent flow has no resume state");
+        }
+    };
+    let req = match decode_resume(&resume) {
+        Some(r) => r,
+        None => {
+            return error_html(
+                StatusCode::BAD_REQUEST,
+                "consent resume payload is malformed",
+            );
+        }
+    };
 
     let client = match provider.clients.get(&req.client_id).await {
         Ok(Some(c)) if c.redirect_matches(&req.redirect_uri) => c,
@@ -1788,9 +1784,50 @@ pub(crate) fn encode_resume(req: &AuthorizeRequest) -> String {
     data_encoding::BASE64URL_NOPAD.encode(&json)
 }
 
+/// Lifetime of the resume cookie. A session cookie (no Max-Age) dies
+/// with the browser session, so a webview restarted between the consent
+/// render and the POST would lose the flow; ten minutes matches the
+/// OAuth challenge lifetime the consent completes within.
+pub(crate) const RESUME_COOKIE_MAX_AGE_SECS: u32 = 600;
+
 pub(crate) fn resume_set_cookie(provider: &super::OidcProviderConfig, resume: &str) -> String {
     let (name, secure) = resume_cookie(provider);
-    format!("{name}={resume}; Path=/;{secure} HttpOnly; SameSite=Lax")
+    format!(
+        "{name}={resume}; Path=/; Max-Age={RESUME_COOKIE_MAX_AGE_SECS};{secure} HttpOnly; SameSite=Lax"
+    )
+}
+
+/// The resume payload MAC'd with the session CSRF token, carried as a
+/// hidden form field. The cookie stays the primary carrier; this is
+/// the fallback when a browser drops it between render and POST. The
+/// MAC key is per-session and unguessable, so a tampered payload fails
+/// verification before any of it is trusted. This is the fallback path taken
+/// when an in-app webview restarts mid-flow and loses session cookies.
+pub(crate) fn signed_resume(csrf_token: &str, resume: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let mut mac =
+        HmacSha256::new_from_slice(csrf_token.as_bytes()).expect("hmac accepts any key length");
+    mac.update(resume.as_bytes());
+    let sig = mac.finalize().into_bytes();
+    format!("{resume}.{}", data_encoding::HEXLOWER.encode(&sig[..16]))
+}
+
+/// The payload of a signed resume, iff the MAC verifies under this
+/// session's CSRF token.
+pub(crate) fn verify_signed_resume(csrf_token: &str, presented: &str) -> Option<String> {
+    let (resume, sig) = presented.rsplit_once('.')?;
+    if sig.len() != 32 {
+        return None;
+    }
+    let expected = signed_resume(csrf_token, resume);
+    let expected_sig = &expected[resume.len() + 1..];
+    if bool::from(sig.as_bytes().ct_eq(expected_sig.as_bytes())) {
+        Some(resume.to_string())
+    } else {
+        None
+    }
 }
 
 pub(crate) fn decode_resume(s: &str) -> Option<AuthorizeRequest> {

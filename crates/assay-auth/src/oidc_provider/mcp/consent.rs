@@ -16,7 +16,7 @@ use crate::oidc_provider::OidcProviderConfig;
 use crate::oidc_provider::authorize as authz;
 use crate::oidc_provider::handlers::{
     agent_flow_target, decode_resume, error_html, html_escape_simple as esc, parse_cookie,
-    resume_cookie,
+    resume_cookie, signed_resume, verify_signed_resume,
 };
 use crate::oidc_provider::types::{CustodyTransfer, OidcClient};
 use crate::store::Session;
@@ -480,6 +480,22 @@ fn clear_resume(provider: &OidcProviderConfig, mut r: Response) -> Response {
     r
 }
 
+/// The signed-resume fallback field, scanned directly from the body
+/// so AgentConsentForm's public shape is unchanged. A repeated field
+/// is refused, like every other consent field.
+fn form_resume(body: &[u8]) -> Result<Option<String>, &'static str> {
+    let mut found: Option<String> = None;
+    for (k, v) in url::form_urlencoded::parse(body) {
+        if k.as_ref() == "resume" {
+            if found.is_some() {
+                return Err("a form field was sent twice");
+            }
+            found = Some(v.into_owned());
+        }
+    }
+    Ok(found)
+}
+
 /// `POST {issuer}/authorize/agent`.
 pub async fn agent_consent_post(
     State(ctx): State<AuthCtx>,
@@ -496,12 +512,36 @@ pub async fn agent_consent_post(
     let (Some(mcp), Some(store)) = (mcp(provider), ctx.agent_identity.as_ref()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(resume) = parse_cookie(&headers, resume_cookie(provider).0) else {
-        return error_html(StatusCode::BAD_REQUEST, "consent flow has no resume state");
-    };
     let (session, epoch) = match session_with_csrf(&ctx, &headers, &form.csrf_token).await {
         Ok(s) => s,
         Err(r) => return r,
+    };
+    // Resume payload: the cookie when present, otherwise the
+    // HMAC-signed form field — for browsers that drop the cookie
+    // between render and POST. Both present but disagreeing is refused;
+    // the binding check below then ties the payload to this form.
+    let cookie_resume = parse_cookie(&headers, resume_cookie(provider).0);
+    let presented_resume = match form_resume(&body) {
+        Ok(v) => v,
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, e),
+    };
+    let signed = presented_resume
+        .as_deref()
+        .and_then(|t| verify_signed_resume(&session.csrf_token, t));
+    let resume = match (cookie_resume, signed) {
+        (Some(c), Some(f)) if c == f => c,
+        (Some(c), None) => c,
+        (Some(_), Some(_)) => {
+            audit("oauth.mcp.consent_unbound", &[("user", &session.user_id)]);
+            return error_html(
+                StatusCode::BAD_REQUEST,
+                "This approval no longer matches the request it showed. Start again from the app.",
+            );
+        }
+        (None, Some(f)) => f,
+        (None, None) => {
+            return error_html(StatusCode::BAD_REQUEST, "consent flow has no resume state");
+        }
     };
     if !binding_matches(&resume, &form.request_binding) {
         audit("oauth.mcp.consent_unbound", &[("user", &session.user_id)]);
@@ -653,6 +693,7 @@ pub async fn render_for_authorize(
     let action = format!("{}/authorize/agent", provider.issuer);
     let resource = mcp.resource();
     let owner = owner_label(ctx, &session.user_id).await;
+    let signed = signed_resume(&session.csrf_token, resume);
     let html = render(&ConsentView {
         issuer: &provider.issuer,
         form_action: &action,
@@ -662,7 +703,10 @@ pub async fn render_for_authorize(
         resource: &resource,
         resource_name: mcp.config.resource_name.as_deref(),
         csrf_token: &session.csrf_token,
-        hidden: &[("request_binding", &request_binding(resume))],
+        hidden: &[
+            ("request_binding", &request_binding(resume)),
+            ("resume", signed.as_str()),
+        ],
         instances: &instances,
         user_code: None,
         owner: owner.as_deref(),
@@ -677,6 +721,22 @@ mod tests {
 
     fn client(id: &str, name: &str) -> OidcClient {
         OidcClient::new(id, name, 0.0)
+    }
+
+    #[test]
+    fn signed_resume_roundtrips_and_rejects_tampering() {
+        let signed = signed_resume("csrf-secret", "payload123");
+        assert_eq!(
+            verify_signed_resume("csrf-secret", &signed).as_deref(),
+            Some("payload123")
+        );
+        assert_eq!(verify_signed_resume("wrong-secret", &signed), None);
+        let sig = &signed[signed.rfind('.').unwrap() + 1..];
+        assert_eq!(
+            verify_signed_resume("csrf-secret", &format!("payload999.{sig}")),
+            None
+        );
+        assert_eq!(verify_signed_resume("csrf-secret", "payload123"), None);
     }
 
     #[test]

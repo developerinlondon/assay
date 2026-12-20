@@ -10,6 +10,7 @@ use crate::oidc_provider::authorize::AuthorizeRequest;
 use crate::oidc_provider::consent::scopes_already_granted;
 use crate::oidc_provider::handlers::{
     encode_resume, error_html, issue_authorization_code, resume_set_cookie, server_error_html,
+    signed_resume,
 };
 use crate::oidc_provider::types::{ConsentGrant, OidcClient};
 
@@ -78,6 +79,7 @@ pub(crate) async fn authorize(
         .map(|o| o.id)
         .or_else(|| orgs.first().map(|o| o.id.clone()));
     let owner = crate::oidc_provider::mcp::consent::owner_label(ctx, user_id).await;
+    let signed = signed_resume(csrf_token, &resume);
     let view = View {
         client_id: &client.client_id,
         client_name: &client.name,
@@ -87,7 +89,7 @@ pub(crate) async fn authorize(
         orgs: &orgs,
         default_org: default_org.as_deref(),
         csrf_token,
-        resume_token: &resume,
+        resume_token: &signed,
         owner: owner.as_deref(),
     };
     let mut response = if wants_json(headers) {
