@@ -119,12 +119,29 @@ pub enum EmbeddedPool {
 /// ctx-build failure, precondition failure. The `Err` carries a
 /// helpful operator-facing message when the cause is configuration.
 pub async fn build(cfg: EngineConfig) -> anyhow::Result<EmbeddedEngine> {
+    build_excluding(cfg, &[]).await
+}
+
+/// Like [`build`], but modules named in `exclude` are not attached
+/// at boot (no context built, no routes mounted). Lets a
+/// composition root serve a module's surface itself — e.g. the
+/// mail API on a product-owned store — instead of duplicating it.
+pub async fn build_excluding(
+    cfg: EngineConfig,
+    exclude: &[&str],
+) -> anyhow::Result<EmbeddedEngine> {
     let boot = EngineBoot::run(&cfg).await?;
     match boot {
         #[cfg(feature = "backend-postgres")]
-        EngineBoot::Postgres(b) => build_pg(cfg, b).await,
+        EngineBoot::Postgres(mut b) => {
+            b.modules.retain(|m| !exclude.contains(&m.as_str()));
+            build_pg(cfg, b).await
+        }
         #[cfg(feature = "backend-sqlite")]
-        EngineBoot::Sqlite(b) => build_sqlite(cfg, b).await,
+        EngineBoot::Sqlite(mut b) => {
+            b.modules.retain(|m| !exclude.contains(&m.as_str()));
+            build_sqlite(cfg, b).await
+        }
     }
 }
 
