@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::apply::expand_home;
-use crate::agentid::{AgentIdClient, keygen, public_key_of};
+use crate::neutronid::{NeutronIdClient, keygen, public_key_of};
 
 pub struct Env {
     pub engine_url: String,
@@ -20,8 +20,8 @@ pub struct Env {
 }
 
 impl Env {
-    fn client(&self) -> AgentIdClient {
-        AgentIdClient::new(self.engine_url.clone()).with_publisher_url(self.publisher_url.clone())
+    fn client(&self) -> NeutronIdClient {
+        NeutronIdClient::new(self.engine_url.clone()).with_publisher_url(self.publisher_url.clone())
     }
 
     fn pending(&self, name: &str) -> Result<PathBuf, String> {
@@ -137,7 +137,7 @@ pub async fn run_finish(env: &Env, name: &str, did: &str) -> Result<Value, Strin
         return Err("published DID document does not carry this machine's public key".into());
     }
     // The card is signed as the engine serves it, not as the publisher caches it.
-    AgentIdClient::new(env.engine_url.clone())
+    NeutronIdClient::new(env.engine_url.clone())
         .with_publisher_url(env.engine_url.clone())
         .sign_card(did, private, &tenant, &slug)
         .await

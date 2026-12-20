@@ -349,9 +349,9 @@ fn urlencode(s: &str) -> String {
 async fn grok_post(url: &str, secret: &str, message: &Value) -> Result<(), String> {
     let mut data = event_fields(message);
     data["text"] = json!(text_prompt(message));
-    let body = json!({ "type": "rs.agentid.message.received", "data": data }).to_string();
+    let body = json!({ "type": "rs.neutronid.message.received", "data": data }).to_string();
     let id = data["messageId"].as_str().unwrap_or("msg").to_string();
-    let ts = crate::agentid::now_secs();
+    let ts = crate::neutronid::now_secs();
     let sig =
         sign(secret, &id, ts, body.as_bytes()).ok_or("the Grok webhook secret is not base64")?;
     let resp = reqwest::Client::new()

@@ -31,7 +31,7 @@ async fn binary_mode_sends_data_as_json_with_ce_headers_and_the_same_signature()
     let hit = &hits[0];
     assert_eq!(hit.header("content-type"), "application/json");
     assert_eq!(hit.header("ce-specversion"), "1.0");
-    assert_eq!(hit.header("ce-type"), "rs.agentid.message.received");
+    assert_eq!(hit.header("ce-type"), "rs.neutronid.message.received");
     assert_eq!(
         hit.header("webhook-id"),
         format!("msg_{}", hit.header("ce-id"))
@@ -40,7 +40,7 @@ async fn binary_mode_sends_data_as_json_with_ce_headers_and_the_same_signature()
     let data = hit.json();
     assert_eq!(data["messageId"], id.as_str());
     assert_eq!(
-        data["type"], "rs.agentid.message.received",
+        data["type"], "rs.neutronid.message.received",
         "body keeps a top-level type"
     );
     assert!(

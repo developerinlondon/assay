@@ -27,7 +27,7 @@ fn a2a_url(ctx: &MailCtx, did: &str) -> String {
 pub fn doorbell(ctx: &MailCtx, job_id: &str, recipient: &str, stored: Option<&Stored>) -> Value {
     let (kind, subject, data) = match stored {
         Some(s) => (
-            "rs.agentid.message.received",
+            "rs.neutronid.message.received",
             s.message.id.clone(),
             json!({
                 "recipient": s.message.recipient_did,
@@ -39,7 +39,7 @@ pub fn doorbell(ctx: &MailCtx, job_id: &str, recipient: &str, stored: Option<&St
             }),
         ),
         None => (
-            "rs.agentid.endpoint.test",
+            "rs.neutronid.endpoint.test",
             job_id.to_string(),
             json!({ "recipient": recipient }),
         ),
@@ -120,7 +120,7 @@ pub fn wake(
         "specversion": "1.0",
         "id": job_id,
         "source": a2a_url(ctx, &m.recipient_did),
-        "type": "rs.agentid.wake.requested",
+        "type": "rs.neutronid.wake.requested",
         "subject": m.id,
         "time": render::timestamp(now_secs()),
         "datacontenttype": "application/json",

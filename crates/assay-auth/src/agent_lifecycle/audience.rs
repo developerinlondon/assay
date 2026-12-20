@@ -13,7 +13,7 @@ pub type Grants<'a> = Option<&'a dyn crate::zanzibar::ZanzibarStore>;
 #[cfg(not(feature = "auth-zanzibar"))]
 pub type Grants<'a> = Option<&'a ()>;
 
-pub const STATEMENT_V2_PREFIX: &str = "agentid-token-exchange/v2";
+pub const STATEMENT_V2_PREFIX: &str = "neutronid-token-exchange/v2";
 
 /// Every refusal looks the same, so the answer never maps which services
 /// exist or who consumes them.

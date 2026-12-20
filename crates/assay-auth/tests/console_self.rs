@@ -286,7 +286,7 @@ async fn refused_exchanges_are_audited_with_their_key_and_collapse() {
     assert_eq!(ok.status, StatusCode::OK);
     let wrong = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
     for _ in 0..3 {
-        let statement = format!("agentid-token-exchange/v1\n{}\n{}", agent.did, now() + 60);
+        let statement = format!("neutronid-token-exchange/v1\n{}\n{}", agent.did, now() + 60);
         let r = l
             .call(
                 "POST",
@@ -625,7 +625,7 @@ async fn an_unknown_key_id_from_a_stranger_is_not_written_to_the_feed() {
     let l = console_lab().await;
     let agent = l.agent(OWNER, "ada", 1).await;
     let wrong = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
-    let statement = format!("agentid-token-exchange/v1\n{}\n{}", agent.did, now() + 60);
+    let statement = format!("neutronid-token-exchange/v1\n{}\n{}", agent.did, now() + 60);
     let r = l
         .call(
             "POST",

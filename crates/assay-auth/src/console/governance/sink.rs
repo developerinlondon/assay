@@ -213,7 +213,7 @@ async fn deliver(
         .as_ref()
         .and_then(|h| super::head::sign(ctx, h, now_secs() as u64));
     let body = serde_json::to_vec(&json!({
-        "type": "rs.agentid.audit.batch",
+        "type": "rs.neutronid.audit.batch",
         "tenant": sink.tenant_id,
         "events": events,
         "signed_head": signed,

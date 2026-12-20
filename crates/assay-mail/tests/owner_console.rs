@@ -431,7 +431,7 @@ async fn wake_rings_the_runner_only_for_senders_allowed_to_wake_the_agent() {
     assert_eq!(l.drain().await, 1);
     let hit = l.rx.hits().pop().expect("the runner was called");
     let event = hit.json();
-    assert_eq!(event["type"], "rs.agentid.wake.requested");
+    assert_eq!(event["type"], "rs.neutronid.wake.requested");
     assert_eq!(event["data"]["messageId"], mine.as_str());
     assert_eq!(event["data"]["wake"]["command"], "claude -p --resume");
     assert_eq!(event["data"]["wake"]["session"], "ada-main");

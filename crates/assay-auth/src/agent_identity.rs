@@ -1085,7 +1085,7 @@ async fn set_instance_status(
 }
 
 #[cfg(feature = "auth-jwt")]
-const TOKEN_STATEMENT_PREFIX: &str = "agentid-token-exchange/v1";
+const TOKEN_STATEMENT_PREFIX: &str = "neutronid-token-exchange/v1";
 #[cfg(feature = "auth-jwt")]
 const STATEMENT_MAX_SKEW_SECS: i64 = 300;
 #[cfg(feature = "auth-jwt")]
@@ -1096,7 +1096,7 @@ const MACHINE_TOKEN_TTL_SECS: i64 = 900;
 pub struct MachineTokenBody {
     pub did: String,
     /// Canonical statement the instance key signs:
-    /// `agentid-token-exchange/v1` + newline + did + newline + exp.
+    /// `neutronid-token-exchange/v1` + newline + did + newline + exp.
     pub statement: String,
     /// Ed25519 signature over the statement, base64url(no-pad).
     pub signature: String,
@@ -1104,7 +1104,7 @@ pub struct MachineTokenBody {
     #[serde(default)]
     pub key_id: Option<String>,
     /// RFC 8707: a service DID. The token's `aud` becomes that DID, and the
-    /// statement must be `agentid-token-exchange/v2\ndid\nresource\nexp`.
+    /// statement must be `neutronid-token-exchange/v2\ndid\nresource\nexp`.
     #[serde(default)]
     pub resource: Option<String>,
 }

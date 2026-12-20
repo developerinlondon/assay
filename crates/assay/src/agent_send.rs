@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::agent_bindings::BindingStore;
-use crate::agentid::AgentIdClient;
+use crate::neutronid::NeutronIdClient;
 
 pub struct SendArgs {
     pub engine_url: String,
@@ -93,7 +93,7 @@ async fn complete_handed_over(
 /// Sends and returns `{taskId, contextId, state}`.
 pub async fn send(args: SendArgs) -> Result<Value, String> {
     let url = a2a_url(&args.publisher_url, &args.to_did)?;
-    let token = AgentIdClient::new(args.engine_url.clone())
+    let token = NeutronIdClient::new(args.engine_url.clone())
         .exchange_token(&args.did, &args.private_key)
         .await?["access_token"]
         .as_str()
@@ -125,7 +125,7 @@ pub async fn send(args: SendArgs) -> Result<Value, String> {
             context,
             adapter,
             reference,
-            crate::agentid::now_secs(),
+            crate::neutronid::now_secs(),
             Some(&args.to_did),
         )?;
     }

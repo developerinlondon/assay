@@ -1,12 +1,12 @@
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 use serde_json::Value as JsonValue;
 
-use crate::agentid::{self, AgentIdClient};
+use crate::neutronid::{self, NeutronIdClient};
 
 use super::json::{json_value_to_lua, lua_table_to_json};
 
-struct AgentIdHandle {
-    client: AgentIdClient,
+struct NeutronIdHandle {
+    client: NeutronIdClient,
 }
 
 fn runtime(error: impl std::fmt::Display) -> mlua::Error {
@@ -24,13 +24,13 @@ fn opt_string(opts: &Table, field: &str) -> mlua::Result<Option<String>> {
     opts.get(field)
 }
 
-pub fn register_agentid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
-    let agentid = lua.create_table()?;
+pub fn register_neutronid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
+    let neutronid = lua.create_table()?;
 
-    agentid.set(
+    neutronid.set(
         "keygen",
         lua.create_function(|lua, ()| {
-            let kp = agentid::keygen();
+            let kp = neutronid::keygen();
             let out = lua.create_table()?;
             out.set("private_key", kp.private_key)?;
             out.set("public_key", kp.public_key)?;
@@ -38,31 +38,31 @@ pub fn register_agentid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
         })?,
     )?;
 
-    agentid.set(
+    neutronid.set(
         "sign",
         lua.create_function(|_, (private_key, statement): (String, String)| {
-            agentid::sign_statement(&private_key, &statement).map_err(runtime)
+            neutronid::sign_statement(&private_key, &statement).map_err(runtime)
         })?,
     )?;
 
-    agentid.set(
+    neutronid.set(
         "token_statement",
         lua.create_function(|_, (did, exp): (String, Option<i64>)| {
-            Ok(agentid::token_statement(
+            Ok(neutronid::token_statement(
                 &did,
-                exp.unwrap_or_else(|| agentid::now_secs() + agentid::STATEMENT_TTL_SECS),
+                exp.unwrap_or_else(|| neutronid::now_secs() + neutronid::STATEMENT_TTL_SECS),
             ))
         })?,
     )?;
 
-    agentid.set(
+    neutronid.set(
         "card_jws",
         lua.create_function(
             |lua, (card_json, kid, private_key): (String, String, String)| {
                 let card: serde_json::Value = serde_json::from_str(&card_json)
                     .map_err(|e| mlua::Error::runtime(format!("card is not JSON: {e}")))?;
                 let (protected, signature) =
-                    agentid::card_jws(&card, &kid, &private_key).map_err(mlua::Error::runtime)?;
+                    neutronid::card_jws(&card, &kid, &private_key).map_err(mlua::Error::runtime)?;
                 let out = lua.create_table()?;
                 out.set("protected", protected)?;
                 out.set("signature", signature)?;
@@ -80,7 +80,7 @@ pub fn register_agentid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
             None => std::env::var("ASSAY_ENGINE_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string()),
         };
-        let mut client = AgentIdClient::new(url).with_http_client(http.clone());
+        let mut client = NeutronIdClient::new(url).with_http_client(http.clone());
         if let Some(opts) = opts.as_ref() {
             if let Some(publisher) = opt_string(opts, "publisher_url")? {
                 client = client.with_publisher_url(publisher);
@@ -92,15 +92,15 @@ pub fn register_agentid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> {
                 client = client.with_session_cookie(sid);
             }
         }
-        lua.create_userdata(AgentIdHandle { client })
+        lua.create_userdata(NeutronIdHandle { client })
     })?;
-    agentid.set("client", client_fn)?;
+    neutronid.set("client", client_fn)?;
 
-    lua.globals().set("agentid", agentid)?;
+    lua.globals().set("neutronid", neutronid)?;
     Ok(())
 }
 
-impl UserData for AgentIdHandle {
+impl UserData for NeutronIdHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         add_blueprint_instance_methods(methods);
         add_service_methods(methods);
@@ -108,7 +108,7 @@ impl UserData for AgentIdHandle {
     }
 }
 
-fn add_blueprint_instance_methods<M: UserDataMethods<AgentIdHandle>>(methods: &mut M) {
+fn add_blueprint_instance_methods<M: UserDataMethods<NeutronIdHandle>>(methods: &mut M) {
     methods.add_async_method("create_blueprint", |lua, this, body: Table| {
         let client = this.client.clone();
         async move {
@@ -160,7 +160,7 @@ fn add_blueprint_instance_methods<M: UserDataMethods<AgentIdHandle>>(methods: &m
     });
 }
 
-fn add_service_methods<M: UserDataMethods<AgentIdHandle>>(methods: &mut M) {
+fn add_service_methods<M: UserDataMethods<NeutronIdHandle>>(methods: &mut M) {
     methods.add_async_method(
         "install_service",
         |lua, this, (tenant, slug, opts): (String, String, Option<Table>)| {
@@ -213,7 +213,7 @@ fn add_service_methods<M: UserDataMethods<AgentIdHandle>>(methods: &mut M) {
     });
 }
 
-fn add_proof_methods<M: UserDataMethods<AgentIdHandle>>(methods: &mut M) {
+fn add_proof_methods<M: UserDataMethods<NeutronIdHandle>>(methods: &mut M) {
     methods.add_async_method(
         "exchange_token",
         |lua, this, (did, privkey): (String, String)| {
@@ -261,22 +261,25 @@ mod tests {
     #[test]
     fn sync_surface_keygen_sign_and_statements() {
         let lua = Lua::new();
-        register_agentid(&lua, reqwest::Client::new()).unwrap();
-        let kp: Table = lua.load("return agentid.keygen()").eval().unwrap();
+        register_neutronid(&lua, reqwest::Client::new()).unwrap();
+        let kp: Table = lua.load("return neutronid.keygen()").eval().unwrap();
         let pubkey: String = kp.get("public_key").unwrap();
         assert_eq!(pubkey.len(), 43);
         let stmt: String = lua
-            .load("return agentid.token_statement('did:x', 42)")
+            .load("return neutronid.token_statement('did:x', 42)")
             .eval()
             .unwrap();
-        assert_eq!(stmt, "agentid-token-exchange/v1\ndid:x\n42");
+        assert_eq!(stmt, "neutronid-token-exchange/v1\ndid:x\n42");
         let privkey: String = kp.get("private_key").unwrap();
         lua.globals().set("priv", privkey).unwrap();
         lua.globals().set("stmt", stmt).unwrap();
-        let sig: String = lua.load("return agentid.sign(priv, stmt)").eval().unwrap();
+        let sig: String = lua
+            .load("return neutronid.sign(priv, stmt)")
+            .eval()
+            .unwrap();
         assert_eq!(sig.len(), 86);
         let _: Value = lua
-            .load("return agentid.client({ url = 'http://127.0.0.1:9', token = 't' })")
+            .load("return neutronid.client({ url = 'http://127.0.0.1:9', token = 't' })")
             .eval()
             .unwrap();
     }
@@ -284,10 +287,10 @@ mod tests {
     #[test]
     fn client_handle_exposes_async_methods() {
         let lua = Lua::new();
-        register_agentid(&lua, reqwest::Client::new()).unwrap();
+        register_neutronid(&lua, reqwest::Client::new()).unwrap();
         let kind: String = lua
             .load(
-                "local c = agentid.client({ url = 'http://127.0.0.1:9' }) \
+                "local c = neutronid.client({ url = 'http://127.0.0.1:9' }) \
                  return type(c.list_blueprints) .. ',' .. type(c.sign_card)",
             )
             .eval()

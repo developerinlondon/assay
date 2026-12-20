@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use crate::cli;
 use crate::cli::args::{
-    AgentCommands, AgentIdCommands, CliEngineOpts, NamespaceCommands, QueueCommands,
+    AgentCommands, CliEngineOpts, NamespaceCommands, NeutronIdCommands, QueueCommands,
     ScheduleCommands, WorkerCommands, WorkflowCommands,
 };
 
@@ -122,24 +122,24 @@ pub(crate) async fn namespace(global: CliEngineOpts, command: NamespaceCommands)
     }
 }
 
-pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> ExitCode {
+pub(crate) async fn neutronid(global: CliEngineOpts, command: NeutronIdCommands) -> ExitCode {
     let opts = match cli::GlobalOpts::resolve(global.as_flags()) {
         Ok(o) => o,
         Err(code) => return code,
     };
     match command {
-        AgentIdCommands::Keygen { out } => cli::agentid::keygen(out.as_deref()),
-        AgentIdCommands::BlueprintCreate { body } => {
-            cli::agentid::blueprint_create(&opts, &body).await
+        NeutronIdCommands::Keygen { out } => cli::neutronid::keygen(out.as_deref()),
+        NeutronIdCommands::BlueprintCreate { body } => {
+            cli::neutronid::blueprint_create(&opts, &body).await
         }
-        AgentIdCommands::BlueprintList => cli::agentid::blueprint_list(&opts).await,
-        AgentIdCommands::Register {
+        NeutronIdCommands::BlueprintList => cli::neutronid::blueprint_list(&opts).await,
+        NeutronIdCommands::Register {
             blueprint_id,
             name,
             public_key,
             out,
         } => {
-            cli::agentid::stamp(
+            cli::neutronid::stamp(
                 &opts,
                 &blueprint_id,
                 &name,
@@ -148,19 +148,19 @@ pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> 
             )
             .await
         }
-        AgentIdCommands::InstanceList => cli::agentid::instance_list(&opts).await,
-        AgentIdCommands::Token { did, key, key_file } => {
-            cli::agentid::token(&opts, &did, key.as_deref(), key_file.as_deref()).await
+        NeutronIdCommands::InstanceList => cli::neutronid::instance_list(&opts).await,
+        NeutronIdCommands::Token { did, key, key_file } => {
+            cli::neutronid::token(&opts, &did, key.as_deref(), key_file.as_deref()).await
         }
-        AgentIdCommands::Did { tenant, slug } => cli::agentid::did(&opts, &tenant, &slug).await,
-        AgentIdCommands::SignCard {
+        NeutronIdCommands::Did { tenant, slug } => cli::neutronid::did(&opts, &tenant, &slug).await,
+        NeutronIdCommands::SignCard {
             did,
             key,
             key_file,
             tenant,
             slug,
         } => {
-            cli::agentid::sign_card(
+            cli::neutronid::sign_card(
                 &opts,
                 &did,
                 key.as_deref(),
@@ -170,14 +170,14 @@ pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> 
             )
             .await
         }
-        AgentIdCommands::Install {
+        NeutronIdCommands::Install {
             tenant,
             slug,
             plan,
             limits,
             billing_ref,
         } => {
-            cli::agentid::install(
+            cli::neutronid::install(
                 &opts,
                 &tenant,
                 &slug,
@@ -187,7 +187,7 @@ pub(crate) async fn agentid(global: CliEngineOpts, command: AgentIdCommands) -> 
             )
             .await
         }
-        AgentIdCommands::Subscriptions => cli::agentid::subscriptions(&opts).await,
+        NeutronIdCommands::Subscriptions => cli::neutronid::subscriptions(&opts).await,
     }
 }
 
@@ -220,7 +220,7 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
             ttl,
             service_did,
             endpoint,
-            agentid_engine,
+            neutronid_engine,
             publisher_url,
         } => {
             let result = async {
@@ -236,7 +236,7 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
                 );
                 let target = |key| kasm::Target {
                     service_did,
-                    engine_url: agentid_engine,
+                    engine_url: neutronid_engine,
                     publisher_url,
                     endpoint,
                     key,
@@ -291,13 +291,13 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
             action,
             name,
             did,
-            agentid_engine,
+            neutronid_engine,
             publisher_url,
             key_dir,
         } => {
             use assay::agent_tools::enrol;
             let env = enrol::Env {
-                engine_url: agentid_engine,
+                engine_url: neutronid_engine,
                 publisher_url,
                 key_dir: key_dir
                     .map(|d| assay::agent_tools::apply::expand_home(&d))
@@ -349,7 +349,7 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
             handover_timeout,
             command,
         } => {
-            let args = cli::agentid::ServeArgs {
+            let args = cli::neutronid::ServeArgs {
                 listen,
                 secret_file,
                 key_file,
@@ -368,7 +368,7 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
                 handover_timeout,
                 command,
             };
-            cli::agentid::serve(&opts, args).await
+            cli::neutronid::serve(&opts, args).await
         }
         AgentCommands::Send {
             key_file,
@@ -383,7 +383,7 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
             publisher,
             state_dir,
         } => {
-            let args = cli::agentid::SendCliArgs {
+            let args = cli::neutronid::SendCliArgs {
                 key_file,
                 did,
                 to,
@@ -396,7 +396,7 @@ pub(crate) async fn agent(global: CliEngineOpts, command: AgentCommands) -> Exit
                 publisher,
                 state_dir,
             };
-            cli::agentid::send(&opts, args).await
+            cli::neutronid::send(&opts, args).await
         }
     }
 }

@@ -11,8 +11,8 @@ mod tool_mode;
 use std::process::ExitCode;
 use std::time::Duration;
 
-pub(crate) use assay::agentid;
 use assay::install;
+pub(crate) use assay::neutronid;
 use clap::Parser;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -155,8 +155,8 @@ async fn dispatch_command(
         Some(Commands::Namespace { global, command }) => {
             cli::dispatch::namespace(global, command).await
         }
-        Some(Commands::AgentId { global, command }) => {
-            cli::dispatch::agentid(global, command).await
+        Some(Commands::NeutronId { global, command }) => {
+            cli::dispatch::neutronid(global, command).await
         }
         Some(Commands::Agent { global, command }) => cli::dispatch::agent(global, *command).await,
         Some(Commands::Worker { global, command }) => cli::dispatch::worker(global, command).await,

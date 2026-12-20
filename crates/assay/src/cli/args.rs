@@ -122,11 +122,11 @@ pub(crate) enum Commands {
         command: Box<AgentCommands>,
     },
     /// Manage NeutronID agent blueprints, instances and subscriptions
-    AgentId {
+    NeutronId {
         #[command(flatten)]
         global: CliEngineOpts,
         #[command(subcommand)]
-        command: AgentIdCommands,
+        command: NeutronIdCommands,
     },
     /// Inspect workers registered with the engine
     Worker {
@@ -376,7 +376,7 @@ pub(crate) enum AgentCommands {
             env = "AGENTID_ENGINE",
             default_value = "https://auth.neutronid.ai"
         )]
-        agentid_engine: String,
+        neutronid_engine: String,
         #[arg(
             long,
             env = "AGENTID_PUBLISHER",
@@ -434,7 +434,7 @@ pub(crate) enum AgentCommands {
             env = "AGENTID_ENGINE_URL",
             default_value = "https://auth.neutronid.ai"
         )]
-        agentid_engine: String,
+        neutronid_engine: String,
         #[arg(
             long,
             env = "AGENTID_PUBLISHER_URL",
@@ -579,7 +579,7 @@ pub(crate) enum AgentCommands {
 }
 
 #[derive(Subcommand, Debug)]
-pub(crate) enum AgentIdCommands {
+pub(crate) enum NeutronIdCommands {
     Keygen {
         #[arg(long)]
         out: Option<String>,
