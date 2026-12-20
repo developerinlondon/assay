@@ -1,6 +1,6 @@
 [package]
 name = "assay-engine"
-version = "0.7.20"
+version = "0.8.0"
 categories = ["asynchronous", "database", "web-programming::http-server"]
 edition = "2024"
 keywords = ["workflow", "auth", "oidc", "zanzibar", "postgres"]

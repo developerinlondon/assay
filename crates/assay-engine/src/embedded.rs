@@ -78,6 +78,14 @@ pub struct EmbeddedEngine {
 
     /// `assay-engine` crate version.
     pub engine_version: &'static str,
+
+    /// Composed auth context, when the auth module is enabled.
+    /// Lets a composition root build module contexts (e.g. mail)
+    /// that authenticate principals without owning the auth store.
+    pub auth_ctx: Option<assay_auth::AuthCtx>,
+
+    /// Event bus shared with the engine's modules.
+    pub event_bus: Arc<dyn EngineEventBus>,
 }
 
 /// Backend-typed pool. Engine's internal code paths are backend-
@@ -376,7 +384,7 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
     let state = EngineState {
         workflow: workflow_ctx,
         dashboard: dashboard_ctx,
-        auth: auth_ctx,
+        auth: auth_ctx.clone(),
         #[cfg(feature = "vault")]
         vault: vault_ctx,
         #[cfg(feature = "mail")]
@@ -397,6 +405,8 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
         instance_id,
         modules,
         engine_version: env!("CARGO_PKG_VERSION"),
+        auth_ctx,
+        event_bus: Arc::clone(&bus),
     })
 }
 
