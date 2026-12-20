@@ -227,18 +227,7 @@ async fn prepare_target(target: &sqlx::PgPool, modules: &[String]) -> Result<()>
     if modules.iter().any(|m| m == "vault") {
         prepare_vault(target).await?;
     }
-    #[cfg(feature = "mail")]
-    if modules.iter().any(|m| m == "mail") {
-        prepare_mail(target).await?;
-    }
     Ok(())
-}
-
-#[cfg(feature = "mail")]
-async fn prepare_mail(target: &sqlx::PgPool) -> Result<()> {
-    assay_mail::schema::migrate_postgres(target)
-        .await
-        .context("mail schema migrate")
 }
 
 #[cfg(feature = "vault")]

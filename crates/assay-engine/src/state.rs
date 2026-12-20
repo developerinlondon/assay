@@ -12,8 +12,6 @@ use std::sync::Arc;
 
 use assay_auth::AuthCtx;
 use assay_dashboard::DashboardCtx;
-#[cfg(feature = "mail")]
-use assay_mail::MailCtx;
 #[cfg(feature = "vault")]
 use assay_vault::VaultCtx;
 use assay_workflow::{WorkflowCtx, WorkflowStore};
@@ -36,11 +34,6 @@ pub struct EngineState<S: WorkflowStore> {
     /// share / sealing / dynamic creds / BW-compat all hang off this.
     #[cfg(feature = "vault")]
     pub vault: Option<VaultCtx>,
-    /// Composed mail context — present iff the `mail` Cargo feature is on,
-    /// the runtime `engine.modules` row for `mail` is TRUE, and auth is
-    /// composed (mail needs principal identities).
-    #[cfg(feature = "mail")]
-    pub mail: Option<MailCtx>,
     /// Admin API keys for the `/admin/*` HTTP surface — checked by
     /// auth handlers via `axum::extract::FromRef<EngineState<S>>` so
     /// the same value flows from `engine.toml` through to per-request
@@ -101,16 +94,5 @@ impl<S: WorkflowStore> axum::extract::FromRef<EngineState<S>> for VaultCtx {
         s.vault
             .clone()
             .expect("vault router mounted without a VaultCtx — engine boot bug")
-    }
-}
-
-#[cfg(feature = "mail")]
-impl<S: WorkflowStore> axum::extract::FromRef<EngineState<S>> for MailCtx {
-    /// Panics when the mail router is mounted without a MailCtx — the
-    /// router is only mounted when `state.mail.is_some()`.
-    fn from_ref(s: &EngineState<S>) -> Self {
-        s.mail
-            .clone()
-            .expect("mail router mounted without a MailCtx — engine boot bug")
     }
 }

@@ -94,36 +94,15 @@ pub async fn purge_account_by_email(
     use assay_auth::console::routes::deletion::account::{purge_account_now, purge_scope};
     let boot = init::EngineBoot::run(cfg).await?;
     let mail_on = boot.modules().iter().any(|m| m == "mail");
-    #[cfg(not(feature = "mail"))]
     anyhow::ensure!(
         !mail_on,
-        "the mail module is enabled but this build lacks it; its data would be left behind"
+        "the mail module is enabled in this deployment's database but this build no longer ships it; its data would be left behind"
     );
     let ctx = match boot {
         #[cfg(feature = "backend-postgres")]
-        init::EngineBoot::Postgres(b) => {
-            let ctx = build_auth_ctx_pg(cfg, &b.pool).await?;
-            #[cfg(feature = "mail")]
-            if mail_on {
-                assay_mail::api::delete::register_removal_hook(
-                    &ctx,
-                    std::sync::Arc::new(assay_mail::store::PostgresMailStore::new(b.pool.clone())),
-                );
-            }
-            ctx
-        }
+        init::EngineBoot::Postgres(b) => build_auth_ctx_pg(cfg, &b.pool).await?,
         #[cfg(feature = "backend-sqlite")]
-        init::EngineBoot::Sqlite(b) => {
-            let ctx = build_auth_ctx_sqlite(cfg, &b.pool).await?;
-            #[cfg(feature = "mail")]
-            if mail_on {
-                assay_mail::api::delete::register_removal_hook(
-                    &ctx,
-                    std::sync::Arc::new(assay_mail::store::SqliteMailStore::new(b.pool.clone())),
-                );
-            }
-            ctx
-        }
+        init::EngineBoot::Sqlite(b) => build_auth_ctx_sqlite(cfg, &b.pool).await?,
     };
     let Some(user) = ctx.users.get_user_by_email(email).await? else {
         return Ok(None);

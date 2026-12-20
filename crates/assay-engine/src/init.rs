@@ -52,7 +52,7 @@ pub struct BuiltinModule {
 /// auth migrations on upgrade. Local dev flips this via
 /// `EngineConfig.auto_enable_modules = ["auth"]`.
 pub fn builtin_modules() -> Vec<BuiltinModule> {
-    #[cfg_attr(not(any(feature = "vault", feature = "mail")), allow(unused_mut))]
+    #[cfg_attr(not(feature = "vault"), allow(unused_mut))]
     let mut mods = vec![
         BuiltinModule {
             name: "workflow",
@@ -75,14 +75,6 @@ pub fn builtin_modules() -> Vec<BuiltinModule> {
         name: "vault",
         version: env!("CARGO_PKG_VERSION"),
         default_enabled: true,
-    });
-    // Mail module. Opt-in: a new schema should not appear on upgrade unless
-    // the operator asks for it (`auto_enable_modules = ["mail"]`).
-    #[cfg(feature = "mail")]
-    mods.push(BuiltinModule {
-        name: "mail",
-        version: env!("CARGO_PKG_VERSION"),
-        default_enabled: false,
     });
     mods
 }
@@ -259,13 +251,6 @@ async fn pg_boot(url: &str, auto_enable: &[String]) -> anyhow::Result<PgBoot> {
             .map_err(|e| anyhow::anyhow!("vault tables (pg): {e}"))?;
     }
 
-    #[cfg(feature = "mail")]
-    if modules.iter().any(|m| m == "mail") {
-        assay_mail::schema::migrate_postgres(&pool)
-            .await
-            .map_err(|e| anyhow::anyhow!("mail schema migrate (pg): {e}"))?;
-    }
-
     let bus: Arc<dyn EngineEventBus> = Arc::new(
         PgEngineEventBus::new(pool.clone(), url)
             .await
@@ -416,13 +401,6 @@ async fn sqlite_boot(data_dir: &str, auto_enable: &[String]) -> anyhow::Result<S
             .map_err(|e| anyhow::anyhow!("vault tables (sqlite): {e}"))?;
     }
 
-    #[cfg(feature = "mail")]
-    if modules.iter().any(|m| m == "mail") {
-        assay_mail::schema::migrate_sqlite(&pool)
-            .await
-            .map_err(|e| anyhow::anyhow!("mail schema migrate (sqlite): {e}"))?;
-    }
-
     let bus: Arc<dyn EngineEventBus> = Arc::new(
         SqliteEngineEventBus::new(pool.clone())
             .await
@@ -497,8 +475,6 @@ pub(crate) const SQLITE_MODULE_DBS: &[&str] = &[
     "auth",
     #[cfg(feature = "vault")]
     "vault",
-    #[cfg(feature = "mail")]
-    "mail",
 ];
 
 #[cfg(feature = "backend-sqlite")]

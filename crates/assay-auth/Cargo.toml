@@ -102,8 +102,7 @@ sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "any"], optional =
 # which `RequestBuilder::form` provides only when the `form` feature is on).
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
 
-# Outbound webhooks (SSRF guard, sealed secrets, Standard Webhooks signing),
-# shared with assay-mail.
+# Outbound webhooks (SSRF guard, sealed secrets, Standard Webhooks signing).
 aes-gcm-siv = "0.11"
 hmac = "0.12"
 

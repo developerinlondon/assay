@@ -83,13 +83,13 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
-        name: messages postgres tests
+        name: postgres store tests
         runInContainer: true
         image: rust:1.97.1
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
-            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth && ! sh scripts/ci-rust.sh has assay-engine; then echo 'assay-mail, assay-auth and assay-engine not affected: skipped'; exit 0; fi
+            if ! sh scripts/ci-rust.sh has assay-auth && ! sh scripts/ci-rust.sh has assay-engine; then echo 'assay-auth and assay-engine not affected: skipped'; exit 0; fi
             export DEBIAN_FRONTEND=noninteractive
             . /etc/os-release
             curl -fsSo /etc/apt/trusted.gpg.d/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -101,7 +101,6 @@ jobs:
             su postgres -c "$bin/initdb -D /tmp/pg/data --auth=trust" >/dev/null
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
-            cargo test --locked -p assay-mail --test store_pg --test files_pg
             cargo test --locked -p assay-engine --test store_migrate_pg
             # assay-auth's Postgres tests reset the shared auth schema, so they
             # run one at a time, and a test that skipped instead of reaching
@@ -211,13 +210,13 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
-        name: messages postgres tests
+        name: postgres store tests
         runInContainer: true
         image: rust:1.97.1
         interpreter: !DefaultInterpreter
           commands: |
             set -eu
-            if ! sh scripts/ci-rust.sh has assay-mail && ! sh scripts/ci-rust.sh has assay-auth && ! sh scripts/ci-rust.sh has assay-engine; then echo 'assay-mail, assay-auth and assay-engine not affected: skipped'; exit 0; fi
+            if ! sh scripts/ci-rust.sh has assay-auth && ! sh scripts/ci-rust.sh has assay-engine; then echo 'assay-auth and assay-engine not affected: skipped'; exit 0; fi
             export DEBIAN_FRONTEND=noninteractive
             . /etc/os-release
             curl -fsSo /etc/apt/trusted.gpg.d/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
@@ -229,7 +228,6 @@ jobs:
             su postgres -c "$bin/initdb -D /tmp/pg/data --auth=trust" >/dev/null
             su postgres -c "$bin/pg_ctl -D /tmp/pg/data -o '-k /tmp/pg -h 127.0.0.1' -l /tmp/pg/log -w start"
             export TEST_DATABASE_URL=postgres://postgres@@127.0.0.1:5432/postgres
-            cargo test --locked -p assay-mail --test store_pg --test files_pg
             cargo test --locked -p assay-engine --test store_migrate_pg
             # assay-auth's Postgres tests reset the shared auth schema, so they
             # run one at a time, and a test that skipped instead of reaching
@@ -270,29 +268,6 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             sh scripts/sigv4-live-minio.sh
-        useTTY: false
-        condition: SUCCESSFUL
-    triggers:
-      - !PullRequestUpdateTrigger {}
-    retryCondition: never
-    maxRetries: 0
-    retryDelay: 30
-    timeout: 3600
-  - name: files-live
-    steps:
-      - !CheckoutStep
-        name: checkout
-        cloneCredential: !DefaultCredential {}
-        withLfs: false
-        withSubmodules: false
-        condition: SUCCESSFUL
-      - !CommandStep
-        name: files S3 round-trip and probe
-        runInContainer: true
-        image: rust:1.97.1
-        interpreter: !DefaultInterpreter
-          commands: |
-            sh scripts/files-live-minio.sh
         useTTY: false
         condition: SUCCESSFUL
     triggers:
