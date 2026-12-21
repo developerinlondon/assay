@@ -42,7 +42,7 @@ pub const OFFLINE_ACCESS: &str = "offline_access";
 
 #[derive(Clone, Debug)]
 pub struct McpConfig {
-    /// Canonical URI of the protected MCP resource, e.g. `https://neutronid.ai/mcp`.
+    /// Canonical URI of the protected MCP resource, e.g. `https://identity.example.test/mcp`.
     pub resource: String,
     pub resource_name: Option<String>,
     pub scopes: Vec<String>,
@@ -411,33 +411,36 @@ mod tests {
     #[test]
     fn canonical_resource_normalises_case_and_bare_origin_slash() {
         assert_eq!(
-            canonical_resource("HTTPS://NeutronID.ai/mcp").as_deref(),
-            Some("https://neutronid.ai/mcp")
+            canonical_resource("HTTPS://Identity.Example.Test/mcp").as_deref(),
+            Some("https://identity.example.test/mcp")
         );
         assert_eq!(
-            canonical_resource("https://neutronid.ai/").as_deref(),
-            Some("https://neutronid.ai")
+            canonical_resource("https://identity.example.test/").as_deref(),
+            Some("https://identity.example.test")
         );
-        assert_eq!(canonical_resource("https://neutronid.ai/mcp#x"), None);
-        assert_eq!(canonical_resource("neutronid.ai/mcp"), None);
+        assert_eq!(
+            canonical_resource("https://identity.example.test/mcp#x"),
+            None
+        );
+        assert_eq!(canonical_resource("identity.example.test/mcp"), None);
     }
 
     #[test]
     fn resource_match_rejects_other_paths_and_hosts() {
         let p = McpProvider::new(
-            McpConfig::new("https://neutronid.ai/mcp"),
+            McpConfig::new("https://identity.example.test/mcp"),
             Arc::new(NoStore),
         );
-        assert!(p.is_resource("https://NEUTRONID.ai/mcp"));
-        assert!(!p.is_resource("https://neutronid.ai/mcp/"));
-        assert!(!p.is_resource("https://neutronid.ai/other"));
+        assert!(p.is_resource("https://IDENTITY.EXAMPLE.TEST/mcp"));
+        assert!(!p.is_resource("https://identity.example.test/mcp/"));
+        assert!(!p.is_resource("https://identity.example.test/other"));
         assert!(!p.is_resource("https://evil.example/mcp"));
     }
 
     #[test]
     fn client_key_trusts_only_the_configured_header_and_groups_ipv6_by_64() {
         let mut p = McpProvider::new(
-            McpConfig::new("https://neutronid.ai/mcp"),
+            McpConfig::new("https://identity.example.test/mcp"),
             Arc::new(NoStore),
         );
         let mut h = HeaderMap::new();
@@ -460,7 +463,7 @@ mod tests {
     #[test]
     fn forwarded_list_uses_the_entry_the_trusted_proxy_appended() {
         let mut p = McpProvider::new(
-            McpConfig::new("https://neutronid.ai/mcp"),
+            McpConfig::new("https://identity.example.test/mcp"),
             Arc::new(NoStore),
         );
         p.config.client_ip_header = Some("x-forwarded-for".to_string());
@@ -474,7 +477,7 @@ mod tests {
     #[test]
     fn a_forged_earlier_header_line_is_ignored() {
         let mut p = McpProvider::new(
-            McpConfig::new("https://neutronid.ai/mcp"),
+            McpConfig::new("https://identity.example.test/mcp"),
             Arc::new(NoStore),
         );
         p.config.client_ip_header = Some("x-forwarded-for".to_string());
@@ -491,7 +494,7 @@ mod tests {
     #[test]
     fn ipv4_mapped_peers_key_by_their_ipv4_address() {
         let p = McpProvider::new(
-            McpConfig::new("https://neutronid.ai/mcp"),
+            McpConfig::new("https://identity.example.test/mcp"),
             Arc::new(NoStore),
         );
         let h = HeaderMap::new();

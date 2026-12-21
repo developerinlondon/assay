@@ -39,6 +39,8 @@ macro_rules! delete_founder_tenant {
     };
 }
 
+mod identity;
+pub use identity::{configure_did_host, did_host, is_legacy_did, try_did_host};
 pub mod lifecycle;
 pub mod schema_v33;
 pub mod types;

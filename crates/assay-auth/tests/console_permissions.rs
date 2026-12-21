@@ -1023,7 +1023,7 @@ async fn the_service_did_comes_from_the_tenants_active_subscription() {
                 subscriber_tenant_id: OWNER.to_string(),
                 service_tenant_id: "usr_svc".to_string(),
                 service_slug: slug.to_string(),
-                service_did: format!("did:web:neutronid.ai:usr_svc:{slug}"),
+                service_did: format!("did:web:identity.example.test:usr_svc:{slug}"),
                 plan: "standard".to_string(),
                 limits: json!({}),
                 status: status.to_string(),
@@ -1046,7 +1046,7 @@ async fn the_service_did_comes_from_the_tenants_active_subscription() {
             .unwrap()["service_did"]
             .clone()
     };
-    assert_eq!(did("peg"), "did:web:neutronid.ai:usr_svc:peg");
+    assert_eq!(did("peg"), "did:web:identity.example.test:usr_svc:peg");
     assert_eq!(
         did("openbao"),
         Value::Null,

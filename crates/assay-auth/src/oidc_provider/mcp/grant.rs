@@ -633,7 +633,7 @@ mod tests {
 
     fn provider() -> McpProvider {
         McpProvider::new(
-            McpConfig::new("https://neutronid.ai/mcp"),
+            McpConfig::new("https://identity.example.test/mcp"),
             Arc::new(crate::oidc_provider::mcp::tests::NoStore),
         )
     }
@@ -675,7 +675,7 @@ mod tests {
             tenant_id: "usr_t".into(),
             slug: "s".into(),
             display_name: "A".into(),
-            did: "did:web:neutronid.ai:usr_t:s".into(),
+            did: "did:web:identity.example.test:usr_t:s".into(),
             public_key: String::new(),
             status: "active".into(),
             card_signature: None,
@@ -707,8 +707,8 @@ mod tests {
 
     fn jwt() -> crate::jwt::JwtConfig {
         let cfg = crate::jwt::JwtConfig::new(
-            "https://auth.neutronid.ai/auth".to_string(),
-            vec!["https://auth.neutronid.ai/auth".to_string()],
+            "https://auth.identity.example.test/auth".to_string(),
+            vec!["https://auth.identity.example.test/auth".to_string()],
         );
         cfg.set_active(
             crate::jwt::generate_ephemeral_ed25519("k").unwrap(),
@@ -720,7 +720,7 @@ mod tests {
     fn claims(aud: &str, sub: &str, token_use: &str) -> McpAccessClaims {
         let now = now_secs() as i64;
         McpAccessClaims {
-            iss: "https://auth.neutronid.ai/auth".to_string(),
+            iss: "https://auth.identity.example.test/auth".to_string(),
             sub: sub.to_string(),
             aud: aud.to_string(),
             client_id: "c".to_string(),
@@ -738,26 +738,32 @@ mod tests {
     #[test]
     fn verifier_accepts_only_tokens_for_this_resource() {
         let j = jwt();
-        let did = "did:web:neutronid.ai:usr_a:abc";
+        let did = "did:web:identity.example.test:usr_a:abc";
         let good = j
-            .issue(&claims("https://neutronid.ai/mcp", did, "access"))
+            .issue(&claims("https://identity.example.test/mcp", did, "access"))
             .unwrap();
-        assert!(verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &good).is_ok());
+        assert!(verify_mcp_access_token(&j, "https://identity.example.test/mcp", &good).is_ok());
 
         let other_aud = j
             .issue(&claims("https://other.example/mcp", did, "access"))
             .unwrap();
         assert_eq!(
-            verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &other_aud),
+            verify_mcp_access_token(&j, "https://identity.example.test/mcp", &other_aud),
             Err("token audience is not this resource")
         );
         let user_sub = j
-            .issue(&claims("https://neutronid.ai/mcp", "usr_a", "access"))
+            .issue(&claims(
+                "https://identity.example.test/mcp",
+                "usr_a",
+                "access",
+            ))
             .unwrap();
-        assert!(verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &user_sub).is_err());
+        assert!(
+            verify_mcp_access_token(&j, "https://identity.example.test/mcp", &user_sub).is_err()
+        );
         let id_use = j
-            .issue(&claims("https://neutronid.ai/mcp", did, "id"))
+            .issue(&claims("https://identity.example.test/mcp", did, "id"))
             .unwrap();
-        assert!(verify_mcp_access_token(&j, "https://neutronid.ai/mcp", &id_use).is_err());
+        assert!(verify_mcp_access_token(&j, "https://identity.example.test/mcp", &id_use).is_err());
     }
 }

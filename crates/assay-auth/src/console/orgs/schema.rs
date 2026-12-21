@@ -3,7 +3,7 @@
 //! user's. Existing tenants are backfilled once: a tenants row per account
 //! and per tenant id in use, and an explicit owner row for each founder.
 
-use crate::store::types::AGENT_DID_DOMAIN;
+use crate::store::did_host;
 
 pub(crate) const ORGS_VERSION: i32 = 28;
 
@@ -35,13 +35,13 @@ pub(crate) const SQLITE_DDL_ORGS_COLUMNS: &[(&str, &str)] = &[
 ];
 
 pub fn org_did(tenant_id: &str) -> String {
-    format!("did:web:{AGENT_DID_DOMAIN}:{tenant_id}")
+    format!("did:web:{}:{tenant_id}", did_host())
 }
 
 /// The once-only backfill. `local_part` is the backend's expression for
 /// the part of `u.email` before the `@`.
 fn backfill(local_part: &str) -> [String; 4] {
-    let did = format!("'did:web:{AGENT_DID_DOMAIN}:' || tenant_id");
+    let did = format!("'did:web:{}:' || tenant_id", did_host());
     [
         format!(
             "INSERT INTO auth.tenants (tenant_id, name, created_at)

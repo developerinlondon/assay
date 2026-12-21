@@ -969,12 +969,12 @@ fn with_signup(
     };
     #[cfg(not(feature = "auth-recovery"))]
     let mailer = None;
-    let url = cfg
-        .auth
-        .signup
-        .url
-        .clone()
-        .unwrap_or_else(|| "https://neutronid.ai/signup".to_string());
+    let url = match &cfg.auth.signup.url {
+        Some(url) => url.clone(),
+        None => url::Url::parse(&cfg.server.public_url)?
+            .join("/signup")?
+            .into(),
+    };
     let services = cfg
         .auth
         .signup

@@ -8,9 +8,9 @@ use axum::http::{HeaderMap, header};
 use axum::response::Response;
 
 use crate::AuthCtx;
-use crate::agent_identity::AGENT_DID_DOMAIN;
 use crate::gate::{CallerSource, extract_caller};
 use crate::state::AdminApiKeys;
+use crate::store::did_host;
 #[cfg(feature = "auth-zanzibar")]
 use crate::zanzibar::SubjectRef;
 
@@ -69,11 +69,11 @@ pub enum CallerError {
     Internal(anyhow::Error),
 }
 
-/// Split `did:web:neutronid.ai:<tenant>:<slug>` into `(tenant, slug)`.
+/// Split `did:web:<host>:<tenant>:<slug>` into `(tenant, slug)`.
 pub fn parse_did(did: &str) -> Option<(&str, &str)> {
     let rest = did
         .strip_prefix("did:web:")?
-        .strip_prefix(AGENT_DID_DOMAIN)?
+        .strip_prefix(did_host())?
         .strip_prefix(':')?;
     let (tenant, slug) = rest.split_once(':')?;
     (!tenant.is_empty() && !slug.is_empty() && !slug.contains(':')).then_some((tenant, slug))
@@ -309,11 +309,11 @@ mod tests {
     #[test]
     fn parses_only_two_segment_agentid_dids() {
         assert_eq!(
-            parse_did("did:web:neutronid.ai:usr_a:k7x2q9m4t8zz"),
+            parse_did("did:web:identity.example.test:usr_a:k7x2q9m4t8zz"),
             Some(("usr_a", "k7x2q9m4t8zz"))
         );
-        assert_eq!(parse_did("did:web:neutronid.ai:usr_a"), None);
-        assert_eq!(parse_did("did:web:neutronid.ai:usr_a:b:c"), None);
+        assert_eq!(parse_did("did:web:identity.example.test:usr_a"), None);
+        assert_eq!(parse_did("did:web:identity.example.test:usr_a:b:c"), None);
         assert_eq!(parse_did("did:web:evil.example:usr_a:slug"), None);
         assert_eq!(parse_did("usr_a"), None);
     }
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn humans_are_user_subjects_and_agents_are_did_subjects() {
         let human = Principal {
-            did: "did:web:neutronid.ai:usr_a:h1".into(),
+            did: "did:web:identity.example.test:usr_a:h1".into(),
             tenant_id: "usr_a".into(),
             kind: PrincipalKind::Human,
             name: "n".into(),
@@ -334,7 +334,7 @@ mod tests {
         };
         assert_eq!(
             agent.subject().render(),
-            "agentid_agent:did:web:neutronid.ai:usr_a:h1"
+            "agentid_agent:did:web:identity.example.test:usr_a:h1"
         );
     }
 }

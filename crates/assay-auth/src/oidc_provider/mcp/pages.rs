@@ -217,7 +217,7 @@ mod tests {
     fn wordmark_is_the_brand_not_the_did_domain() {
         let page = document("t", None, false, "");
         assert!(page.contains(r#"<span class="wm">NeutronID</span>"#));
-        assert!(!page.contains("neutronid.ai"));
+        assert!(!page.contains("identity.example.test"));
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn short_did_keeps_only_the_slug() {
         assert_eq!(
-            short_did("did:web:neutronid.ai:usr_x:pgxyu4h9994z"),
+            short_did("did:web:identity.example.test:usr_x:pgxyu4h9994z"),
             "did:web:…:pgxyu4h9994z"
         );
     }

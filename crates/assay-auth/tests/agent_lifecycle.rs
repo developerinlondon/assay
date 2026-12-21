@@ -538,9 +538,10 @@ async fn a_token_on_the_retired_did_domain_is_refused_even_when_stored() {
     }
     let l = lab().await;
     let a = l.agent(OWNER, "Ada", 1).await;
-    let old = a
-        .did
-        .replace("did:web:neutronid.ai:", "did:web:agentid.rs:");
+    let old = a.did.replace(
+        "did:web:identity.example.test:",
+        "did:web:previous.example.test:",
+    );
     l.exec(
         "UPDATE auth.agent_instances SET did = ? WHERE id = ?",
         &[&old, &a.id],

@@ -474,6 +474,11 @@ mod pg_tests {
             .execute(&pool)
             .await
             .ok()?;
+        assay_auth::store::configure_did_host(
+            "identity.example.test",
+            Some("previous.example.test"),
+        )
+        .unwrap();
         assay_auth::schema::migrate_postgres(&pool).await.ok()?;
         Some(pool)
     }
@@ -788,7 +793,7 @@ mod pg_tests {
         sqlx::query(
             "INSERT INTO auth.zanzibar_tuples
                  (object_type, object_id, relation, subject_type, subject_id, subject_rel)
-             VALUES ('doc', 'd1', 'viewer', 'agent', 'did:web:neutronid.ai:usr_pg_epoch:abc', '')",
+             VALUES ('doc', 'd1', 'viewer', 'agent', 'did:web:identity.example.test:usr_pg_epoch:abc', '')",
         )
         .execute(&pool)
         .await

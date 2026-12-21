@@ -30,8 +30,9 @@ pub fn tuple_tenants(
     subject_id: &str,
 ) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
+    let prefix = format!("did:web:{}:", crate::store::did_host());
     for (kind, id) in [(object_type, object_id), (subject_type, subject_id)] {
-        let tenant = if let Some(rest) = id.strip_prefix("did:web:neutronid.ai:") {
+        let tenant = if let Some(rest) = id.strip_prefix(&prefix) {
             rest.split(':').next().map(str::to_string)
         } else if kind == "user" {
             Some(id.to_string())

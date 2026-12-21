@@ -16,7 +16,8 @@ const WORKFLOW_ID: &str = "migrated-run-1";
 
 fn run_migrate(source: &Path, target: &str, extra: &[&str]) -> Output {
     let mut cmd = std::process::Command::new(engine_binary());
-    cmd.arg("migrate")
+    cmd.env("ASSAY_DID_HOST", "localhost")
+        .arg("migrate")
         .arg("--from")
         .arg(source)
         .arg("--to")

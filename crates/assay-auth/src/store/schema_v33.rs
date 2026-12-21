@@ -1,9 +1,7 @@
-//! Auth V33: stored DIDs move from [`LEGACY_DID_PREFIX`] to
-//! [`AGENT_DID_DOMAIN`], bare or inside a principal reference such as
-//! `agentid_agent:<did>`. `auth.tenant_audit` keeps what it recorded: its
-//! hash chain covers `agent_did` and commits to `actor` and `subject`.
+//! The optional previous authority comes from the embedding application.
+//! Audit chains retain their original signed values.
 
-use crate::store::types::{AGENT_DID_DOMAIN, LEGACY_DID_PREFIX};
+use super::identity::{did_host, previous_prefix};
 
 pub(crate) const DID_DOMAIN_VERSION: i32 = crate::authz::schema::AUTHZ_GRANTS_VERSION + 1;
 
@@ -55,12 +53,16 @@ pub(crate) fn applied_query() -> String {
 /// One `UPDATE` per column, each a no-op once no old-prefix value is left,
 /// valid on both Postgres and SQLite.
 pub fn did_rewrites(columns: &[(&str, &str)]) -> Vec<String> {
+    let Some(previous) = previous_prefix() else {
+        return Vec::new();
+    };
+    let host = did_host();
     columns
         .iter()
         .map(|(table, col)| {
             format!(
-                "UPDATE {table} SET {col} = REPLACE({col}, '{LEGACY_DID_PREFIX}', \
-                 'did:web:{AGENT_DID_DOMAIN}:') WHERE {col} LIKE '%{LEGACY_DID_PREFIX}%'"
+                "UPDATE {table} SET {col} = REPLACE({col}, '{previous}', \
+                 'did:web:{host}:') WHERE {col} LIKE '%{previous}%'"
             )
         })
         .collect()
@@ -73,6 +75,8 @@ const CLEAR_CARD_SIGNATURES: &str = "UPDATE auth.agent_instances SET card_signat
 
 pub(crate) fn statements() -> Vec<String> {
     let mut stmts = did_rewrites(DID_COLUMNS);
-    stmts.push(CLEAR_CARD_SIGNATURES.to_string());
+    if !stmts.is_empty() {
+        stmts.push(CLEAR_CARD_SIGNATURES.to_string());
+    }
     stmts
 }

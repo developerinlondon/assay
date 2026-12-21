@@ -174,6 +174,10 @@ impl AuthConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthConfig {
+    /// Public hostname serving DID documents. Defaults to the configured auth origin's host.
+    pub did_host: Option<String>,
+    /// Source for the pre-v33 schema conversion only. Leave unset for current or new stores.
+    pub previous_did_host: Option<String>,
     /// Canonical browser-facing origin for the auth surface. Defaults to
     /// `server.public_url` when unset. This allows one engine deployment to
     /// expose auth on a dedicated hostname without changing its API origin.
@@ -285,7 +289,7 @@ pub struct AuthPasskeyConfig {
     /// Human-readable label browsers show. Defaults to `"Assay"`.
     pub rp_name: Option<String>,
     /// Extra origins allowed to run passkey ceremonies for `rp_id`, such as
-    /// the site that hosts the sign-in pages (`https://neutronid.ai`).
+    /// the site that hosts the sign-in pages (`https://app.example.test`).
     #[serde(default)]
     pub allowed_origins: Vec<String>,
 }
@@ -332,7 +336,7 @@ fn default_recovery_cooldown_seconds() -> u64 {
 #[non_exhaustive]
 pub struct AuthSignupConfig {
     /// Page an invite email links to; `?code=` is appended. Defaults to
-    /// `https://neutronid.ai/signup`.
+    /// `/signup` on the application server origin.
     pub url: Option<String>,
     /// Services every new Org is subscribed to, its founder made consumer.
     #[serde(default)]
@@ -405,7 +409,7 @@ pub struct AuthOidcProviderConfig {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthOidcMcpConfig {
-    /// Canonical URI of the MCP resource, e.g. `https://neutronid.ai/mcp`.
+    /// Canonical URI of the MCP resource, e.g. `https://app.example.test/mcp`.
     pub resource: String,
     #[serde(default)]
     pub resource_name: Option<String>,
@@ -726,7 +730,7 @@ pub struct MessagesConfig {
     /// Exact origins (`scheme://host:port`) the engine may call over plain
     /// http or on a private address, such as a co-located agent server.
     pub outbound_allow_origins: Vec<String>,
-    /// Origin clients use for A2A and file links (`https://neutronid.ai`).
+    /// Origin clients use for A2A and file links (`https://app.example.test`).
     /// Defaults to `server.public_url`.
     pub public_url: Option<String>,
     /// `[messages.files]`: large files and storage limits.
@@ -1404,15 +1408,16 @@ mod mcp_audience_tests {
 
     #[test]
     fn mcp_resource_may_not_be_an_engine_audience() {
-        let m: AuthOidcMcpConfig =
-            serde_json::from_value(serde_json::json!({ "resource": "https://neutronid.ai/mcp" }))
-                .unwrap();
+        let m: AuthOidcMcpConfig = serde_json::from_value(
+            serde_json::json!({ "resource": "https://app.example.test/mcp" }),
+        )
+        .unwrap();
         assert!(
-            m.check_audience(&["https://auth.neutronid.ai/auth".to_string()])
+            m.check_audience(&["https://auth.app.example.test/auth".to_string()])
                 .is_ok()
         );
         assert!(
-            m.check_audience(&["https://NEUTRONID.ai/mcp".to_string()])
+            m.check_audience(&["https://APP.example.test/mcp".to_string()])
                 .is_err()
         );
     }
@@ -1421,7 +1426,7 @@ mod mcp_audience_tests {
     fn mcp_scopes_must_include_messages() {
         let cfg = |scopes: serde_json::Value| -> AuthOidcMcpConfig {
             serde_json::from_value(
-                serde_json::json!({ "resource": "https://neutronid.ai/mcp", "scopes": scopes }),
+                serde_json::json!({ "resource": "https://app.example.test/mcp", "scopes": scopes }),
             )
             .unwrap()
         };
@@ -1438,8 +1443,8 @@ mod mcp_audience_tests {
     fn trusted_proxies_must_parse_and_accompany_the_header() {
         let cfg =
             |v: serde_json::Value| -> AuthOidcMcpConfig { serde_json::from_value(v).unwrap() };
-        let aud = ["https://auth.neutronid.ai/auth".to_string()];
-        let base = serde_json::json!({ "resource": "https://neutronid.ai/mcp" });
+        let aud = ["https://auth.app.example.test/auth".to_string()];
+        let base = serde_json::json!({ "resource": "https://app.example.test/mcp" });
         assert!(cfg(base.clone()).validate(&aud).is_ok());
         let mut v = base.clone();
         v["client_ip_header"] = "cf-connecting-ip".into();

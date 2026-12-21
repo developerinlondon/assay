@@ -131,6 +131,19 @@ pub struct SqliteBoot {
 impl EngineBoot {
     /// Run the boot sequence end-to-end against the configured backend.
     pub async fn run(cfg: &EngineConfig) -> anyhow::Result<Self> {
+        let origin = cfg
+            .auth
+            .public_url
+            .as_ref()
+            .unwrap_or(&cfg.server.public_url);
+        let url = url::Url::parse(origin)?;
+        let host = cfg
+            .auth
+            .did_host
+            .as_deref()
+            .or_else(|| url.host_str())
+            .ok_or_else(|| anyhow::anyhow!("set auth.did_host to the public identity hostname"))?;
+        assay_auth::store::configure_did_host(host, cfg.auth.previous_did_host.as_deref())?;
         match cfg.backend.clone() {
             #[cfg(feature = "backend-postgres")]
             BackendConfig::Postgres { url } => {
@@ -579,6 +592,7 @@ mod tests {
     /// first boot now.
     #[tokio::test(flavor = "multi_thread")]
     async fn sqlite_boot_default_runs_auth_migration() {
+        assay_auth::store::configure_did_host("localhost", None).unwrap();
         let boot = sqlite_boot(":memory:", &[]).await.expect("boot");
         assert!(
             boot.modules.iter().any(|m| m == "auth"),

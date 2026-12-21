@@ -664,7 +664,7 @@ mod smtp_tests {
                 inviter: "Nayeem",
                 org: "Org",
                 code: "INV-7QK2-M9XD-4TFA",
-                signup_url: "https://neutronid.ai/signup?code=INV-7QK2-M9XD-4TFA",
+                signup_url: "https://identity.example.test/signup?code=INV-7QK2-M9XD-4TFA",
                 note: None,
                 expires_at: None,
             })

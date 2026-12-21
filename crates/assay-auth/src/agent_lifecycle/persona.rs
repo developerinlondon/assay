@@ -21,7 +21,6 @@ use crate::store::lifecycle::{
 };
 use crate::store::{AgentIdentityStore, AgentInstance};
 
-pub const PERSONA_EXTENSION_URI: &str = "https://neutronid.ai/ext/persona/v1";
 pub const PRONOUNS: [&str; 4] = ["he/him", "she/her", "it/its", "they/them"];
 pub const MAX_ICON_BYTES: usize = 16 * 1024;
 const MAX_TEXT: usize = 64;
@@ -126,7 +125,7 @@ fn text(field: &str, value: Option<&str>, max: usize) -> Result<(), String> {
 pub fn card_extension(profile: Option<&AgentProfile>) -> Option<Value> {
     let public = &profile?.persona_public;
     (*public != PersonaPublic::default())
-        .then(|| json!({ "uri": PERSONA_EXTENSION_URI, "required": false, "params": public }))
+        .then(|| json!({ "uri": format!("https://{}/ext/persona/v1", crate::store::did_host()), "required": false, "params": public }))
 }
 
 /// Public and private parts, for callers entitled to both.

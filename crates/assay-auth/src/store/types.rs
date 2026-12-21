@@ -22,17 +22,6 @@ pub struct User {
     pub did_slug: Option<String>,
 }
 
-/// Domain every NeutronID DID resolves under (did:web host).
-pub const AGENT_DID_DOMAIN: &str = "neutronid.ai";
-
-/// Prefix of DIDs minted before the move to [`AGENT_DID_DOMAIN`]. Stored
-/// ones are rewritten at boot; one presented by a caller is refused.
-pub const LEGACY_DID_PREFIX: &str = "did:web:agentid.rs:";
-
-pub fn is_legacy_did(did: &str) -> bool {
-    did.starts_with(LEGACY_DID_PREFIX)
-}
-
 impl User {
     /// Stored DID slug, or the deterministic derivation for legacy rows.
     pub fn did_slug(&self) -> String {
@@ -46,10 +35,15 @@ impl User {
         }
     }
 
-    /// This human's DID: `did:web:neutronid.ai:<user-id>:<slug>`. For a
+    /// This human's DID: `did:web:<host>:<user-id>:<slug>`. For a
     /// personal tenant the user id is also the tenant id.
     pub fn did(&self) -> String {
-        format!("did:web:{AGENT_DID_DOMAIN}:{}:{}", self.id, self.did_slug())
+        format!(
+            "did:web:{}:{}:{}",
+            super::did_host(),
+            self.id,
+            self.did_slug()
+        )
     }
 }
 
@@ -282,6 +276,9 @@ mod tests {
     fn stored_slug_wins_and_did_format() {
         let u = user(Some("a@b.co"), Some("Alice"), Some("alice-custom"));
         assert_eq!(u.did_slug(), "alice-custom");
-        assert_eq!(u.did(), "did:web:neutronid.ai:usr_abc123XYZ9:alice-custom");
+        assert_eq!(
+            u.did(),
+            "did:web:identity.example.test:usr_abc123XYZ9:alice-custom"
+        );
     }
 }

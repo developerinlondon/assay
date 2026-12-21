@@ -194,6 +194,11 @@ async fn migrate(from: &str, to: &str, dry_run: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let host = std::env::var("ASSAY_DID_HOST").unwrap_or_default();
+    if let Err(e) = assay_auth::store::configure_did_host(&host, None) {
+        eprintln!("set ASSAY_DID_HOST to the existing store's identity hostname: {e}");
+        return ExitCode::from(2);
+    }
     match assay_engine::migrate::run_verified(plan).await {
         Ok(report) => {
             print!("{}", report.render());

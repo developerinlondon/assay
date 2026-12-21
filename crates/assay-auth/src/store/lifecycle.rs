@@ -60,7 +60,7 @@ pub struct AgentProfile {
     pub updated_at: f64,
 }
 
-/// The persona published on the card (`https://neutronid.ai/ext/persona/v1`)
+/// The persona published on the card (`/ext/persona/v1`)
 /// and in the directory.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

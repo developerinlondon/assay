@@ -284,11 +284,17 @@ mod tests {
     #[test]
     fn subject_user_id_reads_the_user_segment() {
         assert_eq!(
-            subject_user_id("did:web:neutronid.ai:usr_abc123:nayeem").as_deref(),
+            subject_user_id("did:web:identity.example.test:usr_abc123:nayeem").as_deref(),
             Some("usr_abc123")
         );
-        assert_eq!(subject_user_id("did:web:neutronid.ai:org_x:peg"), None);
-        assert_eq!(subject_user_id("did:web:neutronid.ai:usr_abc"), None);
+        assert_eq!(
+            subject_user_id("did:web:identity.example.test:org_x:peg"),
+            None
+        );
+        assert_eq!(
+            subject_user_id("did:web:identity.example.test:usr_abc"),
+            None
+        );
         assert_eq!(subject_user_id("usr_abc123"), None);
         assert_eq!(subject_user_id("did:key:z6Mk"), None);
     }

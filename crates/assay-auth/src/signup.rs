@@ -258,7 +258,7 @@ mod tests {
             inviter,
             org: "Org",
             code: "INV-7QK2-M9XD-4TFA",
-            signup_url: "https://neutronid.ai/signup?code=INV-7QK2-M9XD-4TFA",
+            signup_url: "https://identity.example.test/signup?code=INV-7QK2-M9XD-4TFA",
             note,
             expires_at: Some(1_798_675_200.0),
         }
@@ -271,7 +271,7 @@ mod tests {
         for part in [&r.text, &r.html] {
             assert!(part.contains("Nayeem"));
             assert!(part.contains("INV-7QK2-M9XD-4TFA"));
-            assert!(part.contains("https://neutronid.ai/signup?code=INV-7QK2-M9XD-4TFA"));
+            assert!(part.contains("https://identity.example.test/signup?code=INV-7QK2-M9XD-4TFA"));
             assert!(part.contains("Say hi when you are in."));
             assert!(part.contains("Expires 31 Dec 2026"), "{part}");
         }

@@ -231,8 +231,8 @@ fn error_text(r: &Response) -> &'static str {
 fn signup_link(ctx: &AuthCtx, code: &str) -> String {
     let base = ctx
         .signup_url
-        .as_deref()
-        .unwrap_or("https://neutronid.ai/signup");
+        .clone()
+        .unwrap_or_else(|| format!("https://{}/signup", crate::store::did_host()));
     let sep = if base.contains('?') { '&' } else { '?' };
     format!("{base}{sep}code={code}")
 }

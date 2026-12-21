@@ -558,7 +558,7 @@ async fn code_flow_stamps_engine_agent_and_binds_token_to_resource() {
     assert!(
         claims
             .sub
-            .starts_with(&format!("did:web:neutronid.ai:{}:", h.user_id))
+            .starts_with(&format!("did:web:identity.example.test:{}:", h.user_id))
     );
     assert!(verify_mcp_access_token(jwt, "https://other.example/mcp", access).is_err());
     assert!(
@@ -821,7 +821,7 @@ async fn device_flow_issues_the_same_agent_token() {
         tok.json()["access_token"].as_str().unwrap(),
     )
     .unwrap();
-    assert!(claims.sub.starts_with("did:web:neutronid.ai:"));
+    assert!(claims.sub.starts_with("did:web:identity.example.test:"));
     store.record_poll(&hash, 0.0, 5).await.unwrap();
     assert_eq!(
         h.token(&poll).await.json()["error"],

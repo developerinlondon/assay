@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 
 const TENANT: &str = "usr_bw01";
-const DID: &str = "did:web:neutronid.ai:usr_bw01:abcdefabcdef";
+const DID: &str = "did:web:identity.example.test:usr_bw01:abcdefabcdef";
 
 async fn pool() -> sqlx::SqlitePool {
     let n = std::time::SystemTime::now()
@@ -46,6 +46,7 @@ async fn pool() -> sqlx::SqlitePool {
     .execute(&pool)
     .await
     .unwrap();
+    assay_auth::store::configure_did_host("identity.example.test", None).unwrap();
     assay_auth::schema::migrate_sqlite(&pool).await.unwrap();
     pool
 }

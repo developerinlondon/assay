@@ -76,7 +76,7 @@ async fn a_link_needs_both_sides(pg: bool) {
     assert_eq!(pending["you_may_message_them"]["who"], "agents");
     assert_eq!(pending["they_may_message_you"], Value::Null);
 
-    let acme_did = format!("did:web:neutronid.ai:{acme}");
+    let acme_did = format!("did:web:identity.example.test:{acme}");
     let r = propose(&l, STRANGER, &beta, &acme_did, "humans").await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     assert_eq!(r.body["status"], "active");
@@ -234,7 +234,7 @@ async fn services_are_published_and_listed(pg: bool) {
     let acme = create(&l, OWNER, "Acme").await;
     let r = add_service(&l, OWNER, &acme, "board", 51).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
-    let did = format!("did:web:neutronid.ai:{acme}:board");
+    let did = format!("did:web:identity.example.test:{acme}:board");
     assert_eq!(r.body["did"], did.as_str());
     let id = r.body["instance_id"].as_str().unwrap().to_string();
     assert_eq!(
@@ -334,7 +334,7 @@ async fn a_service_cannot_take_the_founders_did(pg: bool) {
 
     let r = add_service(&l, THIRD, OWNER, "board", 81).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
-    let human = format!("did:web:neutronid.ai:{OWNER}:alice");
+    let human = format!("did:web:identity.example.test:{OWNER}:alice");
     l.exec(
         "UPDATE auth.agent_instances SET slug = 'alice', did = ? WHERE did = ?",
         &[&human, r.body["did"].as_str().unwrap()],
@@ -343,7 +343,7 @@ async fn a_service_cannot_take_the_founders_did(pg: bool) {
     let doc = did_document(&l, &human).await;
     assert_eq!(
         doc["service"][0]["serviceEndpoint"],
-        format!("https://neutronid.ai/{OWNER}/alice"),
+        format!("https://identity.example.test/{OWNER}/alice"),
         "the founder's DID resolves to the human: {doc}"
     );
     let who = assay_auth::principal::resolve_did(&l.ctx, &human)
@@ -366,7 +366,7 @@ async fn a_service_cannot_take_the_founders_did_pg() {
 
 async fn resolve(l: &Lab, did: &str) -> (StatusCode, Vec<u8>) {
     let path = did
-        .trim_start_matches("did:web:neutronid.ai:")
+        .trim_start_matches("did:web:identity.example.test:")
         .replace(':', "/");
     let publisher = Router::new()
         .nest(
@@ -413,7 +413,7 @@ async fn profiles_and_member_of(pg: bool) {
     assert_eq!(r.body["email"], format!("{OWNER}@example.com"));
     let did = r.body["did"].as_str().unwrap().to_string();
     assert!(
-        did.starts_with(&format!("did:web:neutronid.ai:{OWNER}:")),
+        did.starts_with(&format!("did:web:identity.example.test:{OWNER}:")),
         "{did}"
     );
     let r = as_in(
@@ -466,7 +466,7 @@ async fn profiles_and_member_of(pg: bool) {
     let doc = did_document(&l, &third_did).await;
     assert_eq!(
         doc["memberOf"],
-        json!([format!("did:web:neutronid.ai:{acme}")])
+        json!([format!("did:web:identity.example.test:{acme}")])
     );
     assert_eq!(publish(false).await.status, StatusCode::OK);
     assert!(did_document(&l, &third_did).await.get("memberOf").is_none());
@@ -562,7 +562,7 @@ async fn a_deleted_org_leaves_nothing_behind(pg: bool) {
     let acme = create(&l, OWNER, "Acme").await;
     let beta = create(&l, STRANGER, "Beta").await;
     propose(&l, OWNER, &acme, &beta, "agents").await;
-    let acme_did = format!("did:web:neutronid.ai:{acme}");
+    let acme_did = format!("did:web:identity.example.test:{acme}");
     let r = propose(&l, STRANGER, &beta, &acme_did, "humans").await;
     assert_eq!(r.body["status"], "active", "{:?}", r.body);
     let r = add_service(&l, OWNER, &acme, "board", 54).await;

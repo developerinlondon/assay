@@ -2276,7 +2276,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["user_id"], json!("user_a"));
         assert_eq!(body["org_id"], json!("user_a"));
-        assert_eq!(body["did"], json!("did:web:neutronid.ai:user_a:a"));
+        assert_eq!(body["did"], json!("did:web:identity.example.test:user_a:a"));
         assert_eq!(body["has_password"], json!(false));
         assert_eq!(body["passkey_count"], json!(0));
     }
@@ -2294,7 +2294,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["display_name"], json!("Alice A"));
-        assert_eq!(body["did"], json!("did:web:neutronid.ai:user_a:a"));
+        assert_eq!(body["did"], json!("did:web:identity.example.test:user_a:a"));
         let stored = users.get_user_by_id("user_a").await.unwrap().unwrap();
         assert_eq!(stored.display_name.as_deref(), Some("Alice A"));
 
@@ -2325,7 +2325,7 @@ mod tests {
         let doc = crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "a")
             .await
             .expect("human DID resolves");
-        assert_eq!(doc["id"], json!("did:web:neutronid.ai:user_a:a"));
+        assert_eq!(doc["id"], json!("did:web:identity.example.test:user_a:a"));
         assert!(
             crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "alice",)
                 .await

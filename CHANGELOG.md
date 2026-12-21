@@ -2,6 +2,16 @@
 
 All notable changes to Assay are documented here.
 
+## assay-auth 0.13.0, assay-engine 0.10.0 and assay-vault 0.7.0 — 2026-12-21
+
+These pre-1.0 minor releases change the public identity API and the auth types shared by the engine
+and vault. The embedding application chooses the DID hostname before it opens a store. Direct
+library clients call `assay_auth::store::configure_did_host(host, None)` once per process. The
+engine accepts `auth.did_host` and otherwise uses the host of the configured public origin. Use the
+same identity hostname for the lifetime of a store. The standalone data transfer command requires
+that hostname in `ASSAY_DID_HOST`. The optional previous hostname applies only to the pre-v33 schema
+upgrade.
+
 ## assay-engine 0.7.18 and assay-auth 0.10.4 — 2026-12-19
 
 Patch releases. Actor endpoints land: `GET /actor` names the caller as an org, service, human or

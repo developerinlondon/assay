@@ -51,6 +51,8 @@ pub async fn setup_sqlite() -> SqlitePool {
     .await
     .expect("create engine.migrations");
 
+    assay_auth::store::configure_did_host("identity.example.test", Some("previous.example.test"))
+        .unwrap();
     assay_auth::schema::migrate_sqlite(&pool)
         .await
         .expect("auth migrate v4");
@@ -100,6 +102,11 @@ impl PgDb {
         ] {
             sqlx::query(stmt).execute(&pool).await.unwrap();
         }
+        assay_auth::store::configure_did_host(
+            "identity.example.test",
+            Some("previous.example.test"),
+        )
+        .unwrap();
         assay_auth::schema::migrate_postgres(&pool)
             .await
             .expect("migrate");

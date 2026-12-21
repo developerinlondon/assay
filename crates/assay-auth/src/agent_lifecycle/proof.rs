@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::agent_identity::{err, verify_instance_proof};
 use crate::ctx::AuthCtx;
-use crate::store::{AGENT_DID_DOMAIN, AgentInstance, AgentKey, is_legacy_did};
+use crate::store::{AgentInstance, AgentKey, did_host, is_legacy_did};
 
 pub const ROTATION_PREFIX: &str = "agentid-key-rotation/v1";
 pub const REENROL_PREFIX: &str = "agentid-reenrol/v1";
@@ -116,7 +116,7 @@ pub struct LiveAgent {
 
 pub fn is_agent_did(sub: &str) -> bool {
     sub.strip_prefix("did:web:")
-        .and_then(|rest| rest.strip_prefix(AGENT_DID_DOMAIN))
+        .and_then(|rest| rest.strip_prefix(did_host()))
         .is_some_and(|rest| rest.starts_with(':'))
 }
 
@@ -225,15 +225,15 @@ mod tests {
 
     #[test]
     fn agent_did_detection() {
-        assert!(is_agent_did("did:web:neutronid.ai:usr_a:abc"));
+        assert!(is_agent_did("did:web:identity.example.test:usr_a:abc"));
         assert!(!is_agent_did("usr_a"));
-        assert!(!is_agent_did("did:web:neutronid.aix:usr_a:abc"));
+        assert!(!is_agent_did("did:web:identity.example.testx:usr_a:abc"));
         assert!(!is_agent_did("did:web:other.example:usr_a:abc"));
     }
 
     #[test]
     fn rotation_statement_shape_and_expiry() {
-        let did = "did:web:neutronid.ai:usr_a:abc";
+        let did = "did:web:identity.example.test:usr_a:abc";
         let now = 1_000;
         let ok = format!("{ROTATION_PREFIX}\n{did}\nkey-1\nNEWKEY\n{}", now + 60);
         let parsed = parse_rotation(&ok, did, now).expect("valid");
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(parsed.new_public_key, "NEWKEY");
         assert_eq!(parsed.did, did);
         let other = format!(
-            "{ROTATION_PREFIX}\ndid:web:neutronid.ai:usr_b:x\nkey-1\nK\n{}",
+            "{ROTATION_PREFIX}\ndid:web:identity.example.test:usr_b:x\nkey-1\nK\n{}",
             now + 60
         );
         assert!(parse_rotation(&other, did, now).is_err());
@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn reenrol_statement_shape() {
-        let did = "did:web:neutronid.ai:usr_a:abc";
+        let did = "did:web:identity.example.test:usr_a:abc";
         let ok = format!("{REENROL_PREFIX}\n{did}\nPUB\n{}", 1_060);
         assert_eq!(parse_reenrol(&ok, did, 1_000).expect("valid"), "PUB");
         let wrong_prefix = format!("{ROTATION_PREFIX}\n{did}\nPUB\n{}", 1_060);

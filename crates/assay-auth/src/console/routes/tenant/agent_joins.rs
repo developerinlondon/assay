@@ -17,8 +17,8 @@ use super::super::{
 };
 use super::orgs::org_label;
 use crate::agent_identity::{
-    AGENT_DID_DOMAIN, create_instance_with_fresh_slug, identity_store, random_bytes,
-    require_public_key, verify_instance_proof,
+    create_instance_with_fresh_slug, identity_store, random_bytes, require_public_key,
+    verify_instance_proof,
 };
 use crate::agent_lifecycle::proof::{parse_join, sha256_hex};
 use crate::console::orgs::screens::{
@@ -139,6 +139,8 @@ async fn create_code_inner(
         ));
     }
     let code = mint_code();
+    let url = install_link(ctx.signup_url.as_deref(), &code)
+        .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "invalid signup URL"))?;
     let row = JoinCode {
         id: new_id("ajc"),
         tenant_id: me.tenant_id.clone(),
@@ -159,13 +161,12 @@ async fn create_code_inner(
     let org = org_label(ctx, store.as_ref(), &me.tenant_id)
         .await?
         .unwrap_or_else(|| json!({ "name": me.tenant_id }));
-    let url = format!("https://{AGENT_DID_DOMAIN}/install.md#join={code}");
     let out = json!({
         "id": row.id,
         "code": code,
         "join": format!("install.md#join={code}"),
         "url": url,
-        "line": format!("Read {url} and follow it to join {} on NeutronID", org["name"].as_str().unwrap_or_default()),
+        "line": format!("Read {url} and follow it to join {}", org["name"].as_str().unwrap_or_default()),
         "expires_at": row.expires_at,
         "max_uses": max_uses,
         "uses": 0,
@@ -554,4 +555,24 @@ async fn reject_inner(ctx: &AuthCtx, keys: &AdminApiKeys, headers: &HeaderMap, i
     decided(ctx, &me, id, JOIN_REJECTED).await?;
     join_event(ctx, &me, "agent_join.reject", id, Value::Null).await;
     Ok(Json(json!({ "id": id, "status": JOIN_REJECTED })).into_response())
+}
+
+fn install_link(signup: Option<&str>, code: &str) -> Result<String, url::ParseError> {
+    let Some(signup) = signup else {
+        return Ok(format!(
+            "https://{}/install.md#join={code}",
+            crate::store::did_host()
+        ));
+    };
+    let mut url = url::Url::parse(signup)?.join("/install.md")?;
+    url.set_fragment(Some(&format!("join={code}")));
+    Ok(url.into())
+}
+
+#[test]
+fn install_link_uses_the_configured_website() {
+    assert_eq!(
+        install_link(Some("https://app.example.test/start?ref=mail"), "join123").unwrap(),
+        "https://app.example.test/install.md#join=join123"
+    );
 }

@@ -209,8 +209,8 @@ mod tests {
 
     #[test]
     fn ownership_by_name_never_crosses_tenants() {
-        let mine = SubjectRef::direct(AGENT_TYPE, "did:web:neutronid.ai:usr_a:k1");
-        let theirs = SubjectRef::direct(AGENT_TYPE, "did:web:neutronid.ai:usr_b:k1");
+        let mine = SubjectRef::direct(AGENT_TYPE, "did:web:identity.example.test:usr_a:k1");
+        let theirs = SubjectRef::direct(AGENT_TYPE, "did:web:identity.example.test:usr_b:k1");
         assert!(subject_in_tenant(&mine, "usr_a"));
         assert!(!subject_in_tenant(&theirs, "usr_a"));
         assert!(subject_in_tenant(

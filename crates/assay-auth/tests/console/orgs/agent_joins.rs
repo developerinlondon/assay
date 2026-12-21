@@ -73,12 +73,12 @@ async fn a_join_waits_for_an_admin(pg: bool) {
     let r = new_code(&l, OWNER, &acme, json!({})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{:?}", r.body);
     let code = r.body["code"].as_str().unwrap().to_string();
-    let url = format!("https://neutronid.ai/install.md#join={code}");
+    let url = format!("https://identity.example.test/install.md#join={code}");
     assert_eq!(r.body["url"], url.as_str());
     assert_eq!(r.body["join"], format!("install.md#join={code}"));
     assert_eq!(
         r.body["line"],
-        format!("Read {url} and follow it to join Acme on NeutronID")
+        format!("Read {url} and follow it to join Acme")
     );
     let ttl = r.body["expires_at"].as_f64().unwrap() - now() as f64;
     assert!((3500.0..=3700.0).contains(&ttl), "{ttl}");
@@ -125,7 +125,7 @@ async fn a_join_waits_for_an_admin(pg: bool) {
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
     let did = r.body["did"].as_str().unwrap().to_string();
     assert!(
-        did.starts_with(&format!("did:web:neutronid.ai:{acme}:")),
+        did.starts_with(&format!("did:web:identity.example.test:{acme}:")),
         "{did}"
     );
     assert_eq!(join_status(&l, &id).await["did"], did.as_str());

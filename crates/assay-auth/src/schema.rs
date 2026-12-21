@@ -1401,6 +1401,7 @@ pub(crate) const PG_DDL_PACKS: [&str; 33] = [
 /// and every ALTER uses `ADD COLUMN IF NOT EXISTS`.
 #[cfg(feature = "backend-postgres")]
 pub async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    crate::store::try_did_host()?;
     use crate::console::audit_store::AuditChain;
     assay_domain::engine::retry_ddl(3, || migrate_postgres_once(pool)).await?;
     let store = crate::console::PostgresConsoleStore::new(pool.clone());
@@ -1469,6 +1470,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 /// re-run — equivalent to `IF NOT EXISTS` for column additions.
 #[cfg(feature = "backend-sqlite")]
 pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
+    crate::store::try_did_host()?;
     use crate::console::audit_store::AuditChain;
     use anyhow::Context;
     for pack in [SQLITE_DDL_V1, SQLITE_DDL_V2, SQLITE_DDL_V3, SQLITE_DDL_V4] {

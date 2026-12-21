@@ -70,7 +70,9 @@ pub async fn run(plan: Plan) -> Result<Report> {
     run_verified(plan).await.map(|v| v.report)
 }
 
+/// Configure the source store's DID authority with `assay_auth::store::configure_did_host` first.
 pub async fn run_verified(plan: Plan) -> Result<Verified> {
+    assay_auth::store::try_did_host()?;
     let source = crate::init::sqlite_pool(&plan.source_dir).await?;
     let tables = schema::source_tables(&source, crate::init::SQLITE_MODULE_DBS).await?;
     if tables.is_empty() {

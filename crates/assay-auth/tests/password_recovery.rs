@@ -390,6 +390,11 @@ mod sqlite_store {
         .execute(&pool)
         .await
         .unwrap();
+        assay_auth::store::configure_did_host(
+            "identity.example.test",
+            Some("previous.example.test"),
+        )
+        .unwrap();
         assay_auth::schema::migrate_sqlite(&pool).await.unwrap();
         pool
     }
@@ -609,6 +614,11 @@ mod postgres_store {
             .execute(&pool)
             .await
             .ok()?;
+        assay_auth::store::configure_did_host(
+            "identity.example.test",
+            Some("previous.example.test"),
+        )
+        .unwrap();
         assay_auth::schema::migrate_postgres(&pool).await.ok()?;
         Some(pool)
     }

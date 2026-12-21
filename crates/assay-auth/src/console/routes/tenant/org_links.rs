@@ -16,11 +16,11 @@ use super::super::{
     Access, Caller, Reply, caller, console_store, fail, flatten, internal, now_secs,
 };
 use super::orgs::{fallback_name, org_label};
-use crate::agent_identity::AGENT_DID_DOMAIN;
 use crate::console::orgs::screens::OrgLink;
 use crate::console::store::ConsoleStore;
 use crate::ctx::AuthCtx;
 use crate::state::AdminApiKeys;
+use crate::store::did_host;
 
 pub const POLICY_OFF: &str = "off";
 pub const POLICY_ASK: &str = "ask";
@@ -61,7 +61,7 @@ fn status(mine: Option<&OrgLink>, theirs: Option<&OrgLink>) -> &'static str {
 
 /// A peer named by Org id or by its DID.
 fn peer_id(raw: &str) -> String {
-    let prefix = format!("did:web:{AGENT_DID_DOMAIN}:");
+    let prefix = format!("did:web:{}:", did_host());
     raw.strip_prefix(&prefix).unwrap_or(raw).to_string()
 }
 

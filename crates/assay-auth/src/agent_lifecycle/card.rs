@@ -6,12 +6,9 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::agent_identity::{AGENT_DID_DOMAIN, a2a_url, err};
+use crate::agent_identity::{a2a_url, err};
 use crate::agent_lifecycle::{persona, profile as p};
 use crate::store::{AgentInstance, Blueprint};
-
-pub const DID_EXTENSION_URI: &str = "https://neutronid.ai/ext/did/v1";
-pub const MESSAGES_EXTENSION_URI: &str = "https://neutronid.ai/ext/messages/v1";
 
 /// The public card. Blueprint free text is never published: the
 /// description is the profile's, else a publishable runtime, else the
@@ -50,16 +47,17 @@ pub(crate) fn agent_card_for(
     if let Some(pr) = profile.filter(|pr| !pr.model_backends.is_empty()) {
         did_params["modelBackends"] = json!(pr.model_backends);
     }
+    let host = crate::store::did_host();
     let mut extensions = vec![
-        json!({ "uri": MESSAGES_EXTENSION_URI, "required": false }),
-        json!({ "uri": DID_EXTENSION_URI, "required": false, "params": did_params }),
+        json!({ "uri": format!("https://{host}/ext/messages/v1"), "required": false }),
+        json!({ "uri": format!("https://{host}/ext/did/v1"), "required": false, "params": did_params }),
     ];
     extensions.extend(persona::card_extension(profile));
     let mut card = json!({
         "name": instance.display_name,
         "description": description,
         "version": "1.0.0",
-        "provider": { "organization": "NeutronID", "url": format!("https://{AGENT_DID_DOMAIN}") },
+        "provider": { "organization": host, "url": format!("https://{host}") },
         "supportedInterfaces": [{
             "url": a2a_url(instance),
             "protocolBinding": "JSONRPC",

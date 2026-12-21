@@ -571,12 +571,12 @@ mod tests {
     #[test]
     fn provider_token_verification_accepts_a_signed_dynamic_client_audience() {
         let cfg = config_with_active(
-            "https://auth.assay.rs/auth",
-            &["https://auth.assay.rs/auth"],
+            "https://auth.example.test/auth",
+            &["https://auth.example.test/auth"],
         );
         let claims = Claims {
             sub: "user_alice".to_string(),
-            iss: "https://auth.assay.rs/auth".to_string(),
+            iss: "https://auth.example.test/auth".to_string(),
             aud: "agentkit-pages".to_string(),
             exp: future_exp(),
         };
@@ -590,8 +590,8 @@ mod tests {
     #[test]
     fn provider_token_verification_still_rejects_the_wrong_issuer() {
         let cfg = config_with_active(
-            "https://auth.assay.rs/auth",
-            &["https://auth.assay.rs/auth"],
+            "https://auth.example.test/auth",
+            &["https://auth.example.test/auth"],
         );
         let token = cfg
             .issue(&Claims {

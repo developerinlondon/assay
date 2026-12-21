@@ -161,7 +161,7 @@ const MARK_VERIFIED: &str =
 /// `:did` is the account's tenant DID and `:didlike` matches every agent DID
 /// under it, with the id's `_` and `%` escaped so they match only themselves.
 fn bind_names(sql: &str, user: &str, now: &str) -> String {
-    let prefix = format!("'did:web:{}:'", super::types::AGENT_DID_DOMAIN);
+    let prefix = format!("'did:web:{}:'", super::did_host());
     let escaped = format!(r"REPLACE(REPLACE(REPLACE({user}, '\', '\\'), '%', '\%'), '_', '\_')");
     sql.replace(":now", now)
         .replace(":didlike", &format!("({prefix} || {escaped} || ':%')"))

@@ -397,8 +397,8 @@ async fn a_verified_account_without_credentials_is_linked_not_claimed() {
 /// the account as much as grants to its id: the claim refuses.
 #[tokio::test]
 async fn an_unverified_account_holding_a_grant_on_its_did_is_not_taken_over() {
-    let agent = "'did:web:neutronid.ai:' || ? || ':k7x2q9m4t8zz'";
-    let tenant = "'did:web:neutronid.ai:' || ?";
+    let agent = "'did:web:identity.example.test:' || ? || ':k7x2q9m4t8zz'";
+    let tenant = "'did:web:identity.example.test:' || ?";
     for (object, subject) in [
         ("'d1'", agent),
         ("'d1'", tenant),
@@ -435,7 +435,7 @@ async fn a_grant_on_a_lookalike_did_does_not_block_the_claim() {
     grant(
         &h,
         "'d1'",
-        "'did:web:neutronid.ai:' || ? || ':k7x2q9m4t8zz'",
+        "'did:web:identity.example.test:' || ? || ':k7x2q9m4t8zz'",
         &lookalike,
     )
     .await;

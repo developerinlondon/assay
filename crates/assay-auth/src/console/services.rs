@@ -41,7 +41,7 @@ pub const SERVICES: &[ServiceDef] = &[
         slug: "peg",
         title: "Peg",
         status: "live",
-        blurb: "project management \u{b7} peg.rs",
+        blurb: "project management",
         scope_noun: "project",
         actions: &[
             action("items.read", "project", "read Peg items"),
@@ -68,7 +68,7 @@ pub const SERVICES: &[ServiceDef] = &[
         slug: "browser-pool",
         title: "Browser pool",
         status: "planned",
-        blurb: "browser.deepbrain.space",
+        blurb: "shared browsers",
         scope_noun: "profile",
         actions: &[
             action("lease.open", "profile", "open browser leases"),
