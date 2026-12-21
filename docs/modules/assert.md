@@ -13,3 +13,6 @@ Assertion utilities. No `require()` needed. All raise `error()` on failure.
 - `assert.contains(str, sub, msg?)` — Assert string contains substring
 - `assert.not_nil(val, msg?)` — Assert value is not nil
 - `assert.matches(str, pattern, msg?)` — Assert string matches regex pattern
+
+For checks that record every result instead of raising on the first failure, see `check` (below in
+Builtins): same verbs, `c:result()` / `c:ok()` / `c:raise()`.

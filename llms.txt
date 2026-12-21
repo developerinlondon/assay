@@ -28,6 +28,7 @@
 - [template](https://assay.rs/modules/template.html): Jinja2-compatible template rendering
 - [async](https://assay.rs/modules/async.html): Async task spawn and await
 - [assert](https://assay.rs/modules/assert.html): Assertions — assert.eq/ne/gt/lt/contains/not_nil/matches
+- [check](https://assay.rs/modules/check.html): Soft assertions that record instead of raising: check.new(name?) with the assert verbs, result()/ok()/raise()
 - Lua tests run under Assay; use `assert.*` directly instead of local assertion helpers.
 - [log, env, sleep, time, string.split](https://assay.rs/modules/utilities.html): Logging, environment variables, sleep, timestamps, awk-style field split
 
@@ -36,6 +37,7 @@
 - [assay.alertmanager](https://assay.rs/modules/alertmanager.html): Alert management, silences, receivers
 - [assay.loki](https://assay.rs/modules/loki.html): Log push, query, labels, series
 - [assay.grafana](https://assay.rs/modules/grafana.html): Health, dashboards, datasources, annotations
+- [assay.datadog](https://assay.rs/modules/datadog.html): Datadog LLM Observability: projects, datasets/records/versions, experiments with pushed results, span search
 
 ## Kubernetes & GitOps
 - [assay.k8s](https://assay.rs/modules/k8s.html): 30+ K8s resource types, CRDs, readiness checks, pod logs + exec
@@ -89,6 +91,7 @@
 - [assay.clickup](https://assay.rs/modules/clickup.html): ClickUp REST API — tasks, sprint Lists, goals, custom fields, time tracking, Docs
 - [assay.jev](https://assay.rs/modules/jev.html): TypeSafe Jev System One — a judgment asked as a typed question and answered as a typed value, with probabilities and calibrated confidence; Choice, Score, Noul
 - [assay.n8n](https://assay.rs/modules/n8n.html): n8n public REST API — workflows, executions, credentials, projects, variables, idempotent reconcilers
+- [assay.eval](https://assay.rs/modules/eval.html): LLM agent evaluations: YAML task sets, HTTP/A2A/custom adapters, facts/tools/code checks and LLM judge on the check builtin, tracing, stats, JSON/Markdown/JUnit/Datadog reporters, baseline compare
 
 ## Optional
 - [Crates.io](https://crates.io/crates/assay-lua): Use Assay as a Rust crate in your own projects

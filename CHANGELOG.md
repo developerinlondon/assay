@@ -2,6 +2,40 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.25.1 — 2026-12-21
+
+Patch release. LLM agent evaluations now run as small Assay scripts in a Job or CI step: a recording
+`check` builtin grades every expectation instead of stopping at the first failure, an
+`assay.datadog` client carries results into Datadog LLM Observability, and an `assay.eval` runner
+drives a target agent through YAML task sets with facts, tool-call, code, and LLM-judge checks.
+
+### Added
+
+- **`check` builtin: soft assertions.** `check.new(name?)` returns a checker with the same verbs and
+  argument order as `assert` (`eq`, `ne`, `gt`, `lt`, `contains`, `not_nil`, `matches`). Each call
+  records `{name, ok, expected, actual, msg}` and never raises, even on bad argument types.
+  `c:result()` returns `{ok, passed, failed, checks}`, `c:ok()` the boolean, and `c:raise()` raises
+  once listing every failure. `assert.*` is unchanged.
+- **`assay.datadog`: Datadog LLM Observability client.**
+  `datadog.client({site, api_key,
+  app_key})` defaults to `DD_SITE`/`DD_API_KEY`/`DD_APP_KEY` and
+  covers projects (find or create), datasets (create, list, append records, versions), experiments
+  (create, list, push raw events or per-record spans plus metrics), and span search under
+  `/api/v2/llm-obs/v1/...`. Failures raise with status and body; 429/5xx retry with backoff
+  honouring `Retry-After`. As of 2026-12-21 Datadog's live docs carry no preview banner on these
+  endpoints.
+- **`assay.eval`: LLM agent eval runner.** YAML (or Lua table) sets with validated tasks (prompt or
+  turns, tags, skip/xfail with reasons, expectations) run against a custom adapter, a plain HTTP
+  JSON adapter (assay- or OpenAI-shaped replies), or an A2A `message/send` adapter. Expectations
+  cover required tool calls with equivalence sets and argument subsets, contains/regex/numeric
+  facts, a code-check callback on the `check` checker, and an LLM judge (OpenAI- or
+  Anthropic-compatible, or a Lua function) that refuses to run unconfigured or as the same model as
+  the target. Runs support concurrency, per-task timeouts, and infra-error retries reported apart
+  from task failures; every task carries a W3C `traceparent` into the adapter `ctx`. Results give
+  overall and per-tag pass rates, median/p95 latency, total cost, baseline-vs-candidate comparison,
+  and JSON, Markdown, JUnit, and Datadog experiment reporters. `eval.run(set, adapter, opts)`
+  returns the results table; `opts.min_pass_rate` makes a script exit non-zero below the threshold.
+
 ## assay-auth 0.13.0, assay-engine 0.10.0 and assay-vault 0.7.0 — 2026-12-21
 
 These pre-1.0 minor releases change the public identity API and the auth types shared by the engine

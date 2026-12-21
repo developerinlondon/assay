@@ -235,15 +235,18 @@ one is reported in `codes` but is not a listing.
 
 ### Assertions
 
-| Function                          | Description              |
-| --------------------------------- | ------------------------ |
-| `assert.eq(a, b, msg?)`           | Assert equal             |
-| `assert.ne(a, b, msg?)`           | Assert not equal         |
-| `assert.gt(a, b, msg?)`           | Assert greater than      |
-| `assert.lt(a, b, msg?)`           | Assert less than         |
-| `assert.contains(str, sub, msg?)` | Assert substring present |
-| `assert.not_nil(val, msg?)`       | Assert not nil           |
-| `assert.matches(str, pat, msg?)`  | Assert regex match       |
+| Function                                      | Description                                             |
+| --------------------------------------------- | ------------------------------------------------------- |
+| `assert.eq(a, b, msg?)`                       | Assert equal                                            |
+| `assert.ne(a, b, msg?)`                       | Assert not equal                                        |
+| `assert.gt(a, b, msg?)`                       | Assert greater than                                     |
+| `assert.lt(a, b, msg?)`                       | Assert less than                                        |
+| `assert.contains(str, sub, msg?)`             | Assert substring present                                |
+| `assert.not_nil(val, msg?)`                   | Assert not nil                                          |
+| `assert.matches(str, pat, msg?)`              | Assert regex match                                      |
+| `check.new(name?)`                            | Checker that records instead of raising                 |
+| `c:eq/ne/gt/lt/contains/not_nil/matches(...)` | Record one check (same argument order as `assert.*`)    |
+| `c:result()` / `c:ok()` / `c:raise()`         | Summary table / boolean / raise once with every failure |
 
 Use these builtins in Assay Lua tests as well. Do not create local `assert_eq`, `assert_truthy`,
 `fail`, or generic `check` wrappers in `*.test.lua` scripts; use `assert.*` directly. Small

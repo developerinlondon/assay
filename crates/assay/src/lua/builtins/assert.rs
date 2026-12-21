@@ -167,7 +167,7 @@ pub fn register_assert(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-fn extract_string_arg(lua: &Lua, val: Option<Value>) -> Option<String> {
+pub(crate) fn extract_string_arg(lua: &Lua, val: Option<Value>) -> Option<String> {
     match val {
         Some(Value::String(s)) => s.to_str().ok().map(|s| s.to_string()),
         Some(other) => {
@@ -178,7 +178,7 @@ fn extract_string_arg(lua: &Lua, val: Option<Value>) -> Option<String> {
     }
 }
 
-fn lua_values_equal(a: &Value, b: &Value) -> bool {
+pub(crate) fn lua_values_equal(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Nil, Value::Nil) => true,
         (Value::Boolean(a), Value::Boolean(b)) => a == b,
@@ -192,7 +192,7 @@ fn lua_values_equal(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn lua_value_to_f64(val: Value) -> Option<f64> {
+pub(crate) fn lua_value_to_f64(val: Value) -> Option<f64> {
     match val {
         Value::Integer(i) => Some(i as f64),
         Value::Number(f) => Some(f),
@@ -200,7 +200,7 @@ fn lua_value_to_f64(val: Value) -> Option<f64> {
     }
 }
 
-fn format_lua_value(val: &Value) -> String {
+pub(crate) fn format_lua_value(val: &Value) -> String {
     match val {
         Value::Nil => "nil".to_string(),
         Value::Boolean(b) => b.to_string(),
@@ -214,7 +214,7 @@ fn format_lua_value(val: &Value) -> String {
     }
 }
 
-fn lua_string_literal(s: &str) -> String {
+pub(crate) fn lua_string_literal(s: &str) -> String {
     let escaped = s
         .replace('\\', "\\\\")
         .replace('"', "\\\"")

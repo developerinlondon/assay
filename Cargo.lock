@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "assay-lua"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "anyhow",
  "assay-authz",

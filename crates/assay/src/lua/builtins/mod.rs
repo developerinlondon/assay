@@ -3,6 +3,7 @@ mod apt;
 mod assert;
 mod authz;
 mod cgroup;
+mod check;
 mod compress;
 pub mod core;
 mod crypto;
@@ -40,6 +41,7 @@ pub fn register_all(lua: &mlua::Lua, client: reqwest::Client) -> mlua::Result<()
     serialization::register_yaml(lua)?;
     serialization::register_toml(lua)?;
     assert::register_assert(lua)?;
+    check::register_check(lua)?;
     core::register_log(lua)?;
     core::register_env(lua)?;
     core::register_sleep(lua)?;

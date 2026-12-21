@@ -501,6 +501,7 @@ resolves; `AGENTS.md` carries the complete list harvested from the modules thems
 | --- | --- |
 | **Monitoring & Observability** | |
 | `assay.alertmanager` |  |
+| `assay.datadog` | Datadog LLM Observability (Agent Observability): projects, datasets, records, experiments, and span search |
 | `assay.grafana` |  |
 | `assay.loki` |  |
 | `assay.prometheus` |  |
@@ -546,6 +547,7 @@ resolves; `AGENTS.md` carries the complete list harvested from the modules thems
 | **AI Agents & Workflow** | |
 | `assay.ai-agents` |  |
 | `assay.clickup` | ClickUp REST API — tasks, lists, spaces, goals, custom fields, time tracking, and Docs |
+| `assay.eval` | LLM agent evaluations: YAML task sets, HTTP/A2A/custom adapters, checks and an LLM judge, tracing, stats, and reporters |
 | `assay.excalidash` | ExcaliDash REST API — Excalidraw drawings, collections, version history, and sharing |
 | `assay.github` |  |
 | `assay.gitlab` |  |
