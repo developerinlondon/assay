@@ -376,6 +376,9 @@ fn rebuild_authorize_url(ctx: &AuthCtx, req: &AuthorizeRequest) -> String {
     if let Some(m) = &req.code_challenge_method {
         url.push_str(&format!("&code_challenge_method={}", url_encode(m)));
     }
+    if let Some(prompt) = &req.prompt {
+        url.push_str(&format!("&prompt={}", url_encode(prompt)));
+    }
     if let Some(r) = &req.resource {
         url.push_str(&format!("&resource={}", url_encode(r)));
     }

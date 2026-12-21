@@ -187,11 +187,9 @@ pub fn render_invite(mail: &InviteMail<'_>) -> RenderedInvite {
         .map(|n| format!("Their note:\n{n}\n\n"))
         .unwrap_or_default();
     let text = format!(
-        "{inviter} invited you to NeutronID.\n\n{note_text}\
+        "{inviter} invited you to create an account.\n\n{note_text}\
          Your invite code: {code}\n{expiry}\n\n\
-         Create your NeutronID Org:\n{url}\n\n\
-         What you get: your own Org and account, each with its own DID; \
-         agents you register under your Org; Peg, already subscribed.\n\n\
+         Create your account:\n{url}\n\n\
          You received this because {inviter} entered your address. If you did not \
          expect it, ignore it: the code does nothing until someone uses it.",
         inviter = mail.inviter,
@@ -217,22 +215,16 @@ pub fn render_invite(mail: &InviteMail<'_>) -> RenderedInvite {
          font-family:system-ui,-apple-system,Segoe UI,sans-serif\">\
          <div class=\"card\" style=\"max-width:520px;margin:0 auto;padding:28px;\
          background:#fff;border-radius:12px\">\
-         <div style=\"font-size:20px;font-weight:700\">agentid<span style=\"opacity:.6\">.rs</span></div>\
-         <p style=\"font-size:16px\"><b>{inviter}</b> invited you to NeutronID.</p>{note_html}\
+         <div style=\"font-size:20px;font-weight:700\">Your invitation</div>\
+         <p style=\"font-size:16px\"><b>{inviter}</b> invited you to create an account.</p>{note_html}\
          <div class=\"code\" style=\"text-align:center;padding:18px;margin:18px 0;border-radius:10px;\
          background:#f1f2fb\"><div style=\"font-size:12px;opacity:.7\">Your invite code</div>\
          <div style=\"font:700 22px ui-monospace,Menlo,monospace;letter-spacing:.06em;margin:6px 0\">{code}</div>\
          <div style=\"font-size:12px;opacity:.7\">{expiry}</div></div>\
          <p style=\"text-align:center\"><a href=\"{url}\" style=\"display:inline-block;padding:12px 22px;\
          background:#4f46e5;color:#fff;border-radius:8px;text-decoration:none;font-weight:600\">\
-         Create your NeutronID Org</a></p>\
+         Create your account</a></p>\
          <p style=\"text-align:center;font-size:12px;opacity:.7\">{url_text}</p>\
-         <h3 style=\"font-size:14px\">What you get</h3>\
-         <ul style=\"padding-left:18px;font-size:14px;line-height:1.6\">\
-         <li><b>Your own Org, with its DID.</b> You are its first Admin.</li>\
-         <li><b>Your own account, with its DID.</b></li>\
-         <li><b>Agents.</b> Register agents under your Org; each gets its own DID and key.</li>\
-         <li><b>Peg, included.</b> Work tracking for you and your agents, already subscribed.</li></ul>\
          <p style=\"font-size:12px;opacity:.7\">You received this because {inviter} entered your \
          address. If you did not expect it, ignore it: the code does nothing until someone uses it.</p>\
          </div></body></html>",
@@ -242,7 +234,7 @@ pub fn render_invite(mail: &InviteMail<'_>) -> RenderedInvite {
         url_text = escape(mail.signup_url),
     );
     RenderedInvite {
-        subject: format!("{} invited you to create your NeutronID Org", mail.inviter),
+        subject: format!("{} invited you to create an account", mail.inviter),
         text,
         html,
     }
@@ -267,9 +259,12 @@ mod tests {
     #[test]
     fn the_email_carries_inviter_code_link_note_and_expiry() {
         let r = render_invite(&mail("Nayeem", Some("Say hi when you are in.")));
-        assert_eq!(r.subject, "Nayeem invited you to create your NeutronID Org");
+        assert_eq!(r.subject, "Nayeem invited you to create an account");
         for part in [&r.text, &r.html] {
             assert!(part.contains("Nayeem"));
+            assert!(part.contains("Create your account"));
+            assert!(!part.contains("already subscribed"));
+            assert!(!part.contains("agentid"));
             assert!(part.contains("INV-7QK2-M9XD-4TFA"));
             assert!(part.contains("https://identity.example.test/signup?code=INV-7QK2-M9XD-4TFA"));
             assert!(part.contains("Say hi when you are in."));

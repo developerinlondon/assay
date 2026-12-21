@@ -368,7 +368,22 @@ async fn consent_is_remembered_per_org(pg: bool) {
         acme
     );
 
-    let choose = authorize(&r, OWNER, "&prompt=select_account", true).await;
+    // A login redirect must still let the owner switch away from the remembered org.
+    let login = authorize(&r, "expired", "&prompt=select_account", false).await;
+    let base = url::Url::parse("https://id.example.test").unwrap();
+    let redirect = base.join(login.location.as_deref().unwrap()).unwrap();
+    assert_eq!(redirect.path(), "/auth/login");
+    let (_, resume) = redirect
+        .query_pairs()
+        .find(|(k, _)| k == "return_to")
+        .unwrap();
+    let resume = base.join(&resume).unwrap();
+    let request = Request::get(&resume[url::Position::BeforePath..])
+        .header(header::COOKIE, format!("assay_session=sess_{OWNER}"))
+        .header(header::ACCEPT, "application/json")
+        .body(Body::empty())
+        .unwrap();
+    let choose = send(&r, request).await;
     assert_eq!(
         choose.status,
         StatusCode::OK,

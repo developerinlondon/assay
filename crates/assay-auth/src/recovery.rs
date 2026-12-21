@@ -672,7 +672,7 @@ mod smtp_tests {
         let formatted = String::from_utf8(message.formatted()).unwrap();
         assert!(formatted.contains("From: \"Example Auth\" <noreply@example.com>"));
         assert!(formatted.contains("To: sam@example.com"));
-        assert!(formatted.contains("Subject: Nayeem invited you to create your NeutronID Org"));
+        assert!(formatted.contains("Subject: Nayeem invited you to create an account"));
         assert!(formatted.contains("multipart/alternative"));
     }
 

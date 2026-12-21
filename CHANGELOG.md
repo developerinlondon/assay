@@ -2,6 +2,13 @@
 
 All notable changes to Assay are documented here.
 
+## assay-auth 0.13.1 — 2026-12-21
+
+OIDC clients can discover the `org` scope even when MCP is enabled. Signing in preserves an explicit
+request to select an organisation or review consent, including when a previous choice is remembered.
+Sign-up invitations use the configured sign-up link and no longer promise a particular service or
+display a fixed provider brand.
+
 ## assay-lua 0.25.1 — 2026-12-21
 
 Patch release. LLM agent evaluations now run as small Assay scripts in a Job or CI step: a recording

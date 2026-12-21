@@ -36,7 +36,7 @@ pub fn extend_metadata(doc: &mut Value, issuer: &str, mcp: &McpProvider) {
         "client_id_metadata_document_supported".into(),
         json!(mcp.config.cimd_enabled),
     );
-    let mut scopes: Vec<String> = ["openid", "email", "profile"]
+    let mut scopes: Vec<String> = ["openid", "email", "profile", "org"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -178,6 +178,12 @@ mod tests {
         assert_eq!(
             doc["authorization_response_iss_parameter_supported"],
             json!(true)
+        );
+        assert!(
+            doc["scopes_supported"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("org"))
         );
         let grants = doc["grant_types_supported"].as_array().unwrap();
         assert!(grants.contains(&json!(DEVICE_CODE_GRANT)));

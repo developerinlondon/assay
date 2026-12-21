@@ -22,7 +22,7 @@ pub fn build_discovery(issuer: &str) -> Value {
         "revocation_endpoint": format!("{issuer}/revoke"),
         "introspection_endpoint": format!("{issuer}/introspect"),
         "end_session_endpoint": format!("{issuer}/logout"),
-        "scopes_supported": ["openid", "email", "profile", "offline_access"],
+        "scopes_supported": ["openid", "email", "profile", "org", "offline_access"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "subject_types_supported": ["public"],
@@ -72,6 +72,12 @@ mod tests {
         ] {
             assert!(doc.get(field).is_some(), "missing {field}: {doc}");
         }
+        assert!(
+            doc["scopes_supported"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("org"))
+        );
         assert_eq!(doc["issuer"], "https://idp.example.com");
         assert_eq!(
             doc["authorization_endpoint"],
