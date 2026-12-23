@@ -231,7 +231,10 @@ async fn picking_one_org_binds_every_token_to_it(pg: bool) {
 
     let html = authorize(&r, OWNER, "", false).await;
     assert!(html.body.contains(r#"name="org" value=""#), "{}", html.body);
-    assert!(html.body.contains("does not receive your other Orgs"));
+    assert!(
+        html.body
+            .contains("Only the organisation you select is shared with Example App.")
+    );
     assert!(html.body.contains("Selected organisation"));
     assert!(!html.body.contains("choosing Allow also subscribes"));
 

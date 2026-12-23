@@ -45,7 +45,7 @@ impl ConsentPage<'_> {
             .collect::<String>();
         let privacy = if picker.is_some() {
             format!(
-                r#"<p class="limit">{}<span>{} does not receive your other Orgs, or that you have them.</span></p>"#,
+                r#"<p class="limit">{}<span>Only the organisation you select is shared with {}.</span></p>"#,
                 icon(Icon::Lock),
                 esc(self.client_name)
             )
