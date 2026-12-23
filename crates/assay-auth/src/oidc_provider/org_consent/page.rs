@@ -6,9 +6,10 @@ use axum::response::{IntoResponse, Json, Response};
 use serde_json::json;
 
 use super::OrgChoice;
+use crate::oidc_provider::consent::ConsentPage;
 use crate::oidc_provider::handlers::html_escape_simple as esc;
 use crate::oidc_provider::mcp::pages::{
-    Icon, Tone, document_at, icon, identicon, respond, short_did, status_card,
+    Icon, Tone, consent_document, identicon, respond, short_did, status_card,
 };
 
 pub(super) struct View<'a> {
@@ -89,21 +90,19 @@ fn no_orgs(v: &View<'_>) -> Response {
     );
     respond(
         StatusCode::FORBIDDEN,
-        document_at(
+        consent_document(
             &format!("Sign in to {}", v.client_name),
             v.issuer,
             v.owner,
-            false,
             &card,
         ),
     )
 }
 
-pub(super) fn html(v: &View<'_>) -> Response {
+pub(super) fn html(v: &View<'_>, service: Option<&str>) -> Response {
     if v.orgs.is_empty() {
         return no_orgs(v);
     }
-    let client = esc(v.client_name);
     let options = v
         .orgs
         .iter()
@@ -114,38 +113,16 @@ pub(super) fn html(v: &View<'_>) -> Response {
     } else {
         "Sign in as"
     };
-    let scopes = v
-        .scopes
-        .iter()
-        .map(|s| format!("<code>{}</code>", esc(s)))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let body = format!(
-        r#"<div class="card"><div class="sec"><h1 class="md">Sign in to {client}</h1><p class="lede">{client} wants to know which of your Orgs you are signing in as.</p></div>
-<form method="post" action="{action}" autocomplete="off">{hidden}
-<div class="sec"><h2>{heading}</h2><fieldset class="opts"><legend class="sr">Which Org will you sign in to {client} as?</legend><div class="list">{options}</div></fieldset></div>
-<div class="sec"><h2>{client} will receive</h2><dl class="facts">
-<dt>Org</dt><dd>The one you pick: its name and DID</dd>
-<dt>You</dt><dd>Your DID</dd>
-<dt>Role</dt><dd>Your role in that Org</dd>
-<dt>Scopes</dt><dd>{scopes}</dd>
-</dl><p class="limit">{lock}<span>{client} does not receive your other Orgs, or that you have them.</span></p></div>
-<div class="actions"><div class="btns"><button class="btn btn-p" type="submit" name="decision" value="allow">{check}Allow</button><button class="btn" type="submit" name="decision" value="deny">Deny</button></div></div></form></div>
-<p class="issuer">Issued by {issuer}</p>"#,
-        action = esc(&v.form_action),
-        hidden = hidden(v),
-        lock = icon(Icon::Lock),
-        check = icon(Icon::Check),
-        issuer = esc(v.issuer),
+    let picker = format!(
+        r#"<div class="sec"><h2>{heading}</h2><fieldset class="opts"><legend class="sr">Which organisation will you sign in to {} as?</legend><div class="list">{options}</div></fieldset></div>"#,
+        esc(v.client_name)
     );
-    respond(
-        StatusCode::OK,
-        document_at(
-            &format!("Sign in to {}", v.client_name),
-            v.issuer,
-            v.owner,
-            true,
-            &body,
-        ),
-    )
+    ConsentPage {
+        client_name: v.client_name,
+        issuer: v.issuer,
+        scopes: v.scopes,
+        csrf_token: v.csrf_token,
+        resume_token: v.resume_token,
+    }
+    .response(v.owner, Some(&picker), service)
 }

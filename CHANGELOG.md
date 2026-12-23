@@ -2,6 +2,13 @@
 
 All notable changes to Assay are documented here.
 
+## assay-auth 0.13.2 — 2026-12-23
+
+OIDC consent now explains each requested scope alongside its identifier and shows the issuer and
+signed-in account. Both forms adapt to narrow screens and dark mode. When a sign-in can subscribe an
+organisation to a linked service, the page explains that before approval. The provider protects both
+forms against framing and caching and permits only its own embedded stylesheet.
+
 ## assay-auth 0.13.1 — 2026-12-21
 
 OIDC clients can discover the `org` scope even when MCP is enabled. Signing in preserves an explicit

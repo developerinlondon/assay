@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::Form;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{Html, IntoResponse, Json, Redirect, Response};
+use axum::response::{IntoResponse, Json, Redirect, Response};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -315,7 +315,8 @@ async fn authorize_post_validate(
             csrf_token: &session.csrf_token,
             resume_token: &signed,
         };
-        let mut response = Html(page.render_html()).into_response();
+        let owner = super::mcp::consent::owner_label(&ctx, &session.user_id).await;
+        let mut response = page.response(owner.as_deref(), None, None);
         // Set the resume cookie so the consent POST can rebuild the
         // authorize request without trusting form payload alone.
         if let Ok(value) = resume_set_cookie(provider, &resume).parse() {

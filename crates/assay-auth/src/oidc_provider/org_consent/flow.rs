@@ -95,7 +95,11 @@ pub(crate) async fn authorize(
     let mut response = if wants_json(headers) {
         page::json(&view)
     } else {
-        page::html(&view)
+        let service = match provider.clients.service(&client.client_id).await {
+            Ok(link) => link.map(|(_, slug)| slug),
+            Err(_) => return server_error_html("Could not check the requested service."),
+        };
+        page::html(&view, service.as_deref())
     };
     if let Ok(value) = resume_set_cookie(provider, &resume).parse() {
         response.headers_mut().append(header::SET_COOKIE, value);

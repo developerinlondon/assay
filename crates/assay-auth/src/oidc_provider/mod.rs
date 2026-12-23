@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{FromRef, State};
-use axum::response::{Html, IntoResponse};
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use url::Url;
 
@@ -348,11 +348,7 @@ where
     spec_router::<S>().merge(admin_router::<S>())
 }
 
-/// Lightweight preview handler for the consent screen so the askama
-/// template compiles + the route is reachable from a browser. Phase 8's
-/// real consent flow is in [`handlers::consent_get`] — this stays as
-/// the GET fallback that just renders a sample page (no real flow
-/// state).
+/// Public preview of the same sign-in screen without a session or live grant.
 async fn consent_preview(State(ctx): State<AuthCtx>) -> impl IntoResponse {
     let issuer = ctx
         .oidc_provider
@@ -371,7 +367,7 @@ async fn consent_preview(State(ctx): State<AuthCtx>) -> impl IntoResponse {
         csrf_token: "csrf_preview",
         resume_token: "resume_preview",
     };
-    Html(page.render_html())
+    page.response(None, None, None)
 }
 
 #[cfg(test)]

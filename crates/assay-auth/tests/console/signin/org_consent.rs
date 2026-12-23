@@ -232,6 +232,8 @@ async fn picking_one_org_binds_every_token_to_it(pg: bool) {
     let html = authorize(&r, OWNER, "", false).await;
     assert!(html.body.contains(r#"name="org" value=""#), "{}", html.body);
     assert!(html.body.contains("does not receive your other Orgs"));
+    assert!(html.body.contains("Selected organisation"));
+    assert!(!html.body.contains("choosing Allow also subscribes"));
 
     let tokens = sign_in_as(&r, OWNER, &acme, "").await;
     for kind in ["id_token", "access_token"] {
@@ -521,6 +523,8 @@ async fn consent_installs_the_service_with_permission_once(pg: bool) {
     join_org(&r.l, OWNER, &acme, STRANGER, "member").await;
     join_org(&r.l, OWNER, &acme, THIRD, "admin").await;
     let page = authorize(&r, STRANGER, "", false).await;
+    assert!(page.body.contains("choosing Allow also subscribes"));
+    assert!(page.body.contains("<bdi>board</bdi>"));
     let refused = decide(&r, STRANGER, &page, Some(&acme), "allow").await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert!(

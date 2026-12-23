@@ -108,6 +108,30 @@ pub fn document_at(
     wide: bool,
     body: &str,
 ) -> String {
+    layout(title, issuer, owner, wide, body, &wordmark())
+}
+
+pub(in crate::oidc_provider) fn consent_document(
+    title: &str,
+    issuer: &str,
+    owner: Option<&str>,
+    body: &str,
+) -> String {
+    let mark = format!(
+        r#"<span class="consent-label">{}Sign-in request</span>"#,
+        icon(Icon::Shield)
+    );
+    layout(title, issuer, owner, true, body, &mark)
+}
+
+fn layout(
+    title: &str,
+    issuer: &str,
+    owner: Option<&str>,
+    wide: bool,
+    body: &str,
+    wm: &str,
+) -> String {
     let who = owner
         .map(|o| {
             format!(
@@ -122,7 +146,6 @@ pub fn document_at(
 <main class="shell{wide}"><div class="top">{wm}{who}</div>{body}</main></body></html>"#,
         title = esc(title),
         wide = if wide { " wide" } else { "" },
-        wm = wordmark(),
     )
 }
 

@@ -91,6 +91,12 @@ async fn consent_form_posts_inside_the_mount_prefix() {
         .unwrap();
     let page = send(&app, page_req).await;
     assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(page.headers()[header::X_FRAME_OPTIONS], "DENY");
+    assert_eq!(
+        page.headers()[header::CONTENT_SECURITY_POLICY],
+        assay_auth::oidc_provider::mcp::pages::content_security_policy()
+    );
     let resume_cookie = page
         .headers()
         .get_all(header::SET_COOKIE)
@@ -102,6 +108,10 @@ async fn consent_form_posts_inside_the_mount_prefix() {
     let resume_token = resume_cookie.split_once('=').unwrap().1.to_string();
     let html =
         String::from_utf8(to_bytes(page.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    assert!(html.contains("Signed in as"));
+    assert!(html.contains(&format!(r#"href="{ISSUER}/logout""#)));
+    assert!(html.contains("Sign you in"));
+    assert!(!html.contains("Selected organisation"));
 
     let action = html
         .split("action=\"")
