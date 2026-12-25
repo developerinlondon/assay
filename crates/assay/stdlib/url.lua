@@ -5,6 +5,8 @@
 --- @quickref url.encode(s) -> string | RFC 3986 percent-encode a string (space -> %20)
 --- @quickref url.encode_form(t) -> string | Build application/x-www-form-urlencoded body
 --- @quickref url.decode(s) -> string | Inverse of encode (also turns '+' into space)
+--- @quickref url.segment(v) -> string | Encode one path segment; refuses nil, "", "." and ".."
+--- @quickref url.id(v) -> string | Format a numeric id; refuses all but whole positive numbers
 
 local M = {}
 
@@ -31,6 +33,26 @@ function M.encode(s)
     end
   end
   return table.concat(out)
+end
+
+-- "." stays unencoded, so a dot segment would move up the path.
+function M.segment(v)
+  local kind = type(v)
+  if (kind ~= "string" and kind ~= "number") or v == "" or v == "." or v == ".." then
+    error("url.segment: invalid path segment " .. (kind == "string" and ("'" .. v .. "'") or kind))
+  end
+  return M.encode(v)
+end
+
+function M.id(v)
+  local n = v
+  if type(v) == "string" and v:match("^%d+$") then n = tonumber(v) end
+  -- 2^53: beyond it a float no longer names one integer.
+  if math.type(n) == "float" and n < 2 ^ 53 then n = math.tointeger(n) end
+  if math.type(n) ~= "integer" or n < 1 then
+    error("url.id: expected a whole positive number, got " .. tostring(v))
+  end
+  return string.format("%d", n)
 end
 
 local function stringify(v)

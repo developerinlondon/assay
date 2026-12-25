@@ -18,6 +18,10 @@ local url = require("assay.url")
   stringified via `tostring`; booleans become `"true"` / `"false"`.
 - `url.decode(s)` -> `string` — Inverse of `encode`. Decodes `%XX` to bytes and also turns `+` into
   a space (form-decode convention).
+- `url.segment(v)` -> `string` — Encode a string or number as one path segment. Refuses `nil`, `""`,
+  `"."` and `".."`.
+- `url.id(v)` -> `string` — Format a numeric id. Accepts whole positive numbers and strings of
+  digits; `5.0` becomes `"5"`.
 
 ### Why it exists
 
