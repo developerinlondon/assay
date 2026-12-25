@@ -12,6 +12,7 @@
 
 local M = {}
 local oauth2 = require("assay.oauth2")
+local url = require("assay.url")
 
 local GCAL_API = "https://www.googleapis.com"
 local TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -107,10 +108,10 @@ function M.client(opts)
   function c.events:list(events_opts)
     events_opts = events_opts or {}
     local params = {}
-    if events_opts.timeMin then params[#params + 1] = "timeMin=" .. events_opts.timeMin end
-    if events_opts.timeMax then params[#params + 1] = "timeMax=" .. events_opts.timeMax end
-    if events_opts.maxResults then params[#params + 1] = "maxResults=" .. events_opts.maxResults end
-    if events_opts.q then params[#params + 1] = "q=" .. events_opts.q end
+    if events_opts.timeMin then params[#params + 1] = "timeMin=" .. url.encode(events_opts.timeMin) end
+    if events_opts.timeMax then params[#params + 1] = "timeMax=" .. url.encode(events_opts.timeMax) end
+    if events_opts.maxResults then params[#params + 1] = "maxResults=" .. url.id(events_opts.maxResults) end
+    if events_opts.q then params[#params + 1] = "q=" .. url.encode(events_opts.q) end
     local qs = ""
     if #params > 0 then qs = "?" .. table.concat(params, "&") end
     local result = api_get("/calendar/v3/calendars/primary/events" .. qs)
@@ -121,7 +122,7 @@ function M.client(opts)
   end
 
   function c.events:get(event_id)
-    return api_get("/calendar/v3/calendars/primary/events/" .. event_id)
+    return api_get("/calendar/v3/calendars/primary/events/" .. url.segment(event_id))
   end
 
   function c.events:create(event)
@@ -129,11 +130,11 @@ function M.client(opts)
   end
 
   function c.events:update(event_id, event)
-    return api_put("/calendar/v3/calendars/primary/events/" .. event_id, event)
+    return api_put("/calendar/v3/calendars/primary/events/" .. url.segment(event_id), event)
   end
 
   function c.events:delete(event_id)
-    return api_delete("/calendar/v3/calendars/primary/events/" .. event_id)
+    return api_delete("/calendar/v3/calendars/primary/events/" .. url.segment(event_id))
   end
 
   -- ===== Calendars =====

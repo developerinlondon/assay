@@ -16,7 +16,13 @@
 --- @quickref c.experiments:push_results(experiment_id, records) -> data | Push one span plus metrics per record
 --- @quickref c:search_spans(opts?) -> data | Search LLM Observability spans by filter
 
+local url = require("assay.url")
+
 local M = {}
+
+local EXPERIMENT_FILTERS = "filter[project_id] filter[dataset_id] filter[id] filter[name] "
+  .. "filter[experiment] filter[metadata] filter[parent_experiment_id] filter[is_deleted] "
+  .. "include[user_data] include[dataset_names] page[cursor] page[limit]"
 
 local V1 = "/api/v2/llm-obs/v1"
 local MAX_WAIT_S = 30
@@ -39,20 +45,14 @@ function M.client(opts)
     return h
   end
 
-  local function urlencode(str)
-    return tostring(str):gsub("([^%w%-%.%_%~])", function(ch)
-      return string.format("%%%02X", string.byte(ch))
-    end)
-  end
-
   local function build_query(params)
     if not params then return "" end
     local parts = {}
     for k, v in pairs(params) do
       if type(v) == "table" then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(table.concat(v, ","))
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(table.concat(v, ","))
       elseif v ~= nil then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(v)
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(v)
       end
     end
     table.sort(parts)
@@ -82,7 +82,7 @@ function M.client(opts)
   -- guess; both are capped. Exhaustion and other statuses raise with the
   -- status and body, per the module contract.
   local function request(verb, path_str, body, query_params)
-    local url = base_url .. V1 .. path_str .. build_query(query_params)
+    local address = base_url .. V1 .. path_str .. build_query(query_params)
     local send = verb == "GET" and http.get or http.post
     local attempt = 0
     while true do
@@ -92,9 +92,9 @@ function M.client(opts)
       if body ~= nil then call_opts.headers["Content-Type"] = "application/json" end
       local resp
       if body ~= nil then
-        resp = send(url, body, call_opts)
+        resp = send(address, body, call_opts)
       else
-        resp = send(url, call_opts)
+        resp = send(address, call_opts)
       end
       if resp.status >= 200 and resp.status < 300 then
         local parsed = decode(resp)
@@ -121,7 +121,7 @@ function M.client(opts)
   end
 
   local function project_path(project_id, suffix)
-    return "/" .. urlencode(project_id) .. suffix
+    return "/" .. url.segment(project_id) .. suffix
   end
 
   local c = {}
@@ -166,7 +166,7 @@ function M.client(opts)
 
   function c.datasets:versions(project_id, dataset_id)
     local data = get(project_path(project_id,
-      "/datasets/" .. urlencode(dataset_id) .. "/versions"))
+      "/datasets/" .. url.segment(dataset_id) .. "/versions"))
     return data or {}
   end
 
@@ -187,7 +187,7 @@ function M.client(opts)
     local attributes = { records = wire_records }
     if append_opts.deduplicate ~= nil then attributes.deduplicate = append_opts.deduplicate end
     return post(project_path(project_id,
-        "/datasets/" .. urlencode(dataset_id) .. "/records"),
+        "/datasets/" .. url.segment(dataset_id) .. "/records"),
       { data = { type = "datasets", attributes = attributes } })
   end
 
@@ -213,7 +213,8 @@ function M.client(opts)
   end
 
   function c.experiments:list(list_opts)
-    local query_params = list_opts and list_opts.query or nil
+    local query_params = url.only_keys(list_opts and list_opts.query, EXPERIMENT_FILTERS,
+      "datadog: experiments:list")
     local data = get("/experiments", query_params)
     return data or {}
   end
@@ -226,7 +227,7 @@ function M.client(opts)
   end
 
   function c.experiments:push_event(experiment_id, event)
-    return post("/experiments/" .. urlencode(experiment_id) .. "/events",
+    return post("/experiments/" .. url.segment(experiment_id) .. "/events",
       events_body(event.spans, event.metrics))
   end
 
@@ -277,7 +278,7 @@ function M.client(opts)
         metrics[#metrics + 1] = record_metric(metric, span.span_id)
       end
     end
-    return post("/experiments/" .. urlencode(experiment_id) .. "/events",
+    return post("/experiments/" .. url.segment(experiment_id) .. "/events",
       events_body(spans, metrics))
   end
 

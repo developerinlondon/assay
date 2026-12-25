@@ -82,3 +82,5 @@ copy for the domain join — Companies House simply does not hold one.
 
 Records use the shared [`lead_provider`](lead_provider.html) company shape with
 `provider = "registry:companies_house"`.
+
+`limit` on `search` and `officers` is a whole number from 1 to 100.

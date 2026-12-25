@@ -19,6 +19,7 @@ local DEFAULT_MODEL = "jev-latest"
 
 -- The vendor's own SDK makes three attempts in all, backing off from half a
 -- second and doubling to a five-second ceiling.
+local MAX_ATTEMPTS = 10
 local DEFAULT_ATTEMPTS = 3
 local DEFAULT_RETRY_DELAY_S = 0.5
 local MAX_BACKOFF_S = 5
@@ -242,7 +243,8 @@ end
 ---
 --- `opts.api_key` or `TYPESAFE_API_KEY`. `opts.base_url` and `opts.model`
 --- override the defaults; `opts.attempts` and `opts.retry_delay_s` the retry
---- budget. A `retry_delay_s` of zero retries without waiting.
+--- budget. `attempts` is a whole number from 1 to 10. A `retry_delay_s` of zero
+--- retries without waiting.
 function M.client(opts)
   opts = opts or {}
   local api_key = opts.api_key or env.get("TYPESAFE_API_KEY")
@@ -344,8 +346,8 @@ function M.client(opts)
     local body = { state = state, model = o.model or model, questions = questions }
     local target = base_url .. ENDPOINT
     local tries = o.attempts or attempts
-    if type(tries) ~= "number" or tries < 1 then
-      raise("attempts must be at least 1")
+    if type(tries) ~= "number" or not (tries >= 1 and tries <= MAX_ATTEMPTS and tries % 1 == 0) then
+      raise("attempts must be at least 1 and at most " .. MAX_ATTEMPTS .. ", a whole number")
     end
     local base_delay = o.retry_delay_s or retry_delay_s
 

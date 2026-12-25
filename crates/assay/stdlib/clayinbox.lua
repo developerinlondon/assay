@@ -16,6 +16,7 @@
 --- @quickref meta -> {truncated, cap, seen} | On every list call; truncated means a cap stopped the walk and rows may be missing
 
 local cost = require("assay.vendor_cost")
+local url = require("assay.url")
 
 local M = {}
 
@@ -224,7 +225,7 @@ function M.client(opts)
   function c:available(domain)
     local name = lower(domain)
     if name == "" then return fail("config", nil, "available needs a domain") end
-    local data, err = get("/domain/available?domain=" .. name)
+    local data, err = get("/domain/available?domain=" .. url.encode(name))
     if not data then return nil, err end
     return {
       domain = name,
@@ -298,7 +299,9 @@ function M.client(opts)
   function c:app_password(id)
     local box = trim(id)
     if box == "" then return fail("config", nil, "app_password needs a mailbox id") end
-    local data, err = get("/mailbox/" .. box .. "/app-password")
+    local ok, part = pcall(url.segment, box)
+    if not ok then return fail("config", nil, "app_password needs a mailbox id") end
+    local data, err = get("/mailbox/" .. part .. "/app-password")
     if not data then return nil, err end
     local password = type(data.app_password) == "string" and data.app_password
       or (type(data) == "string" and data or nil)

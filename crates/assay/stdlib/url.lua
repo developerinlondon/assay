@@ -7,6 +7,8 @@
 --- @quickref url.decode(s) -> string | Inverse of encode (also turns '+' into space)
 --- @quickref url.segment(v) -> string | Encode one path segment; refuses nil, "", "." and ".."
 --- @quickref url.id(v) -> string | Format a numeric id; refuses all but whole positive numbers
+--- @quickref url.path(s) -> string | Encode a "/"-separated path; refuses "." and ".." parts
+--- @quickref url.only_keys(t, words, label) -> t | Refuse option keys outside a space-separated list
 
 local M = {}
 
@@ -53,6 +55,30 @@ function M.id(v)
     error("url.id: expected a whole positive number, got " .. tostring(v))
   end
   return string.format("%d", n)
+end
+
+function M.path(v)
+  if type(v) ~= "string" or v == "" then error("url.path: invalid path") end
+  local parts = {}
+  for part in (v .. "/"):gmatch("([^/]*)/") do
+    parts[#parts + 1] = part == "" and "" or M.segment(part)
+  end
+  return table.concat(parts, "/")
+end
+
+-- `key[]` and `not[key]` spell an array and a negated filter of `key`.
+function M.only_keys(given, words, label)
+  if given == nil then return nil end
+  if type(given) ~= "table" then error(label .. ": options must be a table") end
+  local allowed = {}
+  for word in words:gmatch("%S+") do allowed[word] = true end
+  for key in pairs(given) do
+    local name = type(key) == "string" and key:gsub("%[%]$", "")
+    if not (name and allowed[name:match("^not%[([%w_]+)%]$") or name]) then
+      error(label .. ": unknown option '" .. tostring(key) .. "'")
+    end
+  end
+  return given
 end
 
 local function stringify(v)

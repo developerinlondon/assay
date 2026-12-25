@@ -5,6 +5,9 @@ mod common;
 
 mod github;
 mod gitlab;
+mod saas;
+mod storage;
+mod vendors;
 
 use common::run_lua;
 use wiremock::matchers::any;

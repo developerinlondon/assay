@@ -120,30 +120,8 @@ local OPTIONS = {
   ["deploy_tokens:create"] = "name scopes expires_at username",
 }
 
-for call, words in pairs(OPTIONS) do
-  local keys = {}
-  for word in words:gmatch("%S+") do keys[word] = true end
-  OPTIONS[call] = keys
-end
-
--- Array and negated filters are spelled `key[]` and `not[key]`.
-local function option_name(key)
-  if type(key) ~= "string" then return nil end
-  local name = key:gsub("%[%]$", "")
-  return name:match("^not%[([%w_]+)%]$") or name
-end
-
 local function checked(call, given)
-  if given == nil then return nil end
-  if type(given) ~= "table" then
-    error("gitlab: " .. call .. " options must be a table")
-  end
-  for key in pairs(given) do
-    if not OPTIONS[call][option_name(key)] then
-      error("gitlab: unknown option '" .. tostring(key) .. "' for " .. call)
-    end
-  end
-  return given
+  return urls.only_keys(given, OPTIONS[call], "gitlab: " .. call)
 end
 
 local function scrub(value)

@@ -96,6 +96,12 @@ end
 --- is free and self-service, but the API rejects an unauthenticated call, so
 --- the client refuses to construct without one rather than failing later with
 --- a 401 that reads like an outage.
+local function page_size(limit)
+  local size = url.id(limit)
+  if tonumber(size) > 100 then error("companies_house: limit must be from 1 to 100") end
+  return size
+end
+
 function M.client(opts)
   opts = opts or {}
   local api_key = opts.api_key or env.get("COMPANIES_HOUSE_KEY")
@@ -132,7 +138,7 @@ function M.client(opts)
   local function number_of(company_number)
     local id = trim(company_number):gsub("%s", "")
     if id == "" then error("companies_house: a company number is required") end
-    return url.encode(id)
+    return url.segment(id)
   end
 
   local c = {}
@@ -140,7 +146,7 @@ function M.client(opts)
   function c:search(name, o)
     o = o or {}
     local body, from = api_get("/search/companies?q=" .. url.encode(trim(name))
-      .. "&items_per_page=" .. tostring(o.limit or 20))
+      .. "&items_per_page=" .. page_size(o.limit or 20))
     local out = {}
     for _, item in ipairs(body and body.items or {}) do
       out[#out + 1] = normalize(item, from)
@@ -159,7 +165,7 @@ function M.client(opts)
   function c:officers(company_number, o)
     o = o or {}
     local path_str = "/company/" .. number_of(company_number)
-      .. "/officers?items_per_page=" .. tostring(o.limit or 35)
+      .. "/officers?items_per_page=" .. page_size(o.limit or 35)
     if o.register_type then path_str = path_str .. "&register_type=" .. url.encode(o.register_type) end
     local body, from = api_get(path_str)
     local out = {}

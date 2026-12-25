@@ -35,7 +35,12 @@
 --- @quickref M.ensure_item(c, project_id, spec, opts?) -> item | Create a work item unless the name exists
 --- @quickref M.resolve_project(c, name?) -> project | The only project, or the one matching a name
 
+local url = require("assay.url")
+
 local M = {}
+
+-- The query options the list calls accept.
+local LIST_OPTIONS = "cursor per_page order_by expand fields external_id external_source"
 
 local V1 = "/api/v1"
 
@@ -53,20 +58,14 @@ function M.client(opts)
     return h
   end
 
-  local function urlencode(str)
-    return tostring(str):gsub("([^%w%-%.%_%~])", function(ch)
-      return string.format("%%%02X", string.byte(ch))
-    end)
-  end
-
   local function build_query(params)
     if not params then return "" end
     local parts = {}
     for k, v in pairs(params) do
       if type(v) == "table" then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(table.concat(v, ","))
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(table.concat(v, ","))
       elseif v ~= nil then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(v)
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(v)
       end
     end
     table.sort(parts)
@@ -85,11 +84,11 @@ function M.client(opts)
     if not workspace or workspace == "" then
       error("plane: no workspace slug; pass workspace= or set PLANE_WORKSPACE")
     end
-    return "/workspaces/" .. urlencode(workspace) .. suffix
+    return "/workspaces/" .. url.segment(workspace) .. suffix
   end
 
   local function proj_path(project_id, suffix)
-    return ws_path("/projects/" .. urlencode(project_id) .. suffix)
+    return ws_path("/projects/" .. url.segment(project_id) .. suffix)
   end
 
   local function api_get(path_str, query_params)
@@ -144,11 +143,11 @@ function M.client(opts)
   c.projects = {}
 
   function c.projects:list(query_opts)
-    return rows(api_get(ws_path("/projects/"), query_opts))
+    return rows(api_get(ws_path("/projects/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: projects:list")))
   end
 
   function c.projects:get(project_id)
-    return api_get(ws_path("/projects/" .. urlencode(project_id) .. "/"))
+    return api_get(ws_path("/projects/" .. url.segment(project_id) .. "/"))
   end
 
   function c.projects:create(project)
@@ -156,11 +155,11 @@ function M.client(opts)
   end
 
   function c.projects:update(project_id, patch)
-    return api_patch(ws_path("/projects/" .. urlencode(project_id) .. "/"), patch)
+    return api_patch(ws_path("/projects/" .. url.segment(project_id) .. "/"), patch)
   end
 
   function c.projects:delete(project_id)
-    return api_delete(ws_path("/projects/" .. urlencode(project_id) .. "/"))
+    return api_delete(ws_path("/projects/" .. url.segment(project_id) .. "/"))
   end
 
   -- ===== Work items =====
@@ -168,7 +167,7 @@ function M.client(opts)
   c.items = {}
 
   function c.items:page(project_id, query_opts)
-    local payload = api_get(proj_path(project_id, "/work-items/"), query_opts)
+    local payload = api_get(proj_path(project_id, "/work-items/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: items:page"))
     return {
       items = rows(payload),
       next_cursor = payload and payload.next_cursor or nil,
@@ -181,7 +180,7 @@ function M.client(opts)
   end
 
   function c.items:get(project_id, item_id)
-    return api_get(proj_path(project_id, "/work-items/" .. urlencode(item_id) .. "/"))
+    return api_get(proj_path(project_id, "/work-items/" .. url.segment(item_id) .. "/"))
   end
 
   function c.items:create(project_id, item)
@@ -189,11 +188,11 @@ function M.client(opts)
   end
 
   function c.items:update(project_id, item_id, patch)
-    return api_patch(proj_path(project_id, "/work-items/" .. urlencode(item_id) .. "/"), patch)
+    return api_patch(proj_path(project_id, "/work-items/" .. url.segment(item_id) .. "/"), patch)
   end
 
   function c.items:delete(project_id, item_id)
-    return api_delete(proj_path(project_id, "/work-items/" .. urlencode(item_id) .. "/"))
+    return api_delete(proj_path(project_id, "/work-items/" .. url.segment(item_id) .. "/"))
   end
 
   -- ===== States =====
@@ -201,7 +200,7 @@ function M.client(opts)
   c.states = {}
 
   function c.states:list(project_id, query_opts)
-    return rows(api_get(proj_path(project_id, "/states/"), query_opts))
+    return rows(api_get(proj_path(project_id, "/states/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: states:list")))
   end
 
   function c.states:create(project_id, state)
@@ -213,7 +212,7 @@ function M.client(opts)
   c.labels = {}
 
   function c.labels:list(project_id, query_opts)
-    return rows(api_get(proj_path(project_id, "/labels/"), query_opts))
+    return rows(api_get(proj_path(project_id, "/labels/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: labels:list")))
   end
 
   function c.labels:create(project_id, label)
@@ -225,11 +224,11 @@ function M.client(opts)
   c.cycles = {}
 
   function c.cycles:list(project_id, query_opts)
-    return rows(api_get(proj_path(project_id, "/cycles/"), query_opts))
+    return rows(api_get(proj_path(project_id, "/cycles/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: cycles:list")))
   end
 
   function c.cycles:get(project_id, cycle_id)
-    return api_get(proj_path(project_id, "/cycles/" .. urlencode(cycle_id) .. "/"))
+    return api_get(proj_path(project_id, "/cycles/" .. url.segment(cycle_id) .. "/"))
   end
 
   function c.cycles:create(project_id, cycle)
@@ -237,15 +236,15 @@ function M.client(opts)
   end
 
   function c.cycles:update(project_id, cycle_id, patch)
-    return api_patch(proj_path(project_id, "/cycles/" .. urlencode(cycle_id) .. "/"), patch)
+    return api_patch(proj_path(project_id, "/cycles/" .. url.segment(cycle_id) .. "/"), patch)
   end
 
   function c.cycles:delete(project_id, cycle_id)
-    return api_delete(proj_path(project_id, "/cycles/" .. urlencode(cycle_id) .. "/"))
+    return api_delete(proj_path(project_id, "/cycles/" .. url.segment(cycle_id) .. "/"))
   end
 
   function c.cycles:add_items(project_id, cycle_id, item_ids)
-    api_post(proj_path(project_id, "/cycles/" .. urlencode(cycle_id) .. "/cycle-issues/"),
+    api_post(proj_path(project_id, "/cycles/" .. url.segment(cycle_id) .. "/cycle-issues/"),
       { issues = item_ids })
     return true
   end
@@ -255,11 +254,11 @@ function M.client(opts)
   c.modules = {}
 
   function c.modules:list(project_id, query_opts)
-    return rows(api_get(proj_path(project_id, "/modules/"), query_opts))
+    return rows(api_get(proj_path(project_id, "/modules/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: modules:list")))
   end
 
   function c.modules:get(project_id, module_id)
-    return api_get(proj_path(project_id, "/modules/" .. urlencode(module_id) .. "/"))
+    return api_get(proj_path(project_id, "/modules/" .. url.segment(module_id) .. "/"))
   end
 
   function c.modules:create(project_id, mod)
@@ -267,11 +266,11 @@ function M.client(opts)
   end
 
   function c.modules:update(project_id, module_id, patch)
-    return api_patch(proj_path(project_id, "/modules/" .. urlencode(module_id) .. "/"), patch)
+    return api_patch(proj_path(project_id, "/modules/" .. url.segment(module_id) .. "/"), patch)
   end
 
   function c.modules:delete(project_id, module_id)
-    return api_delete(proj_path(project_id, "/modules/" .. urlencode(module_id) .. "/"))
+    return api_delete(proj_path(project_id, "/modules/" .. url.segment(module_id) .. "/"))
   end
 
   -- ===== Members =====
@@ -279,7 +278,7 @@ function M.client(opts)
   c.members = {}
 
   function c.members:list(query_opts)
-    return rows(api_get(ws_path("/members/"), query_opts))
+    return rows(api_get(ws_path("/members/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: members:list")))
   end
 
   -- ===== Comments and links =====
@@ -290,24 +289,24 @@ function M.client(opts)
   c.comments = {}
 
   function c.comments:list(project_id, item_id, query_opts)
-    return rows(api_get(proj_path(project_id, "/issues/" .. urlencode(item_id) .. "/comments/"),
-      query_opts))
+    return rows(api_get(proj_path(project_id, "/issues/" .. url.segment(item_id) .. "/comments/"),
+      url.only_keys(query_opts, LIST_OPTIONS, "plane: comments:list")))
   end
 
   function c.comments:create(project_id, item_id, body)
     local payload = type(body) == "table" and body or { comment_html = "<p>" .. tostring(body) .. "</p>" }
-    return api_post(proj_path(project_id, "/issues/" .. urlencode(item_id) .. "/comments/"), payload)
+    return api_post(proj_path(project_id, "/issues/" .. url.segment(item_id) .. "/comments/"), payload)
   end
 
   c.links = {}
 
   function c.links:list(project_id, item_id, query_opts)
-    return rows(api_get(proj_path(project_id, "/issues/" .. urlencode(item_id) .. "/links/"),
-      query_opts))
+    return rows(api_get(proj_path(project_id, "/issues/" .. url.segment(item_id) .. "/links/"),
+      url.only_keys(query_opts, LIST_OPTIONS, "plane: links:list")))
   end
 
   function c.links:create(project_id, item_id, link)
-    return api_post(proj_path(project_id, "/issues/" .. urlencode(item_id) .. "/links/"), link)
+    return api_post(proj_path(project_id, "/issues/" .. url.segment(item_id) .. "/links/"), link)
   end
 
   -- ===== Intake =====
@@ -315,7 +314,7 @@ function M.client(opts)
   c.intake = {}
 
   function c.intake:list(query_opts)
-    return rows(api_get(ws_path("/intake-issues/"), query_opts))
+    return rows(api_get(ws_path("/intake-issues/"), url.only_keys(query_opts, LIST_OPTIONS, "plane: intake:list")))
   end
 
   c.workspace = workspace

@@ -46,6 +46,12 @@ local function normalize(record, from_url)
   return out
 end
 
+local function page_size(limit)
+  local size = url.id(limit)
+  if tonumber(size) > 200 then error("gleif: limit must be from 1 to 200") end
+  return size
+end
+
 function M.client(opts)
   opts = opts or {}
   local base_url = (opts.base_url or "https://api.gleif.org/api/v1"):gsub("/+$", "")
@@ -65,7 +71,7 @@ function M.client(opts)
   function c:search(name, o)
     o = o or {}
     local path_str = "/lei-records?filter%5Bentity.legalName%5D=" .. url.encode(trim(name))
-      .. "&page%5Bsize%5D=" .. tostring(o.limit or 10)
+      .. "&page%5Bsize%5D=" .. page_size(o.limit or 10)
     local body, from = api_get(path_str)
     local out = {}
     for _, record in ipairs(body and body.data or {}) do
@@ -91,7 +97,7 @@ function M.client(opts)
     -- An empty LEI would hit the collection endpoint, which answers 200 with a
     -- page of records — a truthy garbage "hit" for a caller expecting nil.
     if lei == "" then return nil end
-    local body, from = api_get("/lei-records/" .. url.encode(lei))
+    local body, from = api_get("/lei-records/" .. url.segment(lei))
     if not body or not body.data or not body.data.attributes then return nil end
     return normalize(body.data, from)
   end

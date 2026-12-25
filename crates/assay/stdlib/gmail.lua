@@ -11,6 +11,7 @@
 
 local M = {}
 local oauth2 = require("assay.oauth2")
+local url = require("assay.url")
 
 local GMAIL_API = "https://gmail.googleapis.com"
 local TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -83,14 +84,14 @@ function M.client(opts)
   function c.messages:search(query, search_opts)
     search_opts = search_opts or {}
     local max = search_opts.max or 10
-    local params = "q=" .. query .. "&maxResults=" .. max
+    local params = "q=" .. url.encode(query) .. "&maxResults=" .. url.id(max)
     local list_resp = api_get("/gmail/v1/users/me/messages?" .. params)
     if not list_resp or not list_resp.messages then
       return {}
     end
     local messages = {}
     for _, msg in ipairs(list_resp.messages) do
-      local full = api_get("/gmail/v1/users/me/messages/" .. msg.id .. "?format=full")
+      local full = api_get("/gmail/v1/users/me/messages/" .. url.segment(msg.id) .. "?format=full")
       if full then
         messages[#messages + 1] = full
       end
@@ -101,12 +102,12 @@ function M.client(opts)
   function c.messages:get(message_id, get_opts)
     get_opts = get_opts or {}
     local format = get_opts.format or "full"
-    return api_get("/gmail/v1/users/me/messages/" .. message_id .. "?format=" .. format)
+    return api_get("/gmail/v1/users/me/messages/" .. url.segment(message_id) .. "?format=" .. url.encode(format))
   end
 
   function c.messages:reply(message_id, reply_opts)
     reply_opts = reply_opts or {}
-    local original = api_get("/gmail/v1/users/me/messages/" .. message_id .. "?format=full")
+    local original = api_get("/gmail/v1/users/me/messages/" .. url.segment(message_id) .. "?format=full")
     if not original then
       error("gmail: message not found: " .. message_id)
     end

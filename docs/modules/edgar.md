@@ -35,3 +35,8 @@ local docs = c:fulltext("supply chain", { forms = "10-K" })  -- filing search hi
 `submissions` pads the CIK to EDGAR's ten-digit form for you. `fulltext` accepts `forms`
 (comma-separated form types) and `date_range`. Only companies that file with the SEC appear — EDGAR
 is the _public-company_ half of the US market; state registries cover the rest.
+
+### Limiting rows
+
+`c:tickers(opts?)` and `c:find(name, opts?)` take `opts.limit`, a whole positive number. Without it
+they return every row.

@@ -40,3 +40,5 @@ record someone later acts on.
 Records use the shared [`lead_provider`](lead_provider.html) company shape with
 `provider = "registry:brreg"`, so a fact looked up for nothing and a fact bought from a vendor are
 indistinguishable downstream except by provenance.
+
+`limit` on `search` is a whole number from 1 to 10000.

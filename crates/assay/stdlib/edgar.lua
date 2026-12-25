@@ -4,8 +4,8 @@
 --- @icon building
 --- @keywords edgar, sec, cik, filings, ticker, company, registry, prospect, 10-K
 --- @quickref M.client(opts) -> c | Client; user_agent required (or EDGAR_USER_AGENT)
---- @quickref c:tickers() -> [row] | The raw ticker index: cik, ticker, name
---- @quickref c:find(name) -> [company] | Index rows whose name contains the query
+--- @quickref c:tickers(opts?) -> [row] | The raw ticker index: cik, ticker, name; opts.limit caps the rows
+--- @quickref c:find(name, opts?) -> [company] | Index rows whose name contains the query; opts.limit caps them
 --- @quickref c:submissions(cik) -> company|nil | SIC, tickers, addresses, recent filing counts
 --- @quickref c:fulltext(q, opts?) -> [hit] | Full-text search over filings
 
@@ -17,6 +17,14 @@ local url = require("assay.url")
 local PROVIDER = "registry:edgar"
 
 local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+
+local function capped(rows, o)
+  if not (o and o.limit ~= nil) then return rows end
+  local limit = tonumber(url.id(o.limit))
+  local out = {}
+  for i = 1, math.min(limit, #rows) do out[i] = rows[i] end
+  return out
+end
 
 -- data.sec.gov keys submissions by ten-digit, zero-padded CIK.
 local function pad_cik(cik)
@@ -69,8 +77,8 @@ function M.client(opts)
   --- The raw ticker index: ten thousand rows, so it stays a lightweight
   --- three-field row sharing one provenance table rather than ten thousand
   --- separately stamped company records. `find` is what promotes a match.
-  function c:tickers()
-    if self._tickers then return self._tickers end
+  function c:tickers(o)
+    if self._tickers then return capped(self._tickers, o) end
     local body, from = api_get(www_url, "/files/company_tickers.json")
     local out = {}
     local provenance = lp.provenance(PROVIDER, from)
@@ -79,10 +87,10 @@ function M.client(opts)
     end
     table.sort(out, function(x, y) return tostring(x.name) < tostring(y.name) end)
     self._tickers = out
-    return out
+    return capped(out, o)
   end
 
-  function c:find(name)
+  function c:find(name, o)
     local needle = trim(name):lower()
     if needle == "" then error("edgar: find requires a non-empty name") end
     local out = {}
@@ -99,7 +107,7 @@ function M.client(opts)
         out[#out + 1] = record
       end
     end
-    return out
+    return capped(out, o)
   end
 
   function c:submissions(cik)

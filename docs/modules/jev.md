@@ -145,3 +145,7 @@ contract — they are the lists the answer is filed into and the keys a caller a
 `opts.criteria` may rewrite what each one means but not rename them, and a table naming anything
 else is refused before the first email goes out rather than failing once per message. An inbox where
 "needs_action" means something particular is exactly what it is for.
+
+### Attempt limit
+
+`attempts`, on the client or on one call, is a whole number from 1 to 10.
