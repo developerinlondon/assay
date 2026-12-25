@@ -58,8 +58,8 @@ end
 
 ### Isolating a VM from the host's credentials
 
-An embedder sets `VmOptions.env_allow` to a list of names. `env` and `os.getenv` then show only
-those (none for an empty list), `env.isolated` is `true`, stdlib clients refuse to be built without
-a key, and AWS profiles, web identity token files, kubeconfig, the service account token and OAuth2
-or machine key files are not read. Scripts that have `fs`, `io`, `shell` or `process` can still
-reach the host; block those with a policy.
+An embedder creates the VM with `assay::lua::create_isolated_vm`, passing a list of names. `env` and
+`os.getenv` then show only those (none for an empty list), `env.isolated` is `true`, stdlib clients
+refuse to be built without a key, and AWS profiles, web identity token files, kubeconfig, the
+service account token and OAuth2 or machine key files are not read. Scripts that have `fs`, `io`,
+`shell` or `process` can still reach the host; block those with a policy.

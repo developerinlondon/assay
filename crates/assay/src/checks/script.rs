@@ -22,7 +22,6 @@ impl ScriptCheck {
         let vm = lua::create_vm_with_options(
             client.clone(),
             lua::VmOptions {
-                env_allow: None,
                 global_modules_path: None,
                 mode: exec_mode,
                 approval: lua::ApprovalConfig::default(),

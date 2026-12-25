@@ -404,7 +404,6 @@ async fn run_lua_script_mode(
     let vm = match lua::create_vm_with_options(
         client,
         lua::VmOptions {
-            env_allow: None,
             global_modules_path: None,
             mode: exec_mode,
             approval: approval.clone(),
@@ -454,7 +453,6 @@ async fn run_lua_inline(
     let vm = match lua::create_vm_with_options(
         client,
         lua::VmOptions {
-            env_allow: None,
             global_modules_path: None,
             mode: exec_mode,
             approval: approval.clone(),

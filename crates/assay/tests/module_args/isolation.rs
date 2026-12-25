@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use assay::lua::{VmOptions, create_vm_with_options};
+use assay::lua::{VmOptions, create_isolated_vm};
 
 /// A VM that sees only `allow` of the environment.
 fn isolated(allow: &[&str]) -> mlua::Lua {
@@ -10,12 +10,11 @@ fn isolated(allow: &[&str]) -> mlua::Lua {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    create_vm_with_options(
+    create_isolated_vm(
         client,
-        VmOptions {
-            env_allow: Some(allow.iter().map(|k| k.to_string()).collect()),
-            ..Default::default()
-        },
+        VmOptions::default(),
+        None,
+        allow.iter().map(|k| k.to_string()).collect(),
     )
     .unwrap()
 }
@@ -76,22 +75,23 @@ async fn a_client_without_a_key_is_refused() {
     host_secrets();
     let url = "http://127.0.0.1:1";
     let calls = [
-        format!(r#"require("assay.github").client({{}})"#),
-        format!(r#"require("assay.github").latest_release("o", "r")"#),
-        format!(r#"require("assay.clickup").client({{}})"#),
-        format!(r#"require("assay.plane").client({{}})"#),
-        format!(r#"require("assay.datadog").client({{}})"#),
+        r#"require("assay.github").client({})"#.to_string(),
+        r#"require("assay.github").latest_release("o", "r")"#.to_string(),
+        r#"require("assay.clickup").client({})"#.to_string(),
+        r#"require("assay.plane").client({})"#.to_string(),
+        r#"require("assay.datadog").client({})"#.to_string(),
         format!(r#"require("assay.n8n").client("{url}")"#),
-        format!(r#"require("assay.huly").client({{}})"#),
+        r#"require("assay.huly").client({})"#.to_string(),
         format!(r#"require("assay.excalidash").client({{ base_url = "{url}" }})"#),
         format!(r#"require("assay.openclaw").client("{url}")"#),
         format!(r#"require("assay.engine.core").client({{ engine_url = "{url}" }})"#),
         format!(r#"require("assay.engine.auth").client({{ engine_url = "{url}" }})"#),
         format!(r#"require("assay.engine.workflow").client({{ engine_url = "{url}" }})"#),
         format!(r#"require("assay.engine.vault").client({{ engine_url = "{url}" }})"#),
-        format!(r#"require("assay.jev").client({{}})"#),
-        format!(r#"require("assay.clayinbox").client({{}})"#),
-        format!(r#"require("assay.tailscale").client({{}})"#),
+        r#"require("assay.jev").client({})"#.to_string(),
+        r#"require("assay.clayinbox").client({})"#.to_string(),
+        r#"require("assay.tailscale").client({})"#.to_string(),
+        r#"require("assay.uploadpost").client({})"#.to_string(),
     ];
     for call in calls {
         let result = eval(&isolated(&[]), &call).await;

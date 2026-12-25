@@ -162,11 +162,6 @@ pub struct VmOptions {
     pub global_modules_path: Option<String>,
     pub mode: ExecMode,
     pub approval: ApprovalConfig,
-    /// `Some` isolates the VM from the host's credentials: `env` and
-    /// `os.getenv` show only these names (none when empty), stdlib clients
-    /// refuse to be built without a key, and credential files are not read.
-    /// `None` leaves the environment visible.
-    pub env_allow: Option<Vec<String>>,
 }
 
 fn lua_err(e: mlua::Error) -> anyhow::Error {
@@ -226,7 +221,6 @@ pub fn create_vm_configured(
             global_modules_path,
             mode,
             approval: ApprovalConfig::default(),
-            env_allow: None,
         },
     )
 }
@@ -247,11 +241,36 @@ pub fn create_vm_with_policy(
     options: VmOptions,
     policy: Option<std::sync::Arc<policy::Policy>>,
 ) -> Result<Lua> {
+    build_vm(client, options, policy, None)
+}
+
+/// A VM isolated from the host's credentials: `env` and `os.getenv` show only
+/// `env_allow` (nothing when it is empty), stdlib clients refuse to be built
+/// without a key, and credential files are not read. Otherwise the same as
+/// `create_vm_with_policy`.
+///
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
+#[allow(dead_code)]
+pub fn create_isolated_vm(
+    client: reqwest::Client,
+    options: VmOptions,
+    policy: Option<std::sync::Arc<policy::Policy>>,
+    env_allow: Vec<String>,
+) -> Result<Lua> {
+    build_vm(client, options, policy, Some(env_allow))
+}
+
+fn build_vm(
+    client: reqwest::Client,
+    options: VmOptions,
+    policy: Option<std::sync::Arc<policy::Policy>>,
+    env_allow: Option<Vec<String>>,
+) -> Result<Lua> {
     let VmOptions {
         global_modules_path,
         mode,
         approval,
-        env_allow,
     } = options;
     let libs = StdLib::ALL_SAFE;
     let lua = Lua::new_with(libs, LuaOptions::default()).map_err(lua_err)?;
