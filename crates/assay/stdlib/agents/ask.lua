@@ -63,7 +63,7 @@ local function resolve_vault(v, field)
       token = env.get(v.token_env)
     end
     if not token then
-      local token_file = v.token_file or env.get("ASSAY_OPENBAO_TOKEN_FILE")
+      local token_file = not env.isolated and (v.token_file or env.get("ASSAY_OPENBAO_TOKEN_FILE"))
       if token_file then
         local raw = read_file(token_file)
         if raw then
@@ -254,6 +254,10 @@ function M.ask(target, opts, cat)
     -- a webhook would POST), and the entry's command runs with the file
     -- and reply paths substituted, shell-quoted. Sync replies read stdout;
     -- file replies are read by the poll below.
+    -- A command runs with the logins of the host.
+    if env.isolated then
+      return fail("command_unavailable", "command transport is off: host credentials are off for this VM")
+    end
     if shell == nil or shell.exec == nil then
       return fail(
         "command_unavailable",

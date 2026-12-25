@@ -53,6 +53,8 @@ pub fn register_env(lua: &Lua) -> mlua::Result<()> {
     })?;
     env_table.set("_process_get", process_get_fn)?;
     env_table.set("_check_env", lua.create_table()?)?;
+    let isolated = lua.app_data_ref::<crate::lua::policy::EnvAllow>().is_some();
+    env_table.set("isolated", isolated)?;
 
     lua.globals().set("env", env_table)?;
 

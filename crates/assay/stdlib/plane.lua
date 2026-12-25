@@ -27,7 +27,7 @@
 --- @quickref c.modules:create(project_id, mod) -> module | Create a module
 --- @quickref c.members:list() -> [member] | Workspace members
 --- @quickref c.comments:list(project_id, item_id) -> [comment] | Comments on a work item
---- @quickref c.comments:create(project_id, item_id, body) -> comment | Comment on a work item
+--- @quickref c.comments:create(project_id, item_id, body, opts?) -> comment | Comment on a work item; a string is escaped, EXTERNAL access needs opts.external
 --- @quickref c.links:list(project_id, item_id) -> [link] | Links attached to a work item
 --- @quickref c.links:create(project_id, item_id, link) -> link | Attach a link to a work item
 --- @quickref M.all_items(c, project_id, opts?) -> [item] | Walk every work-item page to the end
@@ -40,6 +40,7 @@ local url = require("assay.url")
 local M = {}
 
 -- The query options the list calls accept.
+local HTML_ESCAPES = { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;", ["'"] = "&#39;" }
 local LIST_OPTIONS = "cursor per_page order_by expand fields external_id external_source"
 
 local V1 = "/api/v1"
@@ -47,6 +48,9 @@ local V1 = "/api/v1"
 function M.client(opts)
   opts = opts or {}
   local api_key = opts.api_key or env.get("PLANE_API_KEY")
+  if env.isolated and not api_key then
+    error("plane: a key is required: host credentials are off for this VM")
+  end
   local workspace = opts.workspace or env.get("PLANE_WORKSPACE")
   local base_url = (opts.base_url or env.get("PLANE_BASE_URL") or "https://api.plane.so"):gsub("/+$", "")
 
@@ -293,8 +297,15 @@ function M.client(opts)
       url.only_keys(query_opts, LIST_OPTIONS, "plane: comments:list")))
   end
 
-  function c.comments:create(project_id, item_id, body)
-    local payload = type(body) == "table" and body or { comment_html = "<p>" .. tostring(body) .. "</p>" }
+  -- `access = "EXTERNAL"` shows a comment outside the team, so it takes a
+  -- second, separate say-so.
+  function c.comments:create(project_id, item_id, body, comment_opts)
+    local payload = type(body) == "table" and body
+      or { comment_html = "<p>" .. tostring(body):gsub("[&<>\"']", HTML_ESCAPES) .. "</p>" }
+    if tostring(payload.access):upper() == "EXTERNAL"
+      and not (comment_opts and comment_opts.external == true) then
+      error("plane: an external comment needs opts.external = true")
+    end
     return api_post(proj_path(project_id, "/issues/" .. url.segment(item_id) .. "/comments/"), payload)
   end
 

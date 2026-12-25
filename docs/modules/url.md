@@ -41,3 +41,7 @@ local resp = http.post(token_url, body, {
   headers = { ["Content-Type"] = "application/x-www-form-urlencoded" },
 })
 ```
+
+`url.path(s)` encodes a `/`-separated path part by part; `url.only_keys(t, words, label)` refuses
+option keys outside a list; `url.strip(value, names)` removes keys at every depth, where `a.b`
+removes `b` inside `a`.

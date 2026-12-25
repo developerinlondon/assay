@@ -114,3 +114,6 @@ c.links:create(project.id, item.id, { url = "https://github.com/acme/site/issues
 
 Ids are encoded as one path segment; `""`, `"."` and `".."` are refused. List calls accept the query
 options `cursor`, `per_page`, `order_by`, `expand`, `fields`, `external_id` and `external_source`.
+
+A string given to `comments:create` is escaped. A comment with `access = "EXTERNAL"` is refused
+unless `comments:create` also gets `{ external = true }` as its fourth argument.

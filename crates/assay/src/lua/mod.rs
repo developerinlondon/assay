@@ -162,6 +162,11 @@ pub struct VmOptions {
     pub global_modules_path: Option<String>,
     pub mode: ExecMode,
     pub approval: ApprovalConfig,
+    /// `Some` isolates the VM from the host's credentials: `env` and
+    /// `os.getenv` show only these names (none when empty), stdlib clients
+    /// refuse to be built without a key, and credential files are not read.
+    /// `None` leaves the environment visible.
+    pub env_allow: Option<Vec<String>>,
 }
 
 fn lua_err(e: mlua::Error) -> anyhow::Error {
@@ -221,6 +226,7 @@ pub fn create_vm_configured(
             global_modules_path,
             mode,
             approval: ApprovalConfig::default(),
+            env_allow: None,
         },
     )
 }
@@ -245,6 +251,7 @@ pub fn create_vm_with_policy(
         global_modules_path,
         mode,
         approval,
+        env_allow,
     } = options;
     let libs = StdLib::ALL_SAFE;
     let lua = Lua::new_with(libs, LuaOptions::default()).map_err(lua_err)?;
@@ -255,6 +262,10 @@ pub fn create_vm_with_policy(
     if let Some(policy) = policed.clone() {
         policy::install(&lua, policy);
     }
+    let isolated = env_allow.is_some();
+    if let Some(names) = env_allow {
+        lua.set_app_data(policy::EnvAllow(names.into_iter().collect()));
+    }
     sandbox(&lua).map_err(lua_err)?;
     register_fs_loader(&lua, global_modules_path).map_err(lua_err)?;
     register_stdlib_loader(&lua).map_err(lua_err)?;
@@ -264,6 +275,8 @@ pub fn create_vm_with_policy(
     if let Some(policy) = policed.as_ref() {
         policy::credential::register(&lua, policy).map_err(lua_err)?;
         policy::apply::apply(&lua).map_err(lua_err)?;
+    } else if isolated {
+        policy::apply::guard_os_getenv(&lua).map_err(lua_err)?;
     }
     match mode {
         ExecMode::ReadOnly => builtins::readonly::apply(&lua).map_err(lua_err)?,

@@ -29,10 +29,22 @@ fn host_secrets() {
     static SET: std::sync::Once = std::sync::Once::new();
     SET.call_once(|| {
         for name in [
-            "GITHUB_TOKEN", "CLICKUP_TOKEN", "PLANE_API_KEY", "DD_API_KEY", "N8N_API_KEY",
-            "HULY_TOKEN", "EXCALIDASH_TOKEN", "ASSAY_ADMIN_KEY", "OPENCLAW_TOKEN",
-            "TYPESAFE_API_KEY", "CLAYINBOX_API_KEY", "TS_CLIENT_ID", "TS_CLIENT_SECRET",
-            "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "ASSAY_ISOLATION_LISTED",
+            "GITHUB_TOKEN",
+            "CLICKUP_TOKEN",
+            "PLANE_API_KEY",
+            "DD_API_KEY",
+            "N8N_API_KEY",
+            "HULY_TOKEN",
+            "EXCALIDASH_TOKEN",
+            "ASSAY_ADMIN_KEY",
+            "OPENCLAW_TOKEN",
+            "TYPESAFE_API_KEY",
+            "CLAYINBOX_API_KEY",
+            "TS_CLIENT_ID",
+            "TS_CLIENT_SECRET",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "ASSAY_ISOLATION_LISTED",
         ] {
             // Safe here: set before any VM of this module reads the environment.
             unsafe { std::env::set_var(name, "host-secret") };
@@ -51,8 +63,12 @@ async fn the_environment_shows_only_listed_names() {
         local names = env.list()
         assert.eq(#names, 1)
     "#;
-    eval(&isolated(&["ASSAY_ISOLATION_LISTED"]), script).await.unwrap();
-    eval(&isolated(&[]), "assert.eq(#env.list(), 0)").await.unwrap();
+    eval(&isolated(&["ASSAY_ISOLATION_LISTED"]), script)
+        .await
+        .unwrap();
+    eval(&isolated(&[]), "assert.eq(#env.list(), 0)")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -126,16 +142,19 @@ async fn aws_reads_no_host_file_and_no_listed_name_opens_one() {
 async fn aws_uses_keys_from_listed_names_only() {
     host_secrets();
     let call = r#"assert.eq(require("assay.aws.sts").credentials().access_key, "host-secret")"#;
-    eval(&isolated(&["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]), call)
-        .await
-        .unwrap();
+    eval(
+        &isolated(&["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]),
+        call,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn cluster_and_key_file_sources_are_refused() {
     let calls = [
-        r#"require("assay.k8s").resources:list("ns", "pods", { base_url = "http://127.0.0.1:1" })"#,
-        r#"require("assay.k8s").resources:list("ns", "pods", { context = "c" })"#,
+        r#"require("assay.k8s").resources:list("ns", "pod", { base_url = "http://127.0.0.1:1" })"#,
+        r#"require("assay.k8s").resources:list("ns", "pod", { context = "c" })"#,
         r#"require("assay.oauth2").from_file("/nonexistent/a", "/nonexistent/b")"#,
         r#"require("assay.zitadel").client({ url = "http://127.0.0.1:1", domain = "d",
             machine_key_file = "/nonexistent/k" })"#,

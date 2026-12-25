@@ -88,3 +88,5 @@ payload shapes here follow the current `v1` documentation.
 Ids are encoded as one path segment; `""`, `"."` and `".."` are refused. `opts.query` of
 `experiments:list` accepts only the endpoint's `filter[...]`, `include[...]` and `page[...]`
 parameters.
+
+A 429 is retried for every call; a 5xx only for reads.

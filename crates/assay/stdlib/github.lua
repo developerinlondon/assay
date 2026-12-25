@@ -26,15 +26,8 @@ local url = require("assay.url")
 
 local M = {}
 
-local function scrub(value)
-  if type(value) ~= "table" then return value end
-  value.temp_clone_token = nil
-  for _, child in pairs(value) do scrub(child) end
-  return value
-end
-
 local function parse_reply(body)
-  return scrub(json.parse(body))
+  return url.strip(json.parse(body), "temp_clone_token")
 end
 
 local function repo_path(owner, name)
@@ -60,6 +53,9 @@ end
 function M.client(opts)
   opts = opts or {}
   local token = opts.token or env.get("GITHUB_TOKEN")
+  if env.isolated and not token then
+    error("github: a key is required: host credentials are off for this VM")
+  end
   local base_url = (opts.base_url or "https://api.github.com"):gsub("/+$", "")
 
   -- Shared HTTP helpers (captured by all sub-object methods as upvalues)
@@ -219,7 +215,11 @@ local function release_headers(token)
 end
 
 local function release_token(opts)
-  return opts.token or env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
+  local token = opts.token or env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
+  if env.isolated and not token then
+    error("github: a key is required: host credentials are off for this VM")
+  end
+  return token
 end
 
 local function release_base_url(opts)

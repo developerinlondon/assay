@@ -124,15 +124,8 @@ local function checked(call, given)
   return urls.only_keys(given, OPTIONS[call], "gitlab: " .. call)
 end
 
-local function scrub(value)
-  if type(value) ~= "table" then return value end
-  value.runners_token = nil
-  for _, child in pairs(value) do scrub(child) end
-  return value
-end
-
 local function parse_reply(body)
-  return scrub(json.parse(body))
+  return urls.strip(json.parse(body), "runners_token")
 end
 
 local function namespace_id(v)

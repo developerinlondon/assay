@@ -175,3 +175,5 @@ ClickUp's hosted MCP server is a separate, far tighter budget — 50 calls per 2
 
 Ids are encoded as one path segment; `""`, `"."` and `".."` are refused. Each call that takes query
 options accepts only that call's ClickUp parameters and fails on any other key, naming it.
+
+`sharing.token` and `editor_token` are removed from every reply.

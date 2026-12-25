@@ -78,6 +78,9 @@ local V3 = "/v3"
 function M.client(opts)
   opts = opts or {}
   local token = opts.token or env.get("CLICKUP_TOKEN")
+  if env.isolated and not token then
+    error("clickup: a key is required: host credentials are off for this VM")
+  end
   local base_url = (opts.base_url or "https://api.clickup.com/api"):gsub("/+$", "")
 
   -- Shared HTTP helpers (captured by all sub-object methods as upvalues)
@@ -110,7 +113,7 @@ function M.client(opts)
   local function decode(resp)
     if resp.body and resp.body ~= "" then
       local ok, parsed = pcall(json.parse, resp.body)
-      if ok then return parsed end
+      if ok then return url.strip(parsed, "sharing.token editor_token") end
     end
     return nil
   end

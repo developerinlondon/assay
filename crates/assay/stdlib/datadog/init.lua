@@ -20,6 +20,8 @@ local url = require("assay.url")
 
 local M = {}
 
+local SPAN_SEARCH = "/spans/events/search"
+local SPAN_FILTERS = "from to query trace_id span_id span_kind span_name ml_app tags"
 local EXPERIMENT_FILTERS = "filter[project_id] filter[dataset_id] filter[id] filter[name] "
   .. "filter[experiment] filter[metadata] filter[parent_experiment_id] filter[is_deleted] "
   .. "include[user_data] include[dataset_names] page[cursor] page[limit]"
@@ -32,6 +34,9 @@ function M.client(opts)
   local site = opts.site or env.get("DD_SITE") or "datadoghq.com"
   local api_key = opts.api_key or env.get("DD_API_KEY")
   local app_key = opts.app_key or env.get("DD_APP_KEY")
+  if env.isolated and not api_key then
+    error("datadog: a key is required: host credentials are off for this VM")
+  end
   local base_url = (opts.base_url or ("https://api." .. site)):gsub("/+$", "")
   local max_retries = opts.max_retries
   if max_retries == nil then max_retries = 3 end
@@ -74,8 +79,10 @@ function M.client(opts)
     return math.min(said, MAX_WAIT_S)
   end
 
-  local function retryable(status)
-    return status == 429 or (status >= 500 and status <= 599)
+  -- A 429 was not processed. After a 5xx a write may have happened, so only a
+  -- read is sent again.
+  local function retryable(status, read)
+    return status == 429 or (read and status >= 500 and status <= 599)
   end
 
   -- One request with retries on 429/5xx. Retry-After beats the exponential
@@ -101,7 +108,8 @@ function M.client(opts)
         if type(parsed) == "table" and parsed.data ~= nil then return parsed.data end
         return parsed
       end
-      if retryable(resp.status) and attempt <= max_retries then
+      local read = verb == "GET" or path_str == SPAN_SEARCH
+      if retryable(resp.status, read) and attempt <= max_retries then
         local wait = retry_after(resp)
           or math.min(retry_delay_s * (2 ^ (attempt - 1)), MAX_WAIT_S)
         if wait > 0 then sleep(wait) end
@@ -285,7 +293,8 @@ function M.client(opts)
   function c:search_spans(search_opts)
     search_opts = search_opts or {}
     local filter = {}
-    for k, v in pairs(search_opts.filter or {}) do filter[k] = v end
+    local given = url.only_keys(search_opts.filter, SPAN_FILTERS, "datadog: search_spans")
+    for k, v in pairs(given or {}) do filter[k] = v end
     for _, field in ipairs({
       "from", "to", "query", "trace_id", "span_id", "span_kind", "span_name", "ml_app", "tags",
     }) do
@@ -303,7 +312,7 @@ function M.client(opts)
         time_offset = search_opts.time_offset,
       }
     end
-    return post("/spans/events/search", { data = { type = "spans", attributes = attributes } })
+    return post(SPAN_SEARCH, { data = { type = "spans", attributes = attributes } })
   end
 
   c.search = c.search_spans

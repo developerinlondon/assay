@@ -8,6 +8,7 @@
 --- @quickref url.segment(v) -> string | Encode one path segment; refuses nil, "", "." and ".."
 --- @quickref url.id(v) -> string | Format a numeric id; refuses all but whole positive numbers
 --- @quickref url.path(s) -> string | Encode a "/"-separated path; refuses "." and ".." parts
+--- @quickref url.strip(value, names) -> value | Remove keys at every depth; "a.b" removes b inside a
 --- @quickref url.only_keys(t, words, label) -> t | Refuse option keys outside a space-separated list
 
 local M = {}
@@ -64,6 +65,24 @@ function M.path(v)
     parts[#parts + 1] = part == "" and "" or M.segment(part)
   end
   return table.concat(parts, "/")
+end
+
+-- Vendor replies carry secrets at depths that vary by endpoint.
+function M.strip(value, names)
+  local drop = {}
+  for name in names:gmatch("%S+") do drop[name] = true end
+  local function walk(node, parent)
+    if type(node) ~= "table" then return end
+    for key, child in pairs(node) do
+      if drop[key] or (parent and drop[parent .. "." .. tostring(key)]) then
+        node[key] = nil
+      else
+        walk(child, key)
+      end
+    end
+  end
+  walk(value)
+  return value
 end
 
 -- `key[]` and `not[key]` spell an array and a negated filter of `key`.

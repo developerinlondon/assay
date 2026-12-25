@@ -280,7 +280,13 @@ function M.credentials(opts)
       session_token = opts.session_token,
     }
   else
-    local profile = not opts.no_profile and (opts.profile or env.get("AWS_PROFILE")) or nil
+    -- Profiles and web identity tokens are host files.
+    if env.isolated and (opts.profile
+        or not (env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"))) then
+      error("aws.sts: host credentials are off for this VM: pass access_key and secret_key")
+    end
+    local profile = not env.isolated and not opts.no_profile
+      and (opts.profile or env.get("AWS_PROFILE")) or nil
     if profile then
       local key = "profile:" .. profile
       base = cache_get(key)

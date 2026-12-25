@@ -160,6 +160,7 @@ fn prepare_tool_vm(req: &ToolModeRequest<'_>) -> Result<(mlua::Lua, String), Str
     let vm = lua::create_vm_with_options(
         build_http_client(),
         lua::VmOptions {
+            env_allow: None,
             global_modules_path: None,
             mode: req.exec_mode,
             approval: req.approval.clone(),

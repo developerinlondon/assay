@@ -4,7 +4,10 @@ use rand::RngExt;
 mod redirect;
 #[cfg(feature = "server")]
 mod server;
-pub use redirect::{client_builder, policy as redirect_policy};
+pub use redirect::client_builder;
+// Public for embedders; the binary itself goes through `client_builder`.
+#[allow(unused_imports)]
+pub use redirect::policy as redirect_policy;
 #[cfg(feature = "server")]
 pub use server::LuaAxumRouter;
 
