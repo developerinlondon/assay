@@ -2,6 +2,14 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.25.3 — 2026-12-25
+
+### Added
+
+- `assay::lua::stdlib_source(module)` returns the source of a built-in Lua module by the name
+  `require` takes, so an embedding program can read or hash it. Unknown names, names containing a
+  path separator and modules that exist only on disk return `None`.
+
 ## assay-lua 0.25.2 — 2026-12-25
 
 ### Added

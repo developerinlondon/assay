@@ -31,40 +31,45 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+#[cfg(feature = "cli")]
 use clap::Args;
 use thiserror::Error;
 
-#[derive(Args, Debug)]
+#[cfg_attr(feature = "cli", derive(Args))]
+#[derive(Debug)]
 pub struct InstallArgs {
     /// Path to the `Manifest.lua` declaring extensions + libs to install.
-    #[arg(short = 'f', long, default_value = "./Manifest.lua")]
+    #[cfg_attr(
+        feature = "cli",
+        arg(short = 'f', long, default_value = "./Manifest.lua")
+    )]
     pub manifest: PathBuf,
 
     /// Cache directory for downloaded artifacts.
     /// Default: `/var/cache/assay/` (root) or `$XDG_CACHE_HOME/assay/` (per-user).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub cache_dir: Option<PathBuf>,
 
     /// Where to install extension binaries.
     /// Default: `/usr/local/bin/` (root) or `$HOME/.local/bin/` (per-user).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub bin_dir: Option<PathBuf>,
 
     /// Where to extract Lua libraries.
     /// Default: `/opt/assay/libs/` (root) or `$XDG_DATA_HOME/assay/libs/` (per-user).
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub lib_dir: Option<PathBuf>,
 
     /// Skip network fetch; require every dep already present in the cache.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub offline: bool,
 
     /// Resolve and report only; do not write any files.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub dry_run: bool,
 
     /// Suppress per-dep progress output to stderr.
-    #[arg(long)]
+    #[cfg_attr(feature = "cli", arg(long))]
     pub no_progress: bool,
 }
 

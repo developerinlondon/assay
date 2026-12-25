@@ -375,16 +375,42 @@ fn clear_package_entry(lua: &Lua, name: &str) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `assay.ory.kratos` names `ory/kratos.lua`, or else `ory/kratos/init.lua`.
+fn file_candidates(module_name: &str) -> Option<[String; 2]> {
+    let base = module_name.strip_prefix("assay.")?.replace('.', "/");
+    Some([format!("{base}.lua"), format!("{base}/init.lua")])
+}
+
+fn embedded_file(candidates: &[String; 2]) -> Option<(&str, &'static include_dir::File<'static>)> {
+    candidates
+        .iter()
+        .find_map(|path| Some((path.as_str(), STDLIB_DIR.get_file(path)?)))
+}
+
+/// The source of a built-in module, by the name `require` takes, such as
+/// `assay.ory.kratos`. Lets an embedding program read or hash what it runs.
+///
+/// Only the copy compiled into this library is consulted: a file on disk that
+/// `require` would prefer is not seen. A name containing a path separator is
+/// refused, as is an empty segment such as `assay..url`.
+#[allow(dead_code)]
+pub fn stdlib_source(module: &str) -> Option<&'static str> {
+    // The embedded lookup reads `a//b` as `a/b`, so empty segments are refused here.
+    if module.contains(['/', '\\']) || module.split('.').any(str::is_empty) {
+        return None;
+    }
+    embedded_file(&file_candidates(module)?)?.1.contents_utf8()
+}
+
 /// Both searchers resolve `assay.ory.kratos` to `ory/kratos.lua`, falling
 /// back to `ory/kratos/init.lua`, and both refuse a module the policy has
 /// not allowed. `None` means the name is not an `assay.*` module at all.
 fn module_candidates(lua: &Lua, module_name: &str) -> mlua::Result<Option<[String; 2]>> {
-    let Some(rest) = module_name.strip_prefix("assay.") else {
+    let Some(candidates) = file_candidates(module_name) else {
         return Ok(None);
     };
     policy::guard_require(lua, module_name)?;
-    let base = rest.replace('.', "/");
-    Ok(Some([format!("{base}.lua"), format!("{base}/init.lua")]))
+    Ok(Some(candidates))
 }
 
 fn not_an_assay_module(lua: &Lua, module_name: &str) -> mlua::Result<mlua::Value> {
@@ -408,17 +434,15 @@ fn register_stdlib_loader(lua: &Lua) -> mlua::Result<()> {
             None => return not_an_assay_module(lua, &module_name),
         };
 
-        for path in &candidates {
-            if let Some(file) = STDLIB_DIR.get_file(path) {
-                let source = file
-                    .contents_utf8()
-                    .ok_or_else(|| mlua::Error::runtime(format!("stdlib {path}: invalid UTF-8")))?;
-                let loader = lua
-                    .load(source)
-                    .set_name(format!("@assay/{path}"))
-                    .into_function()?;
-                return Ok(mlua::Value::Function(loader));
-            }
+        if let Some((path, file)) = embedded_file(&candidates) {
+            let source = file
+                .contents_utf8()
+                .ok_or_else(|| mlua::Error::runtime(format!("stdlib {path}: invalid UTF-8")))?;
+            let loader = lua
+                .load(source)
+                .set_name(format!("@assay/{path}"))
+                .into_function()?;
+            return Ok(mlua::Value::Function(loader));
         }
 
         Ok(mlua::Value::String(lua.create_string(format!(
