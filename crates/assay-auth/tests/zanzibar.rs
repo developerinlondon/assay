@@ -102,11 +102,6 @@ mod sqlite_tests {
         .await
         .expect("create engine.migrations");
 
-        assay_auth::store::configure_did_host(
-            "identity.example.test",
-            Some("previous.example.test"),
-        )
-        .unwrap();
         assay_auth::schema::migrate_sqlite(&pool)
             .await
             .expect("run auth migration");
@@ -759,11 +754,6 @@ mod postgres_tests {
             .execute(&pool)
             .await
             .ok()?;
-        assay_auth::store::configure_did_host(
-            "identity.example.test",
-            Some("previous.example.test"),
-        )
-        .unwrap();
         assay_auth::schema::migrate_postgres(&pool).await.ok()?;
         Some(PostgresZanzibarStore::new(pool))
     }

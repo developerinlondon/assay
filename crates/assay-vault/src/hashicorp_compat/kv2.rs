@@ -318,7 +318,7 @@ mod tests {
 
     #[test]
     fn list_at_the_root_reports_top_level_segments_only() {
-        let metas = [meta("platform/postgres"), meta("apps/neutron/db")];
+        let metas = [meta("platform/postgres"), meta("apps/demo/db")];
         assert_eq!(fold_children("", &metas), vec!["apps/", "platform/"]);
     }
 

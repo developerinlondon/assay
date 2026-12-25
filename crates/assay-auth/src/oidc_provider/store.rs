@@ -26,21 +26,9 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 
 use super::types::{
-    AuthorizationCode, ConsentGrant, CustodyTransfer, OidcClient, OidcSession, RefreshToken,
-    TokenAuthMethod, UpstreamLoginState, UpstreamProvider,
+    AuthorizationCode, ConsentGrant, OidcClient, OidcSession, RefreshToken, TokenAuthMethod,
+    UpstreamLoginState, UpstreamProvider,
 };
-
-/// An unreadable pending transfer is dropped, so the code redeems as a
-/// plain bind and the token endpoint refuses the client-custodied agent.
-#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
-fn decode_transfer(raw: Option<String>) -> Option<CustodyTransfer> {
-    raw.and_then(|s| serde_json::from_str(&s).ok())
-}
-
-#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
-fn encode_transfer(t: Option<&CustodyTransfer>) -> Option<String> {
-    t.and_then(|t| serde_json::to_string(t).ok())
-}
 
 #[async_trait]
 pub trait OidcClientStore: Send + Sync + 'static {
@@ -51,21 +39,6 @@ pub trait OidcClientStore: Send + Sync + 'static {
     async fn delete(&self, client_id: &str) -> Result<bool>;
     /// Replace the client_secret_hash. Returns Ok(false) if no row matched.
     async fn rotate_secret_hash(&self, client_id: &str, new_hash: &str) -> Result<bool>;
-    /// Link the client to the service `tenant_id`/`slug` it signs users in to.
-    async fn set_service(&self, client_id: &str, tenant_id: &str, slug: &str) -> Result<()> {
-        let _ = (client_id, tenant_id, slug);
-        anyhow::bail!("this client store cannot link a client to a service")
-    }
-    /// The `(tenant_id, slug)` of the service the client is linked to.
-    async fn service(&self, client_id: &str) -> Result<Option<(String, String)>> {
-        let _ = client_id;
-        Ok(None)
-    }
-    /// Remove the client's service link. `Ok(false)` if it had none.
-    async fn clear_service(&self, client_id: &str) -> Result<bool> {
-        let _ = client_id;
-        Ok(false)
-    }
 }
 
 #[async_trait]
@@ -84,45 +57,17 @@ pub trait OidcCodeStore: Send + Sync + 'static {
     /// caller treats both as `invalid_grant`. Returns the row's pre-
     /// consume snapshot when the consume succeeded.
     async fn consume(&self, code: &str) -> Result<Option<AuthorizationCode>>;
-    /// [`Self::create`] for a code bound to the one Org the user picked at
-    /// consent. A store that cannot record the Org refuses a bound code.
-    async fn create_bound(&self, code: &AuthorizationCode, org_id: Option<&str>) -> Result<()> {
-        match org_id {
-            None => self.create(code).await,
-            Some(_) => Err(anyhow::anyhow!("this code store cannot bind an Org")),
-        }
-    }
-    /// [`Self::consume`], with the Org the code was bound to.
-    async fn consume_bound(
-        &self,
-        code: &str,
-    ) -> Result<Option<(AuthorizationCode, Option<String>)>> {
-        Ok(self.consume(code).await?.map(|c| (c, None)))
-    }
 }
 
 #[async_trait]
 pub trait OidcRefreshStore: Send + Sync + 'static {
     async fn create(&self, token: &RefreshToken) -> Result<()>;
     async fn get(&self, token_hash: &str) -> Result<Option<RefreshToken>>;
-    /// False when the token was unknown or already revoked, so of two
-    /// concurrent rotations exactly one wins.
+    /// Only the first redemption of a refresh token may succeed.
     async fn revoke(&self, token_hash: &str) -> Result<bool>;
     /// Revoke every refresh token belonging to `user_id` — the replay-
     /// detection nuke per OAuth 2.1.
     async fn revoke_for_user(&self, user_id: &str) -> Result<u64>;
-    /// [`Self::create`] for a token bound to one Org. A store that cannot
-    /// record the Org refuses a bound token.
-    async fn create_bound(&self, token: &RefreshToken, org_id: Option<&str>) -> Result<()> {
-        match org_id {
-            None => self.create(token).await,
-            Some(_) => Err(anyhow::anyhow!("this refresh store cannot bind an Org")),
-        }
-    }
-    /// [`Self::get`], with the Org the token was bound to.
-    async fn get_bound(&self, token_hash: &str) -> Result<Option<(RefreshToken, Option<String>)>> {
-        Ok(self.get(token_hash).await?.map(|t| (t, None)))
-    }
 }
 
 #[async_trait]
@@ -141,27 +86,6 @@ pub trait OidcConsentStore: Send + Sync + 'static {
     async fn upsert(&self, grant: &ConsentGrant) -> Result<()>;
     async fn get(&self, user_id: &str, client_id: &str) -> Result<Option<ConsentGrant>>;
     async fn delete(&self, user_id: &str, client_id: &str) -> Result<bool>;
-    /// Remember consent for one Org. A store without Org consent refuses.
-    async fn upsert_org(&self, grant: &ConsentGrant, org_id: &str) -> Result<()> {
-        let _ = (grant, org_id);
-        Err(anyhow::anyhow!(
-            "this consent store cannot remember Org consent"
-        ))
-    }
-    async fn get_org(
-        &self,
-        user_id: &str,
-        client_id: &str,
-        org_id: &str,
-    ) -> Result<Option<ConsentGrant>> {
-        let _ = (user_id, client_id, org_id);
-        Ok(None)
-    }
-    /// The Org most recently granted to `client_id`, the picker's default.
-    async fn latest_org(&self, user_id: &str, client_id: &str) -> Result<Option<String>> {
-        let _ = (user_id, client_id);
-        Ok(None)
-    }
 }
 
 #[async_trait]
@@ -310,7 +234,6 @@ mod pg {
                 .execute(&self.pool)
                 .await
                 .context("auth.oidc_clients delete")?;
-            crate::oidc_provider::org_consent::services::pg::clear(&self.pool, client_id).await?;
             Ok(r.rows_affected() > 0)
         }
 
@@ -324,21 +247,6 @@ mod pg {
             .await
             .context("auth.oidc_clients rotate_secret_hash")?;
             Ok(r.rows_affected() > 0)
-        }
-
-        async fn set_service(&self, client_id: &str, tenant_id: &str, slug: &str) -> Result<()> {
-            crate::oidc_provider::org_consent::services::pg::set(
-                &self.pool, client_id, tenant_id, slug,
-            )
-            .await
-        }
-
-        async fn service(&self, client_id: &str) -> Result<Option<(String, String)>> {
-            crate::oidc_provider::org_consent::services::pg::get(&self.pool, client_id).await
-        }
-
-        async fn clear_service(&self, client_id: &str) -> Result<bool> {
-            crate::oidc_provider::org_consent::services::pg::clear(&self.pool, client_id).await
         }
     }
 
@@ -446,8 +354,8 @@ mod pg {
         }
     }
 
-    fn map_code_row(row: sqlx::postgres::PgRow) -> (AuthorizationCode, Option<String>) {
-        let code = AuthorizationCode {
+    fn map_code_row(row: sqlx::postgres::PgRow) -> AuthorizationCode {
+        AuthorizationCode {
             code: row.get("code"),
             client_id: row.get("client_id"),
             user_id: row.get("user_id"),
@@ -460,9 +368,7 @@ mod pg {
             issued_at: row.get("issued_at"),
             expires_at: row.get("expires_at"),
             consumed: row.get("consumed"),
-            custody_transfer: decode_transfer(row.get("custody_transfer")),
-        };
-        (code, row.get("org_id"))
+        }
     }
 
     #[derive(Clone)]
@@ -481,16 +387,12 @@ mod pg {
     #[async_trait]
     impl OidcCodeStore for PostgresOidcCodeStore {
         async fn create(&self, c: &AuthorizationCode) -> Result<()> {
-            self.create_bound(c, None).await
-        }
-
-        async fn create_bound(&self, c: &AuthorizationCode, org_id: Option<&str>) -> Result<()> {
             sqlx::query(
                 "INSERT INTO auth.oidc_authorization_codes
                     (code, client_id, user_id, redirect_uri, scopes,
                      code_challenge, code_challenge_method, nonce, state,
-                     issued_at, expires_at, consumed, custody_transfer, org_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                     issued_at, expires_at, consumed)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(&c.code)
             .bind(&c.client_id)
@@ -504,8 +406,6 @@ mod pg {
             .bind(c.issued_at)
             .bind(c.expires_at)
             .bind(c.consumed)
-            .bind(encode_transfer(c.custody_transfer.as_ref()))
-            .bind(org_id)
             .execute(&self.pool)
             .await
             .context("auth.oidc_authorization_codes insert")?;
@@ -513,13 +413,6 @@ mod pg {
         }
 
         async fn consume(&self, code: &str) -> Result<Option<AuthorizationCode>> {
-            Ok(self.consume_bound(code).await?.map(|(c, _)| c))
-        }
-
-        async fn consume_bound(
-            &self,
-            code: &str,
-        ) -> Result<Option<(AuthorizationCode, Option<String>)>> {
             // RETURNING semantics — fetch the row at the same time we
             // mark it consumed. The `consumed = FALSE` predicate is the
             // single-use guarantee.
@@ -537,8 +430,8 @@ mod pg {
         }
     }
 
-    fn map_refresh_row(row: sqlx::postgres::PgRow) -> (RefreshToken, Option<String>) {
-        let token = RefreshToken {
+    fn map_refresh_row(row: sqlx::postgres::PgRow) -> RefreshToken {
+        RefreshToken {
             token_hash: row.get("token_hash"),
             client_id: row.get("client_id"),
             user_id: row.get("user_id"),
@@ -546,8 +439,7 @@ mod pg {
             issued_at: row.get("issued_at"),
             expires_at: row.get("expires_at"),
             revoked: row.get("revoked"),
-        };
-        (token, row.get("org_id"))
+        }
     }
 
     #[derive(Clone)]
@@ -566,15 +458,11 @@ mod pg {
     #[async_trait]
     impl OidcRefreshStore for PostgresOidcRefreshStore {
         async fn create(&self, t: &RefreshToken) -> Result<()> {
-            self.create_bound(t, None).await
-        }
-
-        async fn create_bound(&self, t: &RefreshToken, org_id: Option<&str>) -> Result<()> {
             sqlx::query(
                 "INSERT INTO auth.oidc_refresh_tokens
                     (token_hash, client_id, user_id, scopes,
-                     issued_at, expires_at, revoked, org_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                     issued_at, expires_at, revoked)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(&t.token_hash)
             .bind(&t.client_id)
@@ -583,7 +471,6 @@ mod pg {
             .bind(t.issued_at)
             .bind(t.expires_at)
             .bind(t.revoked)
-            .bind(org_id)
             .execute(&self.pool)
             .await
             .context("auth.oidc_refresh_tokens insert")?;
@@ -591,13 +478,6 @@ mod pg {
         }
 
         async fn get(&self, token_hash: &str) -> Result<Option<RefreshToken>> {
-            Ok(self.get_bound(token_hash).await?.map(|(t, _)| t))
-        }
-
-        async fn get_bound(
-            &self,
-            token_hash: &str,
-        ) -> Result<Option<(RefreshToken, Option<String>)>> {
             let row = sqlx::query("SELECT * FROM auth.oidc_refresh_tokens WHERE token_hash = $1")
                 .bind(token_hash)
                 .fetch_optional(&self.pool)
@@ -772,32 +652,7 @@ mod pg {
                     .execute(&self.pool)
                     .await
                     .context("auth.oidc_consents delete")?;
-            crate::oidc_provider::org_consent::store::pg::delete_all(
-                &self.pool, user_id, client_id,
-            )
-            .await?;
             Ok(r.rows_affected() > 0)
-        }
-
-        async fn upsert_org(&self, g: &ConsentGrant, org_id: &str) -> Result<()> {
-            crate::oidc_provider::org_consent::store::pg::upsert(&self.pool, g, org_id).await
-        }
-
-        async fn get_org(
-            &self,
-            user_id: &str,
-            client_id: &str,
-            org_id: &str,
-        ) -> Result<Option<ConsentGrant>> {
-            crate::oidc_provider::org_consent::store::pg::get(
-                &self.pool, user_id, client_id, org_id,
-            )
-            .await
-        }
-
-        async fn latest_org(&self, user_id: &str, client_id: &str) -> Result<Option<String>> {
-            crate::oidc_provider::org_consent::store::pg::latest(&self.pool, user_id, client_id)
-                .await
         }
     }
 
@@ -1012,8 +867,6 @@ mod sqlite_impl {
                 .execute(&self.pool)
                 .await
                 .context("auth.oidc_clients delete")?;
-            crate::oidc_provider::org_consent::services::sqlite::clear(&self.pool, client_id)
-                .await?;
             Ok(r.rows_affected() > 0)
         }
 
@@ -1027,21 +880,6 @@ mod sqlite_impl {
             .await
             .context("auth.oidc_clients rotate_secret_hash")?;
             Ok(r.rows_affected() > 0)
-        }
-
-        async fn set_service(&self, client_id: &str, tenant_id: &str, slug: &str) -> Result<()> {
-            crate::oidc_provider::org_consent::services::sqlite::set(
-                &self.pool, client_id, tenant_id, slug,
-            )
-            .await
-        }
-
-        async fn service(&self, client_id: &str) -> Result<Option<(String, String)>> {
-            crate::oidc_provider::org_consent::services::sqlite::get(&self.pool, client_id).await
-        }
-
-        async fn clear_service(&self, client_id: &str) -> Result<bool> {
-            crate::oidc_provider::org_consent::services::sqlite::clear(&self.pool, client_id).await
         }
     }
 
@@ -1148,8 +986,8 @@ mod sqlite_impl {
         }
     }
 
-    fn map_code_row(row: sqlx::sqlite::SqliteRow) -> (AuthorizationCode, Option<String>) {
-        let code = AuthorizationCode {
+    fn map_code_row(row: sqlx::sqlite::SqliteRow) -> AuthorizationCode {
+        AuthorizationCode {
             code: row.get("code"),
             client_id: row.get("client_id"),
             user_id: row.get("user_id"),
@@ -1162,9 +1000,7 @@ mod sqlite_impl {
             issued_at: row.get("issued_at"),
             expires_at: row.get("expires_at"),
             consumed: ub(row.get("consumed")),
-            custody_transfer: decode_transfer(row.get("custody_transfer")),
-        };
-        (code, row.get("org_id"))
+        }
     }
 
     #[derive(Clone)]
@@ -1183,16 +1019,12 @@ mod sqlite_impl {
     #[async_trait]
     impl OidcCodeStore for SqliteOidcCodeStore {
         async fn create(&self, c: &AuthorizationCode) -> Result<()> {
-            self.create_bound(c, None).await
-        }
-
-        async fn create_bound(&self, c: &AuthorizationCode, org_id: Option<&str>) -> Result<()> {
             sqlx::query(
                 "INSERT INTO auth.oidc_authorization_codes
                     (code, client_id, user_id, redirect_uri, scopes,
                      code_challenge, code_challenge_method, nonce, state,
-                     issued_at, expires_at, consumed, custody_transfer, org_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     issued_at, expires_at, consumed)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&c.code)
             .bind(&c.client_id)
@@ -1206,8 +1038,6 @@ mod sqlite_impl {
             .bind(c.issued_at)
             .bind(c.expires_at)
             .bind(b(c.consumed))
-            .bind(encode_transfer(c.custody_transfer.as_ref()))
-            .bind(org_id)
             .execute(&self.pool)
             .await
             .context("auth.oidc_authorization_codes insert")?;
@@ -1215,13 +1045,6 @@ mod sqlite_impl {
         }
 
         async fn consume(&self, code: &str) -> Result<Option<AuthorizationCode>> {
-            Ok(self.consume_bound(code).await?.map(|(c, _)| c))
-        }
-
-        async fn consume_bound(
-            &self,
-            code: &str,
-        ) -> Result<Option<(AuthorizationCode, Option<String>)>> {
             // SQLite has no RETURNING-after-UPDATE round-trip helper for
             // every backend version; do the load + conditional-update in
             // a transaction to preserve "consume returns row" semantics.
@@ -1255,8 +1078,8 @@ mod sqlite_impl {
         }
     }
 
-    fn map_refresh_row(row: sqlx::sqlite::SqliteRow) -> (RefreshToken, Option<String>) {
-        let token = RefreshToken {
+    fn map_refresh_row(row: sqlx::sqlite::SqliteRow) -> RefreshToken {
+        RefreshToken {
             token_hash: row.get("token_hash"),
             client_id: row.get("client_id"),
             user_id: row.get("user_id"),
@@ -1264,8 +1087,7 @@ mod sqlite_impl {
             issued_at: row.get("issued_at"),
             expires_at: row.get("expires_at"),
             revoked: ub(row.get("revoked")),
-        };
-        (token, row.get("org_id"))
+        }
     }
 
     #[derive(Clone)]
@@ -1284,15 +1106,11 @@ mod sqlite_impl {
     #[async_trait]
     impl OidcRefreshStore for SqliteOidcRefreshStore {
         async fn create(&self, t: &RefreshToken) -> Result<()> {
-            self.create_bound(t, None).await
-        }
-
-        async fn create_bound(&self, t: &RefreshToken, org_id: Option<&str>) -> Result<()> {
             sqlx::query(
                 "INSERT INTO auth.oidc_refresh_tokens
                     (token_hash, client_id, user_id, scopes,
-                     issued_at, expires_at, revoked, org_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     issued_at, expires_at, revoked)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&t.token_hash)
             .bind(&t.client_id)
@@ -1301,7 +1119,6 @@ mod sqlite_impl {
             .bind(t.issued_at)
             .bind(t.expires_at)
             .bind(b(t.revoked))
-            .bind(org_id)
             .execute(&self.pool)
             .await
             .context("auth.oidc_refresh_tokens insert")?;
@@ -1309,13 +1126,6 @@ mod sqlite_impl {
         }
 
         async fn get(&self, token_hash: &str) -> Result<Option<RefreshToken>> {
-            Ok(self.get_bound(token_hash).await?.map(|(t, _)| t))
-        }
-
-        async fn get_bound(
-            &self,
-            token_hash: &str,
-        ) -> Result<Option<(RefreshToken, Option<String>)>> {
             let row = sqlx::query("SELECT * FROM auth.oidc_refresh_tokens WHERE token_hash = ?")
                 .bind(token_hash)
                 .fetch_optional(&self.pool)
@@ -1326,9 +1136,7 @@ mod sqlite_impl {
 
         async fn revoke(&self, token_hash: &str) -> Result<bool> {
             let r =
-                sqlx::query(
-                    "UPDATE auth.oidc_refresh_tokens SET revoked = 1 WHERE token_hash = ? AND revoked = 0",
-                )
+                sqlx::query("UPDATE auth.oidc_refresh_tokens SET revoked = 1 WHERE token_hash = ? AND revoked = 0")
                     .bind(token_hash)
                     .execute(&self.pool)
                     .await
@@ -1489,32 +1297,7 @@ mod sqlite_impl {
                     .execute(&self.pool)
                     .await
                     .context("auth.oidc_consents delete")?;
-            crate::oidc_provider::org_consent::store::sqlite::delete_all(
-                &self.pool, user_id, client_id,
-            )
-            .await?;
             Ok(r.rows_affected() > 0)
-        }
-
-        async fn upsert_org(&self, g: &ConsentGrant, org_id: &str) -> Result<()> {
-            crate::oidc_provider::org_consent::store::sqlite::upsert(&self.pool, g, org_id).await
-        }
-
-        async fn get_org(
-            &self,
-            user_id: &str,
-            client_id: &str,
-            org_id: &str,
-        ) -> Result<Option<ConsentGrant>> {
-            crate::oidc_provider::org_consent::store::sqlite::get(
-                &self.pool, user_id, client_id, org_id,
-            )
-            .await
-        }
-
-        async fn latest_org(&self, user_id: &str, client_id: &str) -> Result<Option<String>> {
-            crate::oidc_provider::org_consent::store::sqlite::latest(&self.pool, user_id, client_id)
-                .await
         }
     }
 

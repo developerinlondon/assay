@@ -53,7 +53,7 @@ impl Default for LoginGuard {
 
 /// What to do with a login attempt before checking its password.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     Proceed,
     /// Check the password after this pause.
     Slow(Duration),
@@ -63,14 +63,14 @@ pub(crate) enum Verdict {
 
 /// The counters one attempt touches. The address-keyed ones exist only
 /// for a public address: a proxy's or an unknown address names no client.
-pub(crate) struct LoginKeys {
+pub struct LoginKeys {
     email: String,
     pair: Option<String>,
     address: Option<String>,
 }
 
 impl LoginKeys {
-    pub(crate) fn new(email: &str, address: Option<IpAddr>) -> Self {
+    pub fn new(email: &str, address: Option<IpAddr>) -> Self {
         let email = email.trim().to_lowercase();
         let public = address
             .filter(|ip| is_public(*ip))
@@ -101,7 +101,7 @@ impl LoginGuard {
         Self::bounded(window, client_ip, MAX_TRACKED_KEYS, MAX_PAUSED)
     }
 
-    pub(crate) fn bounded(
+    pub fn bounded(
         window: Duration,
         client_ip: ClientIpConfig,
         max_keys: usize,
@@ -121,7 +121,7 @@ impl LoginGuard {
 
     /// Wait out `pause`, unless too many attempts are already waiting:
     /// then return `false` at once and let the attempt go ahead unpaused.
-    pub(crate) async fn pause(&self, pause: Duration) -> bool {
+    pub async fn pause(&self, pause: Duration) -> bool {
         let Ok(_permit) = self.paused.try_acquire() else {
             return false;
         };
@@ -133,7 +133,7 @@ impl LoginGuard {
         &self.client_ip
     }
 
-    pub(crate) fn verdict(&self, keys: &LoginKeys) -> Verdict {
+    pub fn verdict(&self, keys: &LoginKeys) -> Verdict {
         let now = Instant::now();
         let mut state = self.lock();
         let window = self.window;
@@ -160,7 +160,7 @@ impl LoginGuard {
         Verdict::Proceed
     }
 
-    pub(crate) fn record_failure(&self, keys: &LoginKeys) {
+    pub fn record_failure(&self, keys: &LoginKeys) {
         let now = Instant::now();
         let window = self.window;
         let mut state = self.lock();
@@ -187,7 +187,7 @@ impl LoginGuard {
     /// A correct password clears what this caller ran up on this email; the
     /// address count stays, so one known password cannot reset a guessing
     /// run on other emails.
-    pub(crate) fn record_success(&self, keys: &LoginKeys) {
+    pub fn record_success(&self, keys: &LoginKeys) {
         let mut state = self.lock();
         if let Some(pair) = &keys.pair {
             state.failures.remove(pair);

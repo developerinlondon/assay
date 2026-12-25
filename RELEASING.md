@@ -39,6 +39,23 @@ The release-existence check is by tag — re-running the workflow on the same ve
 
 ## Versioning
 
+### Engine and Rust libraries
+
+For a breaking change, bump the minor version of each affected pre-1.0 crate and update its
+dependants and `Cargo.lock`. Use patch versions for compatible follow-ups. An unchanged `assay-lua`
+keeps its own version. Start the engine changelog heading with `## assay-engine X.Y.Z` so its
+release notes are distinct from a CLI release with the same number.
+
+Merge through OneDev after the pull request checks pass. Verify the main build there and the Release
+workflow on the GitHub mirror. It checks each version on crates.io and publishes `assay-dashboard`
+and `assay-auth` before `assay-vault`, then `assay-engine`. Check the engine crate, binary checksums
+and image independently. The workflow creates the engine tag.
+
+The engine pin workflow follows a successful release. Check the deployment pipeline's isolated store
+test and verify sign-in after the new binary starts.
+
+### CLI
+
 Patch bumps are the default for `assay-lua`: fixes and compatible features alike. The 0.20.x line
 shipped `Added` changelog sections as patch bumps throughout, and that remains the convention.
 

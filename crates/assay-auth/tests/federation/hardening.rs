@@ -28,7 +28,6 @@ async fn account(h: &Harness, email_verified: bool) -> String {
             email_verified,
             display_name: None,
             created_at: 1.0,
-            did_slug: None,
         })
         .await
         .unwrap();

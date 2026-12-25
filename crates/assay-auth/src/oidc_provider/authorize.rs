@@ -81,21 +81,17 @@ pub enum AuthorizeValidation {
 /// Validate the request against the registered client. Pure function —
 /// no DB writes, no side effects. The caller dispatches on the outcome.
 pub fn validate(req: &AuthorizeRequest, client: &super::types::OidcClient) -> AuthorizeValidation {
-    validate_for(req, client, false)
-}
-
-/// `agent_flow`: the request targets the MCP resource, whose subject is an
-/// agent, so `openid` is not required (scopes are narrowed later).
-pub fn validate_for(
-    req: &AuthorizeRequest,
-    client: &super::types::OidcClient,
-    agent_flow: bool,
-) -> AuthorizeValidation {
     if !client.redirect_matches(&req.redirect_uri) {
         // Per OAuth 2 §3.1.2.4, when redirect_uri itself is the problem
         // we MUST NOT redirect; render an error page.
         return AuthorizeValidation::Fatal {
             reason: "redirect_uri does not match a registered URI".to_string(),
+        };
+    }
+    if req.resource.is_some() {
+        return AuthorizeValidation::Redirect {
+            error: "invalid_target",
+            description: "unexpected resource indicator".to_owned(),
         };
     }
     if req.response_type != "code" {
@@ -115,7 +111,7 @@ pub fn validate_for(
         .split_whitespace()
         .map(|s| s.to_string())
         .collect();
-    if !agent_flow && !scopes.iter().any(|s| s == "openid") {
+    if !scopes.iter().any(|s| s == "openid") {
         return AuthorizeValidation::Redirect {
             error: "invalid_scope",
             description: "openid scope required".to_string(),
@@ -174,7 +170,6 @@ pub fn build_code(user_id: &str, req: &AuthorizeRequest, scopes: Vec<String>) ->
         issued_at: now,
         expires_at: now + CODE_LIFETIME_SECS,
         consumed: false,
-        custody_transfer: None,
     }
 }
 
@@ -331,17 +326,15 @@ mod tests {
     }
 
     #[test]
-    fn agent_flow_does_not_require_openid() {
+    fn unsupported_resource_is_never_silently_discarded() {
         let mut r = req();
-        r.scope = "messages".to_string();
-        let c = confidential_client();
+        r.resource = Some("https://api.example.com".into());
         assert!(matches!(
-            validate(&r, &c),
-            AuthorizeValidation::Redirect { .. }
-        ));
-        assert!(matches!(
-            validate_for(&r, &c, true),
-            AuthorizeValidation::Ok { .. }
+            validate(&r, &confidential_client()),
+            AuthorizeValidation::Redirect {
+                error: "invalid_target",
+                ..
+            }
         ));
     }
 

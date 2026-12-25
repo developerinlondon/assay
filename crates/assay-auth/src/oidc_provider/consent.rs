@@ -1,4 +1,4 @@
-//! Consent for browser clients, with or without an organisation picker.
+//! Consent for browser clients.
 //! The provider signs the resume token and validates the decision on POST.
 
 use askama::Template;
@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::handlers::html_escape_simple as esc;
-use super::mcp::pages::{Icon, consent_document, icon, respond};
+use super::pages::{Icon, consent_document, icon, respond};
 
 /// Keep the public Askama template and the HTTP handler on the same renderer.
 /// Only the complete document, with all interpolated data escaped, is trusted.
@@ -23,52 +23,27 @@ pub struct ConsentPage<'a> {
 impl ConsentPage<'_> {
     /// Render a standalone sign-in request without a signed-in account label.
     pub fn render_html(&self) -> String {
-        self.document(None, None, None)
+        self.document(None)
     }
 
-    pub(super) fn response(
-        &self,
-        owner: Option<&str>,
-        picker: Option<&str>,
-        service: Option<&str>,
-    ) -> Response {
-        respond(StatusCode::OK, self.document(owner, picker, service))
+    pub(super) fn response(&self, owner: Option<&str>) -> Response {
+        respond(StatusCode::OK, self.document(owner))
     }
 
-    // Only the provider's organisation picker supplies markup. Everything else is text.
-    fn document(&self, owner: Option<&str>, picker: Option<&str>, service: Option<&str>) -> String {
+    fn document(&self, owner: Option<&str>) -> String {
         let title = format!("Sign in to {}", self.client_name);
         let scope_rows = self
             .scopes
             .iter()
             .map(|s| permission(s))
             .collect::<String>();
-        let privacy = if picker.is_some() {
-            format!(
-                r#"<p class="limit">{}<span>Only the organisation you select is shared with {}.</span></p>"#,
-                icon(Icon::Lock),
-                esc(self.client_name)
-            )
-        } else {
-            String::new()
-        };
-        let subscription = service
-            .map(|slug| {
-                format!(
-                    r#"<p class="warnbox">{}<span>If your organisation is not subscribed to <bdi>{}</bdi> yet, choosing Allow also subscribes it. Only members with permission to add services can do this.</span></p>"#,
-                    icon(Icon::Info),
-                    esc(slug)
-                )
-            })
-            .unwrap_or_default();
         let body = format!(
             r#"<div class="card consent"><div class="sec"><h1 class="md">{title}</h1>
 <p class="lede">Review the access this app is requesting before you continue.</p></div>
 <form method="post" action="{issuer}/authorize/consent" autocomplete="off">
 <input type="hidden" name="csrf_token" value="{csrf}">
 <input type="hidden" name="resume_token" value="{resume}">
-{picker}
-<div class="sec"><h2>Requested access</h2><ul class="requests">{scope_rows}</ul>{privacy}{subscription}</div>
+<div class="sec"><h2>Requested access</h2><ul class="requests">{scope_rows}</ul></div>
 <div class="actions"><div class="btns">
 <button class="btn" type="submit" name="decision" value="deny">Deny</button>
 <button class="btn btn-p" type="submit" name="decision" value="allow">{check}Allow</button>
@@ -78,7 +53,6 @@ impl ConsentPage<'_> {
             issuer = esc(self.issuer),
             csrf = esc(self.csrf_token),
             resume = esc(self.resume_token),
-            picker = picker.unwrap_or_default(),
             check = icon(Icon::Check),
         );
         consent_document(&title, self.issuer, owner, &body)
@@ -98,20 +72,10 @@ fn permission(scope: &str) -> String {
             "See your email address and whether it is verified.",
         ),
         "profile" => (Icon::Info, "Display name", "See the name on your profile."),
-        "org" => (
-            Icon::Shield,
-            "Selected organisation",
-            "See its name and IDs, your role and your decentralised identifier (DID).",
-        ),
         "offline_access" => (
             Icon::Refresh,
             "Stay connected",
             "Keep access when you are away from the app.",
-        ),
-        "messages" => (
-            Icon::Mail,
-            "Messaging",
-            "Read and send messages where permitted.",
         ),
         _ => (
             Icon::Key,

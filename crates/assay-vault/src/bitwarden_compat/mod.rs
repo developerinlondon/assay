@@ -97,12 +97,13 @@ pub(super) async fn extract_user_id(
         Some(j) => j,
         None => return Err(unauthorized("JWT verifier not configured")),
     };
-    let Ok(data) = jwt.verify::<assay_auth::agent_lifecycle::proof::AgentTokenClaims>(token) else {
+    // The signed audience is checked by deserialising the single allowed variant.
+    let Ok(data) = jwt.verify_provider_token::<identity::BwClaims>(token) else {
         return Err(unauthorized("invalid token"));
     };
-    // A rotated key or revoked agent loses access at once, as on every other engine route.
-    if let Err(refused) = assay_auth::agent_lifecycle::proof::live_agent(auth, &data.claims).await {
-        return Err(*refused);
+    match auth.users.auth_epoch(&data.claims.sub).await {
+        Ok(Some(epoch)) if epoch == data.claims.epoch => {}
+        _ => return Err(unauthorized("invalid token")),
     }
     Ok(data.claims.sub)
 }

@@ -96,9 +96,7 @@ impl OidcClient {
     /// Core §3.1.2.1 mandates exact match — no prefix matching, no host
     /// promotion, no trailing-slash normalisation.
     pub fn redirect_matches(&self, redirect_uri: &str) -> bool {
-        self.redirect_uris
-            .iter()
-            .any(|u| super::mcp::redirect::matches(u, redirect_uri))
+        self.redirect_uris.iter().any(|u| u == redirect_uri)
     }
 
     /// Whether `grant` is in the client's registered grant_types list.
@@ -150,23 +148,6 @@ pub struct AuthorizationCode {
     pub issued_at: f64,
     pub expires_at: f64,
     pub consumed: bool,
-    /// Set when the owner approved binding a client-custodied agent: the
-    /// transfer runs only once this code is redeemed.
-    #[serde(default)]
-    pub custody_transfer: Option<CustodyTransfer>,
-}
-
-/// A custody transfer approved on the consent page and still pending.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CustodyTransfer {
-    pub instance_id: String,
-    pub tenant_id: String,
-    /// The signed-in user who approved it.
-    pub actor: String,
-    /// The approver's `auth_epoch` at approval; the transfer runs only
-    /// while it is unchanged.
-    #[serde(default)]
-    pub epoch: Option<i64>,
 }
 
 /// One issued refresh token — row in `auth.oidc_refresh_tokens`.

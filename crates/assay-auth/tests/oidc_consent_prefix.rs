@@ -95,7 +95,7 @@ async fn consent_form_posts_inside_the_mount_prefix() {
     assert_eq!(page.headers()[header::X_FRAME_OPTIONS], "DENY");
     assert_eq!(
         page.headers()[header::CONTENT_SECURITY_POLICY],
-        assay_auth::oidc_provider::mcp::pages::content_security_policy()
+        assay_auth::oidc_provider::pages::content_security_policy()
     );
     let resume_cookie = page
         .headers()
@@ -111,7 +111,7 @@ async fn consent_form_posts_inside_the_mount_prefix() {
     assert!(html.contains("Signed in as"));
     assert!(html.contains(&format!(r#"href="{ISSUER}/logout""#)));
     assert!(html.contains("Sign you in"));
-    assert!(!html.contains("Selected organisation"));
+    assert!(!html.contains("Additional permission"));
 
     let action = html
         .split("action=\"")

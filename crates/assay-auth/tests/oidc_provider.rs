@@ -144,7 +144,6 @@ fn userinfo_filters_by_scope() {
         email_verified: true,
         display_name: Some("Alice".to_string()),
         created_at: 0.0,
-        did_slug: None,
     };
     let v = build_userinfo(&user, &["openid".to_string()]);
     assert_eq!(v["sub"], "user_alice");
@@ -193,7 +192,7 @@ mod sqlite_tests {
         SqliteOidcConsentStore, SqliteOidcRefreshStore, SqliteOidcSessionStore,
         SqliteOidcUpstreamStateStore, SqliteOidcUpstreamStore,
     };
-    use assay_auth::oidc_provider::types::{AuthorizationCode, CustodyTransfer};
+    use assay_auth::oidc_provider::types::AuthorizationCode;
     use sqlx::SqlitePool;
 
     pub async fn setup_sqlite() -> SqlitePool {
@@ -290,12 +289,6 @@ mod sqlite_tests {
             issued_at: 1.0,
             expires_at: 61.0,
             consumed: false,
-            custody_transfer: Some(CustodyTransfer {
-                instance_id: "inst_1".to_string(),
-                tenant_id: "usr_t".to_string(),
-                actor: "usr_t".to_string(),
-                epoch: Some(3),
-            }),
         };
         store.create(&code).await.expect("create");
         let consumed = store
@@ -304,10 +297,6 @@ mod sqlite_tests {
             .expect("consume")
             .expect("present");
         assert_eq!(consumed.code, "oac_abc");
-        assert_eq!(
-            consumed.custody_transfer, code.custody_transfer,
-            "pending transfer survives the store"
-        );
         // Second consume returns None — single-use.
         assert!(store.consume("oac_abc").await.expect("consume2").is_none());
     }
@@ -331,6 +320,7 @@ mod sqlite_tests {
         }
         let h0 = hash_refresh_token("ort_t0");
         assert!(store.revoke(&h0).await.expect("revoke"));
+        assert!(!store.revoke(&h0).await.expect("replay"));
         let after = store.get(&h0).await.expect("get").expect("present");
         assert!(after.revoked);
 
@@ -438,7 +428,7 @@ mod pg_tests {
         PostgresOidcClientStore, PostgresOidcCodeStore, PostgresOidcRefreshStore,
         PostgresOidcUpstreamStateStore,
     };
-    use assay_auth::oidc_provider::types::{AuthorizationCode, CustodyTransfer};
+    use assay_auth::oidc_provider::types::AuthorizationCode;
     use sqlx::PgPool;
 
     async fn setup_pg() -> Option<PgPool> {
@@ -474,11 +464,6 @@ mod pg_tests {
             .execute(&pool)
             .await
             .ok()?;
-        assay_auth::store::configure_did_host(
-            "identity.example.test",
-            Some("previous.example.test"),
-        )
-        .unwrap();
         assay_auth::schema::migrate_postgres(&pool).await.ok()?;
         Some(pool)
     }
@@ -523,12 +508,6 @@ mod pg_tests {
             issued_at: 1.0,
             expires_at: 61.0,
             consumed: false,
-            custody_transfer: Some(CustodyTransfer {
-                instance_id: "inst_1".to_string(),
-                tenant_id: "usr_t".to_string(),
-                actor: "usr_t".to_string(),
-                epoch: Some(3),
-            }),
         };
         store.create(&code).await.expect("create");
         let consumed = store
@@ -537,10 +516,6 @@ mod pg_tests {
             .expect("consume")
             .expect("present");
         assert_eq!(consumed.code, "oac_pg");
-        assert_eq!(
-            consumed.custody_transfer, code.custody_transfer,
-            "pending transfer survives the store"
-        );
         assert!(store.consume("oac_pg").await.expect("consume2").is_none());
     }
 
@@ -564,6 +539,9 @@ mod pg_tests {
             };
             store.create(&row).await.expect("create");
         }
+        let hash = hash_refresh_token("ort_pg_0");
+        assert!(store.revoke(&hash).await.expect("revoke"));
+        assert!(!store.revoke(&hash).await.expect("replay"));
         let count = store
             .revoke_for_user("u_pg")
             .await
@@ -613,7 +591,6 @@ mod pg_tests {
                 email_verified: true,
                 display_name: None,
                 created_at: 1.0,
-                did_slug: None,
             })
             .await
             .expect("create user");
@@ -644,7 +621,6 @@ mod pg_tests {
                 email_verified: false,
                 display_name: None,
                 created_at: 1.0,
-                did_slug: None,
             })
             .await
             .expect("create user");
@@ -661,7 +637,6 @@ mod pg_tests {
                 email_verified: false,
                 display_name: None,
                 created_at: 1.0,
-                did_slug: None,
             })
             .await;
         assert!(duplicate.is_err(), "emails are unique regardless of case");
@@ -675,9 +650,9 @@ mod pg_tests {
             .await
             .unwrap();
         sqlx::query(
-            "INSERT INTO auth.personal_tokens
-                 (id, user_id, tenant_id, name, token_hash, prefix, scopes, created_at, expires_at)
-             VALUES ('pat_pg', 'usr_pg_claim', 'usr_pg_claim', 'ci', 'h-pat', 'p', '[]', 1.0, 4000000000.0)",
+            "INSERT INTO auth.zanzibar_tuples
+                 (object_type, object_id, relation, subject_type, subject_id, subject_rel)
+             VALUES ('doc', 'd2', 'viewer', 'user', 'usr_pg_claim', '')",
         )
         .execute(&pool)
         .await
@@ -687,10 +662,7 @@ mod pg_tests {
             .claim_unverified_account("usr_pg_claim", 2.0)
             .await
             .unwrap();
-        assert_eq!(
-            outcome,
-            ClaimOutcome::Refused(vec!["personal access tokens"])
-        );
+        assert_eq!(outcome, ClaimOutcome::Refused(vec!["authorization grants"]));
         assert!(
             users
                 .get_password_hash("usr_pg_claim")
@@ -699,21 +671,10 @@ mod pg_tests {
                 .is_some()
         );
 
-        sqlx::query("DELETE FROM auth.personal_tokens WHERE id = 'pat_pg'")
+        sqlx::query("DELETE FROM auth.zanzibar_tuples WHERE object_id = 'd2'")
             .execute(&pool)
             .await
             .unwrap();
-        for squatter_state in [
-            "INSERT INTO auth.account_state
-                 (user_id, status, delete_after, erase, requested_at, updated_at)
-             VALUES ('usr_pg_claim', 'pending', 100.0, FALSE, 1.0, 1.0)",
-            "INSERT INTO auth.user_photos (user_id, content_type, bytes, updated_at)
-             VALUES ('usr_pg_claim', 'image/png', '\\x00', 1.0)",
-            "INSERT INTO auth.session_meta (session_id, user_id, method, created_at)
-             VALUES ('sess_pg_squat', 'usr_pg_claim', 'password', 1.0)",
-        ] {
-            sqlx::query(squatter_state).execute(&pool).await.unwrap();
-        }
         let ClaimOutcome::Claimed(revoked) = users
             .claim_unverified_account("usr_pg_claim", 2.0)
             .await
@@ -723,9 +684,6 @@ mod pg_tests {
         };
         assert!(revoked.contains(&("password", 1)));
         assert!(revoked.contains(&("upstream links", 1)));
-        assert!(revoked.contains(&("pending account deletion", 1)));
-        assert!(revoked.contains(&("profile photo", 1)));
-        assert!(revoked.contains(&("sign-in records", 1)));
         assert_eq!(users.get_password_hash("usr_pg_claim").await.unwrap(), None);
         assert!(
             users
@@ -774,7 +732,6 @@ mod pg_tests {
                 email_verified: false,
                 display_name: None,
                 created_at: 1.0,
-                did_slug: None,
             })
             .await
             .unwrap();
@@ -793,7 +750,7 @@ mod pg_tests {
         sqlx::query(
             "INSERT INTO auth.zanzibar_tuples
                  (object_type, object_id, relation, subject_type, subject_id, subject_rel)
-             VALUES ('doc', 'd1', 'viewer', 'agent', 'did:web:identity.example.test:usr_pg_epoch:abc', '')",
+             VALUES ('doc', 'd1', 'viewer', 'user', 'usr_pg_epoch', '')",
         )
         .execute(&pool)
         .await
@@ -876,7 +833,6 @@ mod pg_tests {
                 email_verified: false,
                 display_name: None,
                 created_at: 1.0,
-                did_slug: None,
             })
             .await
             .unwrap();
@@ -930,48 +886,11 @@ mod pg_tests {
             };
             tokio::spawn(async move { users.add_passkey_at_epoch(id, &cred, 0).await })
         };
-        let console = assay_auth::console::PostgresConsoleStore::new(pool.clone()).into_dyn();
-        let token = {
-            let console = console.clone();
-            let t = assay_auth::console::PersonalToken {
-                id: "pat_race".into(),
-                user_id: id.into(),
-                tenant_id: id.into(),
-                name: "race".into(),
-                token_hash: "hash-race".into(),
-                prefix: "aid_pat_race".into(),
-                scopes: vec!["audit:read".into()],
-                created_at: 1.0,
-                expires_at: 9e12,
-                last_used_at: None,
-                revoked_at: None,
-            };
-            tokio::spawn(async move { console.create_token_at_epoch(&t, 0).await })
-        };
-        let invite = {
-            let console = console.clone();
-            let i = assay_auth::console::Invite {
-                id: "inv_race".into(),
-                tenant_id: id.into(),
-                code_hash: "code-race".into(),
-                role: "member".into(),
-                created_by: id.into(),
-                created_at: 1.0,
-                expires_at: 9e12,
-                used_by: None,
-                used_at: None,
-                revoked_at: None,
-                email: None,
-            };
-            tokio::spawn(async move { console.create_invite_at_epoch(&i, 0).await })
-        };
         tokio::time::sleep(pause).await;
         for (name, done) in [
             ("login", login.is_finished()),
             ("password", password.is_finished()),
             ("passkey", passkey.is_finished()),
-            ("token", token.is_finished()),
-            ("invite", invite.is_finished()),
         ] {
             assert!(!done, "the {name} waits on the claim's epoch bump");
         }
@@ -993,16 +912,6 @@ mod pg_tests {
             !passkey.await.unwrap().unwrap(),
             "no passkey at the old epoch"
         );
-        assert!(
-            !token.await.unwrap().unwrap(),
-            "no access token at the old epoch"
-        );
-        assert!(
-            !invite.await.unwrap().unwrap(),
-            "no invite at the old epoch"
-        );
-        assert!(console.token_by_hash("hash-race").await.unwrap().is_none());
-        assert!(console.list_invites(id).await.unwrap().is_empty());
         assert!(sessions.list_for_user(id).await.unwrap().is_empty());
         assert_eq!(users.get_password_hash(id).await.unwrap(), None);
         assert!(users.list_passkeys(id).await.unwrap().is_empty());

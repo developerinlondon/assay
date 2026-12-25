@@ -1,6 +1,6 @@
 [package]
 name = "assay-engine"
-version = "0.10.0"
+version = "0.11.0"
 categories = ["asynchronous", "database", "web-programming::http-server"]
 edition = "2024"
 keywords = ["workflow", "auth", "oidc", "zanzibar", "postgres"]
@@ -101,10 +101,10 @@ backend-sqlite = [
 ]
 
 [dependencies]
-assay-auth = { path = "../assay-auth", version = "0.13.0" }
-assay-dashboard = { path = "../assay-dashboard", version = "0.6.5" }
+assay-auth = { path = "../assay-auth", version = "0.14.0" }
+assay-dashboard = { path = "../assay-dashboard", version = "0.7.0" }
 assay-domain = { path = "../assay-domain", version = "0.2.6" }
-assay-vault = { path = "../assay-vault", version = "0.7.0", optional = true, default-features = false }
+assay-vault = { path = "../assay-vault", version = "0.8.0", optional = true, default-features = false }
 assay-workflow = { path = "../assay-workflow", version = "0.4.10" }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 

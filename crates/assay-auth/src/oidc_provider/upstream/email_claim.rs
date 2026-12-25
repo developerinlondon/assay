@@ -42,8 +42,7 @@ impl Refusal {
                  created that account."
             }
             Refusal::AccountOwnsResources => {
-                "An account already uses this email address and holds agents, \
-                 tokens or memberships. Contact the operator of this service to \
+                "An account already uses this email address and holds permissions. Contact the operator of this service to \
                  recover it."
             }
         }
@@ -88,17 +87,12 @@ pub async fn resolve_email_owner(
     }
     match ctx.users.claim_unverified_account(&user.id, now).await? {
         ClaimOutcome::Claimed(revoked) => {
-            let counts: serde_json::Map<String, serde_json::Value> = revoked
-                .iter()
-                .map(|(kind, n)| (kind.to_string(), (*n).into()))
-                .collect();
             let listed = revoked
                 .iter()
                 .map(|(kind, n)| format!("{kind}={n}"))
                 .collect::<Vec<_>>()
                 .join(",");
             audit(upstream, &user.id, "claimed", &listed);
-            chain_claim(ctx, upstream, &user.id, counts).await;
             let user = ctx.users.get_user_by_id(&user.id).await?.unwrap_or(user);
             Ok(EmailOwner::Link(user))
         }
@@ -110,34 +104,6 @@ pub async fn resolve_email_owner(
             anyhow::bail!("account {} changed while it was being claimed", user.id)
         }
     }
-}
-
-/// The takeover in the account's own audit chain: who claimed it through
-/// which provider, and how many of each credential were revoked.
-async fn chain_claim(
-    ctx: &AuthCtx,
-    upstream: &Upstream<'_>,
-    user_id: &str,
-    revoked: serde_json::Map<String, serde_json::Value>,
-) {
-    #[cfg(feature = "auth-zanzibar")]
-    {
-        use crate::console::routes::audit::{Event, record};
-        let user = format!("user:{user_id}");
-        record(
-            ctx,
-            Event::new(user_id, "account", "account.claimed", &user)
-                .source("system")
-                .subject(&user)
-                .detail(serde_json::json!({
-                    "provider": upstream.provider,
-                    "revoked": revoked,
-                })),
-        )
-        .await;
-    }
-    #[cfg(not(feature = "auth-zanzibar"))]
-    let _ = (ctx, upstream, user_id, revoked);
 }
 
 fn audit(upstream: &Upstream<'_>, user_id: &str, outcome: &str, detail: &str) {

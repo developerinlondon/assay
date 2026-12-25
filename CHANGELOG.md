@@ -2,6 +2,28 @@
 
 All notable changes to Assay are documented here.
 
+## assay-engine 0.11.0, assay-auth 0.14.0, assay-dashboard 0.7.0 and assay-vault 0.8.0 — 2026-12-25
+
+These are breaking minor releases. Applications now define their own organisations, agents,
+memberships and roles. They supply the Zanzibar namespaces and relation tuples that express those
+rules. Assay still handles password and passkey sign-in, sessions, OIDC, JWTs, Biscuit capabilities
+and Zanzibar checks.
+
+- **Auth** removes the agent lifecycle, tenant console, DID publisher and application-specific OAuth
+  approval APIs. Standard OIDC consent remains available.
+- **Engine** no longer configures those routes or starts their cleanup workers. An embedding
+  application can pass `&["auth"]` to `assay_engine::embedded::build_excluding` to supply its own
+  auth routes and migrations.
+- **Dashboard** removes the bundled signup page, its public asset constants and its default login
+  link. Applications that offer registration can use `auth_router::public_router_with_login` to
+  provide a local link and fixed error messages alongside their own registration routes.
+- **Vault** requires a dedicated token for the Bitwarden compatibility API. Sign in again through
+  `/identity/connect/token` after upgrading.
+
+**Before upgrading**, verify sign-in on a copy of the store. The engine initializes its generic
+tables at version 36. It leaves application data in place. Applications using the removed routes
+must supply their own handlers before upgrading.
+
 ## assay-auth 0.13.2 — 2026-12-23
 
 OIDC consent now explains each requested scope alongside its identifier and shows the issuer and

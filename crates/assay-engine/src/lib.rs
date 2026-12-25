@@ -42,7 +42,6 @@ use std::sync::Arc;
 pub mod config;
 pub mod embedded;
 pub mod engine_api;
-pub mod files_config;
 pub mod init;
 pub mod login_config;
 #[cfg(all(feature = "backend-postgres", feature = "backend-sqlite"))]
@@ -56,8 +55,8 @@ pub use assay_domain as core;
 pub use assay_workflow as workflow;
 
 pub use config::{
-    AuthConfig, AuthOidcMcpConfig, AuthOidcProviderConfig, AuthPasskeyConfig, AuthRecoveryConfig,
-    AuthSessionConfig, AuthSmtpConfig, BackendConfig, DashboardConfig, EngineConfig, ServerConfig,
+    AuthConfig, AuthOidcProviderConfig, AuthPasskeyConfig, AuthRecoveryConfig, AuthSessionConfig,
+    AuthSmtpConfig, BackendConfig, DashboardConfig, EngineConfig, ServerConfig,
 };
 pub use state::{AdminApiKeys, EngineState};
 
@@ -71,51 +70,6 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
     let bind_addr = cfg.server.bind_addr.clone();
     let engine = embedded::build(cfg).await?;
     server::bind_and_serve(&bind_addr, engine.router).await
-}
-
-/// What an operator account purge touches: the tenants the account owns
-/// and the active agents in them.
-#[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
-pub struct PurgePlan {
-    pub user_id: String,
-    pub tenants: Vec<assay_auth::console::routes::deletion::account::TenantImpact>,
-    pub in_progress: Vec<String>,
-}
-
-/// Operator purge of one account by email, bypassing the restore window.
-/// Without `apply`, only reports what would go. `None` when no account
-/// holds the email.
-#[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
-pub async fn purge_account_by_email(
-    cfg: &EngineConfig,
-    email: &str,
-    apply: bool,
-) -> anyhow::Result<Option<PurgePlan>> {
-    use assay_auth::console::routes::deletion::account::{purge_account_now, purge_scope};
-    let boot = init::EngineBoot::run(cfg).await?;
-    let mail_on = boot.modules().iter().any(|m| m == "mail");
-    anyhow::ensure!(
-        !mail_on,
-        "the mail module is enabled in this deployment's database but this build no longer ships it; its data would be left behind"
-    );
-    let ctx = match boot {
-        #[cfg(feature = "backend-postgres")]
-        init::EngineBoot::Postgres(b) => build_auth_ctx_pg(cfg, &b.pool).await?,
-        #[cfg(feature = "backend-sqlite")]
-        init::EngineBoot::Sqlite(b) => build_auth_ctx_sqlite(cfg, &b.pool).await?,
-    };
-    let Some(user) = ctx.users.get_user_by_email(email).await? else {
-        return Ok(None);
-    };
-    let scope = purge_scope(&ctx, &user.id).await?;
-    if apply {
-        purge_account_now(&ctx, &user.id, false).await?;
-    }
-    Ok(Some(PurgePlan {
-        user_id: user.id,
-        tenants: scope.tenants,
-        in_progress: scope.in_progress,
-    }))
 }
 
 /// Map `[vault.sealing]` onto the vault crate's own policy type.
@@ -409,26 +363,6 @@ async fn build_vault_ctx_sqlite(
     Ok(Some(ctx))
 }
 
-#[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
-async fn ensure_agentid_namespaces(
-    zanzibar: &dyn assay_auth::zanzibar::ZanzibarStore,
-) -> anyhow::Result<()> {
-    let defined = assay_auth::console::routes::namespaces::ensure_namespaces(zanzibar)
-        .await
-        .map_err(|e| anyhow::anyhow!("agentid zanzibar namespaces: {e}"))?;
-    if !defined.is_empty() {
-        tracing::info!(?defined, "defined missing NeutronID zanzibar namespaces");
-    }
-    Ok(())
-}
-
-#[cfg(all(feature = "auth-zanzibar", not(feature = "auth-oidc-provider")))]
-async fn ensure_agentid_namespaces(
-    _: &dyn assay_auth::zanzibar::ZanzibarStore,
-) -> anyhow::Result<()> {
-    Ok(())
-}
-
 #[cfg(feature = "backend-postgres")]
 async fn build_auth_ctx_pg(
     cfg: &EngineConfig,
@@ -442,25 +376,8 @@ async fn build_auth_ctx_pg(
     if cfg.auth.oidc_provider.enabled {
         validate_oidc_mount(cfg)?;
     }
-    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions).with_login_guard(
-        cfg.auth.login.to_guard(
-            cfg.auth
-                .oidc_provider
-                .mcp
-                .as_ref()
-                .and_then(|m| m.client_ip_header.as_deref()),
-        ),
-    );
-    ctx = ctx.with_agent_identity(std::sync::Arc::new(
-        assay_auth::store::PostgresAgentIdentityStore::new(pool.clone()),
-    ));
-    ctx = ctx.with_console(assay_auth::console::PostgresConsoleStore::new(pool.clone()).into_dyn());
-
-    #[cfg(feature = "auth-recovery")]
-    {
-        ctx.notifier = notifier(cfg)?;
-    }
-    ctx.outbound = outbound(cfg)?;
+    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions)
+        .with_login_guard(cfg.auth.login.to_guard());
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
         let store = Arc::new(assay_auth::recovery::PostgresRecoveryStore::new(
@@ -475,8 +392,6 @@ async fn build_auth_ctx_pg(
             options.request_cooldown,
         ));
     }
-
-    ctx = with_signup(ctx, cfg)?;
 
     let biscuit = assay_auth::biscuit::load_or_init_postgres(pool)
         .await
@@ -523,7 +438,6 @@ async fn build_auth_ctx_pg(
         let zanzibar: Arc<dyn assay_auth::zanzibar::ZanzibarStore> = Arc::new(
             assay_auth::zanzibar::PostgresZanzibarStore::new(pool.clone()),
         );
-        ensure_agentid_namespaces(zanzibar.as_ref()).await?;
         ctx = ctx.with_zanzibar(zanzibar);
     }
 
@@ -546,23 +460,7 @@ async fn build_auth_ctx_pg(
             pool.clone(),
         ))
         .with_auto_provision(cfg.auth.oidc_provider.auto_provision)
-        .with_upstream_signup_invite_required(
-            cfg.auth.oidc_provider.upstream_signup_invite_required,
-        )
         .with_allowed_return_origins(cfg.auth.oidc_provider.allowed_return_origins.clone());
-        if let Some(m) = &cfg.auth.oidc_provider.mcp {
-            m.validate(&jwt_audience(cfg))?;
-        }
-        let provider = match &cfg.auth.oidc_provider.mcp {
-            Some(m) => provider.with_mcp(assay_auth::oidc_provider::mcp::McpProvider::new(
-                m.to_provider_config(),
-                assay_auth::oidc_provider::mcp::PostgresMcpStore::new(pool.clone()).into_dyn(),
-            )),
-            None => provider,
-        };
-        if provider.mcp.is_some() {
-            spawn_mcp_sweep(provider.clone());
-        }
         ctx = ctx.with_oidc_provider(provider);
 
         if let (Some(registry), Some(provider)) = (&ctx.oidc, &ctx.oidc_provider) {
@@ -584,8 +482,6 @@ async fn build_auth_ctx_pg(
         }
     }
 
-    migrate_human_subjects(&ctx).await?;
-    spawn_tenant_purge(ctx.clone());
     Ok(ctx)
 }
 
@@ -602,25 +498,8 @@ async fn build_auth_ctx_sqlite(
     if cfg.auth.oidc_provider.enabled {
         validate_oidc_mount(cfg)?;
     }
-    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions).with_login_guard(
-        cfg.auth.login.to_guard(
-            cfg.auth
-                .oidc_provider
-                .mcp
-                .as_ref()
-                .and_then(|m| m.client_ip_header.as_deref()),
-        ),
-    );
-    ctx = ctx.with_agent_identity(std::sync::Arc::new(
-        assay_auth::store::SqliteAgentIdentityStore::new(pool.clone()),
-    ));
-    ctx = ctx.with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn());
-
-    #[cfg(feature = "auth-recovery")]
-    {
-        ctx.notifier = notifier(cfg)?;
-    }
-    ctx.outbound = outbound(cfg)?;
+    let mut ctx = assay_auth::AuthCtx::new(users.clone(), sessions)
+        .with_login_guard(cfg.auth.login.to_guard());
     #[cfg(feature = "auth-recovery")]
     if let Some(options) = recovery_options(cfg)? {
         let store = Arc::new(assay_auth::recovery::SqliteRecoveryStore::new(pool.clone()));
@@ -633,8 +512,6 @@ async fn build_auth_ctx_sqlite(
             options.request_cooldown,
         ));
     }
-
-    ctx = with_signup(ctx, cfg)?;
 
     let biscuit = assay_auth::biscuit::load_or_init_sqlite(pool)
         .await
@@ -680,7 +557,6 @@ async fn build_auth_ctx_sqlite(
     {
         let zanzibar: Arc<dyn assay_auth::zanzibar::ZanzibarStore> =
             Arc::new(assay_auth::zanzibar::SqliteZanzibarStore::new(pool.clone()));
-        ensure_agentid_namespaces(zanzibar.as_ref()).await?;
         ctx = ctx.with_zanzibar(zanzibar);
     }
 
@@ -701,23 +577,7 @@ async fn build_auth_ctx_sqlite(
         )
         .with_jwks_source(assay_auth::oidc_provider::JwksSource::Sqlite(pool.clone()))
         .with_auto_provision(cfg.auth.oidc_provider.auto_provision)
-        .with_upstream_signup_invite_required(
-            cfg.auth.oidc_provider.upstream_signup_invite_required,
-        )
         .with_allowed_return_origins(cfg.auth.oidc_provider.allowed_return_origins.clone());
-        if let Some(m) = &cfg.auth.oidc_provider.mcp {
-            m.validate(&jwt_audience(cfg))?;
-        }
-        let provider = match &cfg.auth.oidc_provider.mcp {
-            Some(m) => provider.with_mcp(assay_auth::oidc_provider::mcp::McpProvider::new(
-                m.to_provider_config(),
-                assay_auth::oidc_provider::mcp::SqliteMcpStore::new(pool.clone()).into_dyn(),
-            )),
-            None => provider,
-        };
-        if provider.mcp.is_some() {
-            spawn_mcp_sweep(provider.clone());
-        }
         ctx = ctx.with_oidc_provider(provider);
 
         if let (Some(registry), Some(provider)) = (&ctx.oidc, &ctx.oidc_provider) {
@@ -739,8 +599,6 @@ async fn build_auth_ctx_sqlite(
         }
     }
 
-    migrate_human_subjects(&ctx).await?;
-    spawn_tenant_purge(ctx.clone());
     Ok(ctx)
 }
 
@@ -775,106 +633,6 @@ async fn discover_external_issuers(
         out.push(verifier);
     }
     Ok(out)
-}
-
-/// Issuer for JWTs minted via the `auth-jwt` module. Defaults to
-/// `<auth.public_url>/auth` when unset, matching where the auth
-/// router is mounted.
-#[cfg(feature = "auth-zanzibar")]
-async fn migrate_human_subjects(ctx: &assay_auth::AuthCtx) -> anyhow::Result<()> {
-    let n = assay_auth::principal::migrate_human_subjects(ctx)
-        .await
-        .map_err(|e| anyhow::anyhow!("rewrite human DID tuples: {e}"))?;
-    tracing::info!(
-        rewritten = n,
-        "zanzibar tuples naming a human by DID rewritten to user subjects"
-    );
-    Ok(())
-}
-
-#[cfg(not(feature = "auth-zanzibar"))]
-async fn migrate_human_subjects(_: &assay_auth::AuthCtx) -> anyhow::Result<()> {
-    Ok(())
-}
-
-/// Tenants past their deletion grace period are purged on a timer.
-#[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
-fn spawn_tenant_purge(ctx: assay_auth::AuthCtx) {
-    let sweep_ctx = ctx.clone();
-    assay_domain::supervise::spawn_supervised("tenant-purge", move || {
-        let ctx = ctx.clone();
-        async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-            loop {
-                tick.tick().await;
-                match assay_auth::console::routes::tenant::danger::purge_due(&ctx).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!(purged = n, "purged deleted tenants"),
-                    Err(e) => tracing::warn!(error = %e, "tenant purge"),
-                }
-                match assay_auth::console::routes::deletion::account::purge_due(&ctx).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!(purged = n, "purged deleted accounts"),
-                    Err(e) => tracing::warn!(error = %e, "account purge"),
-                }
-                match assay_auth::console::routes::deletion::agent::retry_cleanup(&ctx).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!(cleaned = n, "cleaned up removed agents' data"),
-                    Err(e) => tracing::warn!(error = %e, "removed agent cleanup"),
-                }
-            }
-        }
-    });
-    assay_domain::supervise::spawn_supervised("grant-sweep", move || {
-        let ctx = sweep_ctx.clone();
-        async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
-            let mut rounds: u64 = 0;
-            loop {
-                tick.tick().await;
-                rounds += 1;
-                if let Err(e) = assay_auth::console::routes::grant_flows::sweep_expired(&ctx).await
-                {
-                    tracing::warn!(error = %e, "expired grant sweep");
-                }
-                if let Err(e) = assay_auth::console::governance::sink::sink_pass(&ctx).await {
-                    tracing::warn!(error = %e, "audit sink");
-                }
-                if rounds % 60 == 1
-                    && let Err(e) =
-                        assay_auth::console::governance::retention::retention_pass(&ctx).await
-                {
-                    tracing::warn!(error = %e, "audit retention");
-                }
-            }
-        }
-    });
-}
-
-#[cfg(not(all(feature = "auth-zanzibar", feature = "auth-oidc-provider")))]
-fn spawn_tenant_purge(_: assay_auth::AuthCtx) {}
-
-/// Expired dynamic registrations and device codes are deleted here, not only
-/// on `/register`, so they cannot pile up when registration is off.
-#[cfg(feature = "auth-oidc-provider")]
-fn spawn_mcp_sweep(provider: assay_auth::oidc_provider::OidcProviderConfig) {
-    assay_domain::supervise::spawn_supervised("mcp-registration-sweep", move || {
-        let provider = provider.clone();
-        async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(600));
-            loop {
-                tick.tick().await;
-                if let Err(e) = assay_auth::oidc_provider::mcp::sweep_expired(
-                    &provider,
-                    assay_auth::oidc_provider::mcp::registration::SWEEP_BATCH,
-                )
-                .await
-                {
-                    tracing::warn!(error = %e, "mcp registration sweep");
-                }
-            }
-        }
-    });
 }
 
 /// Audience the engine's own JWT check enforces: configured, else the issuer.
@@ -949,47 +707,6 @@ fn parse_auth_public_url(cfg: &EngineConfig) -> anyhow::Result<url::Url> {
     url::Url::parse(public_url).map_err(|e| anyhow::anyhow!("auth.public_url {public_url:?}: {e}"))
 }
 
-fn with_signup(
-    ctx: assay_auth::AuthCtx,
-    cfg: &EngineConfig,
-) -> anyhow::Result<assay_auth::AuthCtx> {
-    #[cfg(feature = "auth-recovery")]
-    let mailer: Option<Arc<dyn assay_auth::signup::InviteMailer>> = match &cfg.auth.recovery.smtp {
-        Some(smtp) => Some(Arc::new(assay_auth::recovery::SmtpRecoveryMailer::new(
-            assay_auth::recovery::SmtpRecoverySettings {
-                host: smtp.host.clone(),
-                port: smtp.port,
-                username: smtp.username.clone(),
-                password: smtp.password.clone(),
-                from: smtp.from.clone(),
-                starttls: smtp.starttls,
-            },
-        )?)),
-        None => None,
-    };
-    #[cfg(not(feature = "auth-recovery"))]
-    let mailer = None;
-    let url = match &cfg.auth.signup.url {
-        Some(url) => url.clone(),
-        None => url::Url::parse(&cfg.server.public_url)?
-            .join("/signup")?
-            .into(),
-    };
-    let services = cfg
-        .auth
-        .signup
-        .services
-        .iter()
-        .map(|s| assay_auth::signup::SignupService {
-            tenant: s.tenant.clone(),
-            slug: s.slug.clone(),
-        })
-        .collect();
-    Ok(ctx
-        .with_organisation_only(cfg.auth.organisation_only)
-        .with_signup(mailer, url, services))
-}
-
 struct RecoveryOptions {
     smtp: assay_auth::recovery::SmtpRecoverySettings,
     recovery_url: url::Url,
@@ -1006,37 +723,6 @@ impl std::fmt::Debug for RecoveryOptions {
             .field("request_cooldown", &self.request_cooldown)
             .finish_non_exhaustive()
     }
-}
-
-/// Guard and sealing key for the audit export sink: the same delivery key
-/// and allow-list as message delivery.
-fn outbound(cfg: &EngineConfig) -> anyhow::Result<Option<Arc<assay_auth::outbound::Outbound>>> {
-    let m = &cfg.messages;
-    let Some(key) = m.delivery_key()? else {
-        return Ok(None);
-    };
-    let mut secrets = assay_auth::outbound::SecretBox::from_encoded(&key)?;
-    for previous in m.previous_delivery_keys()? {
-        secrets = secrets.with_previous_encoded(&previous)?;
-    }
-    let guard = assay_auth::outbound::Guard::new(&m.outbound_allow_origins);
-    Ok(Some(Arc::new(assay_auth::outbound::Outbound {
-        guard,
-        secrets,
-    })))
-}
-
-/// Member notification email shares the recovery relay and sender. It is
-/// on whenever `auth.recovery.smtp` is set, with or without recovery.
-#[cfg(feature = "auth-recovery")]
-fn notifier(
-    cfg: &EngineConfig,
-) -> anyhow::Result<Option<Arc<dyn assay_auth::console::notify::Notifier>>> {
-    let Some(smtp) = cfg.auth.recovery.smtp.as_ref() else {
-        return Ok(None);
-    };
-    let mailer = assay_auth::recovery::SmtpRecoveryMailer::new(smtp_settings(smtp))?;
-    Ok(Some(Arc::new(mailer)))
 }
 
 #[cfg(feature = "auth-recovery")]

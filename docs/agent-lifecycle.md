@@ -1,5 +1,8 @@
 # Agent runtimes, profiles and key rotation
 
+> **Historical API.** The standalone engine 0.11 no longer provides these application routes. Check
+> the [auth schema](engine-store-migration.md#auth-compatibility) before upgrading.
+
 A NeutronID agent keeps one DID for its whole life: `did:web:neutronid.ai:<tenant>:<slug>`. Changing
 the software it runs in, the models it calls, its description, or the machine it lives on never
 mints a new identity. Grants, the mail inbox and history are keyed by the DID, so they stay attached

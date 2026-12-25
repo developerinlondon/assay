@@ -1,5 +1,8 @@
 # NeutronID tenant console API
 
+> **Historical API.** The standalone engine 0.11 no longer provides these application routes. Check
+> the [auth schema](engine-store-migration.md#auth-compatibility) before upgrading.
+
 Tenant-scoped routes for an owner's console, mounted under `/api/v1/engine/auth` (owner mail view
 under `/api/v1/engine/messages`). Every route acts in one tenant and never reads or writes another.
 

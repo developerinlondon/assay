@@ -88,12 +88,10 @@ async fn root_app() -> Router {
     // The same merge order the engine uses; axum panics on a route overlap.
     Router::new()
         .merge(assay_auth::oidc_spec_router::<State>())
-        .merge(assay_auth::oidc_provider::mcp::root_routes::<State>())
         .nest(
             "/api/v1/engine/auth",
             assay_auth::engine_auth_router::<State>(),
         )
-        .merge(assay_auth::agent_identity::publisher_router::<State>())
         .with_state(State { auth: ctx })
 }
 

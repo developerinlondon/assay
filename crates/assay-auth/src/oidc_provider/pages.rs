@@ -1,6 +1,4 @@
-//! Shared look of the server-rendered OAuth pages: consent, device entry,
-//! outcomes and errors. One stylesheet, no script; every interpolated
-//! value goes through `esc` at the call site.
+//! Consent and error pages with a pinned stylesheet and no scripts.
 
 use std::sync::OnceLock;
 
@@ -47,10 +45,6 @@ pub enum Icon {
     Lock,
     Mail,
     Refresh,
-    Plus,
-    Clock,
-    Device,
-    Arrow,
     Key,
     Cross,
 }
@@ -72,12 +66,6 @@ pub fn icon(i: Icon) -> String {
         Icon::Refresh => {
             r#"<path d="M20 11a8 8 0 0 0-14-4M4 4v4h4M4 13a8 8 0 0 0 14 4M20 20v-4h-4"/>"#
         }
-        Icon::Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
-        Icon::Clock => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
-        Icon::Device => {
-            r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#
-        }
-        Icon::Arrow => r#"<path d="M5 12h14M13 6l6 6-6 6"/>"#,
         Icon::Key => r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/>"#,
         Icon::Cross => r#"<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>"#,
     };
@@ -86,7 +74,7 @@ pub fn icon(i: Icon) -> String {
     )
 }
 
-const BRAND: &str = "NeutronID";
+const BRAND: &str = "Sign in";
 
 fn wordmark() -> String {
     format!(r#"<span class="wm">{BRAND}</span>"#)
@@ -153,7 +141,6 @@ fn layout(
 pub enum Tone {
     Red,
     Amber,
-    Green,
     Neutral,
 }
 
@@ -169,7 +156,6 @@ pub fn status_card(
     let tone = match tone {
         Tone::Red => "r",
         Tone::Amber => "a",
-        Tone::Green => "g",
         Tone::Neutral => "n",
     };
     let detail = detail
@@ -188,38 +174,6 @@ pub fn status_card(
     )
 }
 
-/// A 5x5 mirrored pattern and hue derived from `seed`, so an agent keeps
-/// the same picture everywhere without storing one.
-pub fn identicon(seed: &str) -> String {
-    let digest = Sha256::digest(seed.as_bytes());
-    let hue = digest[0] % 24;
-    let mut cells = String::new();
-    for y in 0..5u8 {
-        for x in 0..3u8 {
-            let bit = y * 3 + x;
-            if digest[1 + (bit / 8) as usize] >> (bit % 8) & 1 == 0 {
-                continue;
-            }
-            for cx in if x == 2 { vec![2] } else { vec![x, 4 - x] } {
-                cells.push_str(&format!(
-                    r#"<rect x="{cx}" y="{y}" width="1" height="1" rx=".22"/>"#
-                ));
-            }
-        }
-    }
-    format!(
-        r#"<span class="ic ic-gen hx{hue}" aria-hidden="true"><svg viewBox="0 0 5 5" fill="currentColor">{cells}</svg></span>"#
-    )
-}
-
-/// `did:web:…:<slug>`: enough to tell agents apart without the tenant id.
-pub fn short_did(did: &str) -> String {
-    match did.rsplit_once(':') {
-        Some((_, slug)) => format!("did:web:…:{slug}"),
-        None => did.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,13 +188,6 @@ mod tests {
             "",
         );
         assert!(page.contains("<!--email_off-->owner@example.com<!--/email_off-->"));
-    }
-
-    #[test]
-    fn wordmark_is_the_brand_not_the_did_domain() {
-        let page = document("t", None, false, "");
-        assert!(page.contains(r#"<span class="wm">NeutronID</span>"#));
-        assert!(!page.contains("identity.example.test"));
     }
 
     #[test]
@@ -274,21 +221,7 @@ mod tests {
         assert!(csp.starts_with("default-src 'none'"));
         assert!(csp.contains("base-uri 'none'"));
         assert!(!csp.contains("script-src") && !csp.contains("form-action"));
-        assert!(!csp.contains("img-src"), "identicons are inline SVG");
-    }
-
-    #[test]
-    fn identicon_is_stable_and_seed_specific() {
-        assert_eq!(identicon("did:a"), identicon("did:a"));
-        assert_ne!(identicon("did:a"), identicon("did:b"));
-    }
-
-    #[test]
-    fn short_did_keeps_only_the_slug() {
-        assert_eq!(
-            short_did("did:web:identity.example.test:usr_x:pgxyu4h9994z"),
-            "did:web:…:pgxyu4h9994z"
-        );
+        assert!(!csp.contains("img-src"), "icons are inline SVG");
     }
 
     #[test]

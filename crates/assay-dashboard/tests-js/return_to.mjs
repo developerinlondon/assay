@@ -7,13 +7,12 @@ const evil = [
   '/.//evil.example/x',
   '/%2e//evil.example/x',
   '/x/..//evil.example/x',
-  'https://auth.neutronid.ai//evil.example/x',
+  'https://auth.example.test//evil.example/x',
   '//evil.example/x',
   'https://evil.example/x',
 ];
 const good = '/auth/device?user_code=A';
 const cases = [
-  ['signup.js', null],
   ['login.js', '/'],
 ];
 
@@ -23,7 +22,7 @@ for (const [file, refused] of cases) {
   const start = src.indexOf('function safeReturnTo');
   const end = src.indexOf('\n  }\n', start) + 4;
   if (start < 0 || end < start) throw new Error(`${file}: safeReturnTo not found`);
-  const window = { location: { origin: 'https://auth.neutronid.ai' } };
+  const window = { location: { origin: 'https://auth.example.test' } };
   const safeReturnTo = new Function('window', `${src.slice(start, end)}\nreturn safeReturnTo;`)(window);
   for (const raw of evil) {
     const got = safeReturnTo(raw);
@@ -33,7 +32,7 @@ for (const [file, refused] of cases) {
     }
   }
   const ok = safeReturnTo(good);
-  if (ok !== `https://auth.neutronid.ai${good}`) {
+  if (ok !== `https://auth.example.test${good}`) {
     console.error(`BROKEN ${file}: ${good} -> ${ok}`);
     failed = true;
   }

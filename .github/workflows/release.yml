@@ -48,6 +48,9 @@ jobs:
         with:
           fetch-depth: 2 # needed for `git show HEAD~1:...` diffing below
 
+      - name: Check release notes lookup
+        run: bash .github/release/extract-changelog.test.sh
+
       - id: rust
         name: Read rust version from .mise.toml
         run: |
@@ -371,19 +374,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/release/push-tag.sh "assay-engine-v${VERSION}" "assay-engine ${VERSION}"
 
-      # Coordinated releases share a CHANGELOG section keyed on the lua
-      # version; fall back to that when no engine-specific section exists.
+      # CLI and engine versions are independent and may collide.
       - name: Extract CHANGELOG section
         env:
           ENGINE_VER: ${{ needs.detect.outputs.assay_engine_version }}
-          LUA_VER: ${{ needs.detect.outputs.assay_lua_version }}
         run: |
           set -euo pipefail
-          if .github/release/extract-changelog.sh "$ENGINE_VER" > notes.md 2>/dev/null; then
-            :
-          elif .github/release/extract-changelog.sh "$LUA_VER" > notes.md 2>/dev/null; then
-            :
-          else
+          if ! .github/release/extract-changelog.sh "assay-engine $ENGINE_VER" > notes.md; then
             echo "Release assay-engine ${ENGINE_VER}." > notes.md
           fi
 

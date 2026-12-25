@@ -151,7 +151,6 @@ where
         email_verified: false,
         display_name: body.name.clone(),
         created_at: now,
-        did_slug: None,
     };
     if let Err(e) = auth.users.create_user(&user).await {
         tracing::warn!(target: "assay-vault.bw", ?e, "register: create_user failed");

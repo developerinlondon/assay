@@ -16,7 +16,7 @@ use axum::extract::{FromRef, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use assay_auth::AuthCtx;
 
@@ -30,16 +30,24 @@ where
     Router::new().route("/identity/connect/token", post(connect_token::<S>))
 }
 
-/// JWT claim set we issue for BW clients. The `sub` carries the
-/// assay-auth user id; `aud` lets the verifier check intent.
-#[derive(Serialize)]
-struct BwClaims<'a> {
-    sub: &'a str,
+/// A dedicated audience keeps password-grant tokens out of the engine API
+/// and prevents other tokens signed with the same key from opening a vault.
+#[derive(Serialize, Deserialize)]
+enum Audience {
+    #[serde(rename = "urn:assay:vault:bitwarden")]
+    Bitwarden,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BwClaims {
+    pub(super) sub: String,
     iss: String,
-    aud: Vec<String>,
+    aud: Audience,
     iat: u64,
     exp: u64,
     scope: String,
+    pub(super) epoch: i64,
 }
 
 async fn connect_token<S>(
@@ -70,6 +78,10 @@ where
             tracing::warn!(target: "assay-vault.bw", ?e, %email, "bw connect_token: lookup failed");
             return error("server_error", "lookup failed");
         }
+    };
+    let epoch = match auth.users.auth_epoch(&user.id).await {
+        Ok(Some(epoch)) => epoch,
+        _ => return error("invalid_grant", "invalid_username_or_password"),
     };
     let stored_hash = match auth.users.get_password_hash(&user.id).await {
         Ok(Some(h)) => h,
@@ -124,14 +136,11 @@ where
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    // iss + aud must match the JwtConfig's own values — verify path
-    // (assay-auth's JwtConfig::verify) reuses them as the validation
-    // set, so a token minted with mismatched values fails its own
-    // verifier.
     let claims = BwClaims {
-        sub: &user.id,
+        sub: user.id,
         iss: jwt.issuer(),
-        aud: jwt.audience(),
+        aud: Audience::Bitwarden,
+        epoch,
         iat: now,
         exp: now + 3600,
         scope: body

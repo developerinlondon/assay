@@ -86,13 +86,6 @@ impl Idp {
             .await;
     }
 
-    /// Forget earlier answers and answer the next code exchange with `claims`.
-    pub(super) async fn reissue(&self, nonce: &str, claims: serde_json::Value) {
-        self.server.reset().await;
-        self.mount_metadata().await;
-        self.issue_split(nonce, claims.clone(), claims).await;
-    }
-
     pub(super) fn issuer(&self) -> String {
         self.server.uri()
     }
@@ -201,15 +194,6 @@ pub(super) async fn harness_with(idp: &Idp, trust_email: bool) -> Harness {
 /// `auto_provision = false` is the invite-only regime: upstream sign-in only
 /// reaches accounts that already exist.
 pub(super) async fn harness_opts(idp: &Idp, trust_email: bool, auto_provision: bool) -> Harness {
-    harness_cfg(idp, trust_email, auto_provision, false).await
-}
-
-pub(super) async fn harness_cfg(
-    idp: &Idp,
-    trust_email: bool,
-    auto_provision: bool,
-    invite_required: bool,
-) -> Harness {
     let pool = super::setup_sqlite().await;
     let provider = OidcProviderConfig::new(
         PUBLIC_URL,
@@ -222,8 +206,7 @@ pub(super) async fn harness_cfg(
         SqliteOidcConsentStore::new(pool.clone()).into_dyn(),
         SqliteOidcUpstreamStateStore::new(pool.clone()).into_dyn(),
     )
-    .with_auto_provision(auto_provision)
-    .with_upstream_signup_invite_required(invite_required);
+    .with_auto_provision(auto_provision);
     let registry = OidcRegistry::new();
     registry
         .add(
@@ -246,7 +229,6 @@ pub(super) async fn harness_cfg(
     )
     .with_oidc(registry)
     .with_oidc_provider(provider)
-    .with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn())
     .with_recovery(assay_auth::recovery::PasswordRecovery::new(
         Arc::new(assay_auth::recovery::SqliteRecoveryStore::new(pool.clone())),
         Arc::new(NoMail),

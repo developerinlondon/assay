@@ -16,9 +16,8 @@ use axum::routing::get;
 use crate::assets::{
     AUTH_API_JS, AUTH_APP_JS, AUTH_AUDIT_JS, AUTH_ICONS_SVG, AUTH_INDEX_HTML, AUTH_KEYS_JS,
     AUTH_LANDING_HTML, AUTH_LOGIN_CSS, AUTH_LOGIN_HTML, AUTH_LOGIN_JS, AUTH_OIDC_CLIENTS_JS,
-    AUTH_OIDC_UPSTREAM_JS, AUTH_RECOVERY_HTML, AUTH_RECOVERY_JS, AUTH_SESSIONS_JS,
-    AUTH_SIGNUP_HTML, AUTH_SIGNUP_JS, AUTH_STYLE_CSS, AUTH_USERS_JS, AUTH_WEBAUTHN_JS,
-    AUTH_ZANZIBAR_JS, FAVICON_SVG,
+    AUTH_OIDC_UPSTREAM_JS, AUTH_RECOVERY_HTML, AUTH_RECOVERY_JS, AUTH_SESSIONS_JS, AUTH_STYLE_CSS,
+    AUTH_USERS_JS, AUTH_WEBAUTHN_JS, AUTH_ZANZIBAR_JS, FAVICON_SVG,
 };
 
 /// Build the auth-console asset router. Stateless `Router<()>` ready
@@ -58,19 +57,38 @@ pub fn public_router() -> Router<()> {
 /// [`public_router`] for an engine whose OIDC spec endpoints are mounted
 /// at `oidc_mount` (`""` is the host root) rather than `/auth`.
 pub fn public_router_at(oidc_mount: &str) -> Router<()> {
+    public_router_with_login(oidc_mount, LoginOptions::default())
+}
+
+/// A host-provided link to a local account creation page.
+#[derive(Clone, Copy)]
+pub struct SignupLink {
+    /// Root-relative path without a query string or fragment.
+    pub path: &'static str,
+    pub prompt: &'static str,
+}
+
+/// The standalone login page offers no account creation link or custom notices.
+#[derive(Clone, Copy, Default)]
+pub struct LoginOptions {
+    pub signup: Option<SignupLink>,
+    /// Fixed error code and message pairs. Unknown codes use a generic notice.
+    pub errors: &'static [(&'static str, &'static str)],
+}
+
+/// Construct the public routes with an application's login options.
+pub fn public_router_with_login(oidc_mount: &str, options: LoginOptions) -> Router<()> {
+    let login = get(login_index).with_state(options);
     let login_js_body = AUTH_LOGIN_JS.replace("__OIDC_MOUNT__", oidc_mount);
     Router::new()
         .route("/auth/landing", get(landing_index))
-        .route("/auth/login", get(login_index))
-        .route("/auth/login/", get(login_index))
+        .route("/auth/login", login.clone())
+        .route("/auth/login/", login)
         .route(
             "/auth/login.js",
             get(move || async move { asset("application/javascript", login_js_body) }),
         )
         .route("/auth/login.css", get(login_css))
-        .route("/auth/signup", get(signup_index))
-        .route("/auth/signup/", get(signup_index))
-        .route("/auth/signup.js", get(signup_js))
         .route("/auth/webauthn.js", get(webauthn_js))
         .route("/auth/recovery", get(recovery_index))
         .route("/auth/recovery/", get(recovery_index))
@@ -81,7 +99,8 @@ pub fn public_router_at(oidc_mount: &str) -> Router<()> {
 
 const NO_CACHE: &str = "no-cache, no-store, must-revalidate";
 
-fn asset<B: IntoResponse>(content_type: &'static str, body: B) -> impl IntoResponse {
+/// Serve a public sign-in asset with the dashboard's cache policy.
+pub fn asset<B: IntoResponse>(content_type: &'static str, body: B) -> impl IntoResponse {
     (
         StatusCode::OK,
         [
@@ -173,27 +192,21 @@ async fn landing_index() -> impl IntoResponse {
 const GENERIC_SIGN_IN_ERROR: &str =
     "Sign-in did not complete. Try again, or ask the operator of this service for help.";
 
-fn sign_in_error_message(code: &str) -> &'static str {
-    match code {
-        "invite_required" => {
-            "This account needs an invite before it can sign in with this provider. \
-             Ask the person who invited you for an invite link."
-        }
-        "invite_invalid" => "That invite code is not valid.",
-        "invite_used" => "That invite code has already been used.",
-        "invite_expired" => "That invite code has expired. Ask for a new one.",
-        "invite_revoked" => "That invite code was revoked. Ask for a new one.",
-        _ => GENERIC_SIGN_IN_ERROR,
-    }
-}
-
 /// The banner for an upstream sign-in that ended in an error. Only fixed
 /// messages and a hex reference are ever written, so nothing from the
 /// query string is reflected.
-fn login_notice(query: &std::collections::HashMap<String, String>) -> String {
+fn login_notice(
+    query: &std::collections::HashMap<String, String>,
+    options: &LoginOptions,
+) -> String {
     let Some(code) = query.get("error") else {
         return String::new();
     };
+    let message = options
+        .errors
+        .iter()
+        .find_map(|&(key, message)| (code == key).then_some(message))
+        .unwrap_or(GENERIC_SIGN_IN_ERROR);
     let reference = query
         .get("error_reference")
         .filter(|r| (1..=16).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -202,7 +215,7 @@ fn login_notice(query: &std::collections::HashMap<String, String>) -> String {
         .unwrap_or_default();
     format!(
         r#"<p class="login-status login-status-error" id="sign-in-notice" role="alert">{}{reference}</p>"#,
-        sign_in_error_message(code)
+        html_attr(message)
     )
 }
 
@@ -281,18 +294,34 @@ fn html_attr(raw: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn signup_link(return_to: Option<&str>) -> String {
+/// Escape the validated local destination for a quoted HTML attribute.
+pub fn return_to_attribute(
+    query: &std::collections::HashMap<String, String>,
+    headers: &HeaderMap,
+) -> String {
+    html_attr(&return_to_param(query, headers).unwrap_or_default())
+}
+
+fn signup_link(link: Option<SignupLink>, return_to: Option<&str>) -> String {
+    let Some(link) = link else {
+        return String::new();
+    };
+    if link.path.contains(['?', '#']) || same_site_return_to(link.path, None).is_none() {
+        return String::new();
+    }
     let href = match return_to {
-        Some(r) => format!("/auth/signup?return_to={}", url_encode(r)),
-        None => "/auth/signup".to_string(),
+        Some(r) => format!("{}?return_to={}", link.path, url_encode(r)),
+        None => link.path.to_owned(),
     };
     format!(
-        r#"<p class="login-subtitle" id="signup-prompt">New to NeutronID? You'll need an invite code from an existing member. <a class="login-link" id="signup-link" href="{}">Create an account</a></p>"#,
+        r#"<p class="login-subtitle" id="signup-prompt">{} <a class="login-link" id="signup-link" href="{}">Create an account</a></p>"#,
+        html_attr(link.prompt),
         html_attr(&href)
     )
 }
 
 async fn login_index(
+    axum::extract::State(options): axum::extract::State<LoginOptions>,
     headers: HeaderMap,
     query: Result<
         axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -300,9 +329,7 @@ async fn login_index(
     >,
 ) -> impl IntoResponse {
     let query = query.map(|q| q.0).unwrap_or_default();
-    let signup_link = signup_link(return_to_param(&query, &headers).as_deref());
-    // The title token is literal in the template; only the sign-in notice
-    // is substituted after rendering.
+    let signup_link = signup_link(options.signup, return_to_param(&query, &headers).as_deref());
     let body = {
         let asset_version = env!("CARGO_PKG_VERSION");
         crate::whitelabel::render_index(
@@ -310,7 +337,7 @@ async fn login_index(
             asset_version,
             &crate::whitelabel::WHITELABEL,
         )
-        .replace("__LOGIN_NOTICE__", &login_notice(&query))
+        .replace("__LOGIN_NOTICE__", &login_notice(&query, &options))
         .replace("__SIGNUP_LINK__", &signup_link)
     };
     (
@@ -325,38 +352,6 @@ async fn login_index(
 
 async fn login_css() -> impl IntoResponse {
     asset("text/css", AUTH_LOGIN_CSS)
-}
-
-async fn signup_index(
-    headers: HeaderMap,
-    query: Result<
-        axum::extract::Query<std::collections::HashMap<String, String>>,
-        axum::extract::rejection::QueryRejection,
-    >,
-) -> impl IntoResponse {
-    let query = query.map(|q| q.0).unwrap_or_default();
-    let return_to = return_to_param(&query, &headers).unwrap_or_default();
-    let body = {
-        let asset_version = env!("CARGO_PKG_VERSION");
-        crate::whitelabel::render_index(
-            AUTH_SIGNUP_HTML,
-            asset_version,
-            &crate::whitelabel::WHITELABEL,
-        )
-        .replace("__SIGNUP_RETURN_TO__", &html_attr(&return_to))
-    };
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, NO_CACHE),
-        ],
-        body,
-    )
-}
-
-async fn signup_js() -> impl IntoResponse {
-    asset("application/javascript", AUTH_SIGNUP_JS)
 }
 
 async fn webauthn_js() -> impl IntoResponse {
@@ -419,104 +414,58 @@ mod tests {
         String::from_utf8_lossy(&body).into_owned()
     }
 
-    async fn get_page(path: &str, host: &str) -> String {
-        let reply = public_router()
+    #[tokio::test]
+    async fn standalone_login_omits_host_registration_routes_and_links() {
+        let page = login_page("?return_to=%2F").await;
+        assert!(!page.contains("signup-link"));
+        assert!(!page.contains("__SIGNUP_LINK__"));
+        for path in ["/auth/signup", "/auth/signup/", "/auth/signup.js"] {
+            let reply = public_router()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(reply.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn host_login_options_escape_text_and_keep_redirects_local() {
+        let options = super::LoginOptions {
+            signup: Some(super::SignupLink {
+                path: "/join",
+                prompt: "New to <Example>?",
+            }),
+            errors: &[("disabled", "Contact <support>.")],
+        };
+        let reply = super::public_router_with_login("", options)
             .oneshot(
-                Request::get(path)
-                    .header("host", host)
+                Request::get("/auth/login?error=disabled&return_to=%2Fhome")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(reply.status(), StatusCode::OK);
         let body = to_bytes(reply.into_body(), 256 * 1024).await.unwrap();
-        String::from_utf8_lossy(&body).into_owned()
-    }
-
-    const DEVICE_LOCAL: &str = "/auth/device?user_code=ABCD-EFGH";
-    const DEVICE_LOCAL_ENC: &str = "%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
-    const DEVICE_BACK_ENC: &str =
-        "https%3A%2F%2Fauth.neutronid.ai%2Fauth%2Fdevice%3Fuser_code%3DABCD-EFGH";
-
-    #[tokio::test]
-    async fn login_page_create_account_link_keeps_return_to() {
-        let page = get_page(
-            &format!("/auth/login?return_to={DEVICE_BACK_ENC}"),
-            "auth.neutronid.ai",
-        )
-        .await;
-        assert!(
-            page.contains(
-                "New to NeutronID? You'll need an invite code from an existing member. <a class=\"login-link\" id=\"signup-link\""
-            ),
-            "{page}"
-        );
-        assert!(
-            page.contains(&format!(
-                r#"href="/auth/signup?return_to={DEVICE_LOCAL_ENC}""#
-            )),
-            "{page}"
-        );
-        assert!(!page.contains("__SIGNUP_LINK__"));
-        let bare = get_page("/auth/login", "auth.neutronid.ai").await;
-        assert!(bare.contains(r#"href="/auth/signup""#), "{bare}");
-    }
-
-    #[tokio::test]
-    async fn signup_page_carries_only_a_same_site_return_to() {
-        let ok = get_page(
-            &format!("/auth/signup?return_to={DEVICE_BACK_ENC}"),
-            "auth.neutronid.ai",
-        )
-        .await;
-        assert!(
-            ok.contains(&format!(r#"data-return-to="{DEVICE_LOCAL}""#)),
-            "{ok}"
-        );
-        assert!(ok.contains("Create your NeutronID account"));
-        assert!(ok.contains("Org name"));
-        assert!(
-            ok.contains("NeutronID is invite-only. Ask an existing member for an invite code.")
-        );
-        assert!(!ok.contains("Workspace name") && !ok.contains("tenant"));
-        for evil in [
-            "https%3A%2F%2Fevil.example%2Fx",
-            "%2F%2Fevil.example%2Fx",
-            "https%3A%2F%2Fauth.neutronid.ai.evil.example%2Fx",
-            "https%3A%2F%2Fauth.neutronid.ai%40evil.example%2Fx",
-            "javascript%3Aalert(1)",
-            "%2F%5Cevil.example",
-            "%2F.%2F%2Fevil.example%2Fx",
-            "%2F%2e%2F%2Fevil.example%2Fx",
-            "%2Fx%2F..%2F%2Fevil.example%2Fx",
-            "https%3A%2F%2Fauth.neutronid.ai%2F%2Fevil.example%2Fx",
-        ] {
-            let page = get_page(
-                &format!("/auth/signup?return_to={evil}"),
-                "auth.neutronid.ai",
-            )
-            .await;
-            assert!(page.contains(r#"data-return-to="""#), "{evil}: {page}");
-            let login = get_page(
-                &format!("/auth/login?return_to={evil}"),
-                "auth.neutronid.ai",
-            )
-            .await;
-            assert!(login.contains(r#"href="/auth/signup""#), "{evil}: {login}");
+        let page = String::from_utf8(body.to_vec()).unwrap();
+        assert!(page.contains(r#"href="/join?return_to=%2Fhome""#));
+        assert!(page.contains("New to &lt;Example&gt;?"));
+        assert!(page.contains("Contact &lt;support&gt;."));
+        for path in ["https://other.example/join", "//other.example", "/join?x=1"] {
+            let link = super::SignupLink { path, prompt: "" };
+            assert!(super::signup_link(Some(link), None).is_empty());
         }
     }
 
     #[test]
     fn same_site_return_to_keeps_clean_paths_and_drops_the_origin() {
-        let host = Some("auth.neutronid.ai");
+        let host = Some("auth.example.test");
         for (raw, want) in [
             ("/auth/device?user_code=A-B", "/auth/device?user_code=A-B"),
             ("/dir/", "/dir/"),
             ("/", "/"),
             ("/a?next=http://x.example/y", "/a?next=http://x.example/y"),
-            ("https://auth.neutronid.ai", "/"),
-            ("https://AUTH.neutronid.ai/p#f", "/p#f"),
+            ("https://auth.example.test", "/"),
+            ("https://AUTH.example.test/p#f", "/p#f"),
         ] {
             assert_eq!(
                 super::same_site_return_to(raw, host).as_deref(),
@@ -530,7 +479,7 @@ mod tests {
             "/x/..//e.example/x",
             "/a/./b",
             "/a//b",
-            "https://auth.neutronid.ai//e.example/x",
+            "https://auth.example.test//e.example/x",
         ] {
             assert_eq!(super::same_site_return_to(raw, host), None, "{raw}");
         }
@@ -540,28 +489,6 @@ mod tests {
     fn login_hands_upstream_sign_in_a_relative_return_to() {
         assert!(AUTH_LOGIN_JS.contains("encodeURIComponent(relativeReturnTo)"));
         assert!(!AUTH_LOGIN_JS.contains("encodeURIComponent(returnTo)"));
-    }
-
-    #[test]
-    fn signup_redirects_to_return_to_only_after_the_passkey_is_registered() {
-        let js = crate::assets::AUTH_SIGNUP_JS;
-        assert!(js.contains("target.origin !== window.location.origin"));
-        let finish = js.find("passkey/register/finish").unwrap();
-        let redirect = js.find("window.location.assign(returnTo)").unwrap();
-        assert!(redirect > finish);
-    }
-
-    #[tokio::test]
-    async fn login_form_explains_an_invite_required_sign_in_with_its_reference() {
-        let page =
-            login_page("?return_to=%2F&error=invite_required&error_reference=0a1b2c3d").await;
-        assert!(
-            page.contains("needs an invite before it can sign in with this provider"),
-            "{page}"
-        );
-        assert!(page.contains("Reference: <code>0a1b2c3d</code>"), "{page}");
-        assert!(!page.contains("__LOGIN_NOTICE__"));
-        assert!(!login_page("").await.contains("sign-in-notice"));
     }
 
     #[tokio::test]

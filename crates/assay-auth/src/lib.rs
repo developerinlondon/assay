@@ -93,19 +93,13 @@
 pub mod error;
 
 pub mod admin;
-pub mod admin_audit;
-pub mod agent_identity;
-pub mod agent_lifecycle;
 pub mod authz;
 pub mod biscuit;
-pub mod console;
 pub mod ctx;
 pub mod gate;
 pub mod outbound;
-pub mod principal;
 pub mod router;
 pub mod schema;
-pub mod signup;
 pub mod state;
 pub mod store;
 

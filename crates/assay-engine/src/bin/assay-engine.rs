@@ -30,20 +30,6 @@ enum Command {
         #[arg(long, short, env = "ASSAY_ENGINE_CONFIG")]
         config: PathBuf,
     },
-    /// Delete one account now: its owned tenants, agents, grants and
-    /// sign-in methods, freeing the email for a new sign-up. Without
-    /// `--yes`, prints what would go and exits 1.
-    PurgeAccount {
-        /// Path to the TOML config file.
-        #[arg(long, short, env = "ASSAY_ENGINE_CONFIG")]
-        config: PathBuf,
-        /// Email of the account to delete.
-        #[arg(long)]
-        email: String,
-        /// Delete for real.
-        #[arg(long)]
-        yes: bool,
-    },
     /// Copy a stopped SQLite store into an empty Postgres one.
     #[cfg(all(feature = "backend-postgres", feature = "backend-sqlite"))]
     Migrate {
@@ -89,62 +75,8 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Command::PurgeAccount { config, email, yes } => purge_account(&config, &email, yes).await,
         #[cfg(all(feature = "backend-postgres", feature = "backend-sqlite"))]
         Command::Migrate { from, to, dry_run } => migrate(&from, &to, dry_run).await,
-    }
-}
-
-async fn purge_account(config: &std::path::Path, email: &str, yes: bool) -> ExitCode {
-    let cfg = match assay_engine::EngineConfig::from_file(config) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("config error: {e:#}");
-            return ExitCode::from(2);
-        }
-    };
-    init_tracing(&cfg.logging.level, &cfg.logging.format);
-    #[cfg(all(feature = "auth-zanzibar", feature = "auth-oidc-provider"))]
-    {
-        match assay_engine::purge_account_by_email(&cfg, email, yes).await {
-            Ok(None) => {
-                eprintln!("no account holds {email}");
-                ExitCode::from(1)
-            }
-            Ok(Some(plan)) => {
-                println!(
-                    "account {}: {} tenant(s) owned alone",
-                    plan.user_id,
-                    plan.tenants.len()
-                );
-                for t in &plan.tenants {
-                    println!(
-                        "  tenant {}: {} active agent(s), {} other member(s), {} active subscriber(s)",
-                        t.tenant_id, t.active_agents, t.other_members, t.active_subscribers
-                    );
-                }
-                for t in &plan.in_progress {
-                    println!("  tenant {t}: skipped, a purge is already running on it");
-                }
-                if yes {
-                    println!("purged; {email} can sign up again");
-                    ExitCode::SUCCESS
-                } else {
-                    eprintln!("nothing deleted; rerun with --yes");
-                    ExitCode::from(1)
-                }
-            }
-            Err(e) => {
-                eprintln!("purge failed: {e:#}");
-                ExitCode::from(1)
-            }
-        }
-    }
-    #[cfg(not(all(feature = "auth-zanzibar", feature = "auth-oidc-provider")))]
-    {
-        let _ = (email, yes);
-        eprintln!("this build lacks the auth console features");
-        ExitCode::from(1)
     }
 }
 
@@ -194,11 +126,6 @@ async fn migrate(from: &str, to: &str, dry_run: bool) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let host = std::env::var("ASSAY_DID_HOST").unwrap_or_default();
-    if let Err(e) = assay_auth::store::configure_did_host(&host, None) {
-        eprintln!("set ASSAY_DID_HOST to the existing store's identity hostname: {e}");
-        return ExitCode::from(2);
-    }
     match assay_engine::migrate::run_verified(plan).await {
         Ok(report) => {
             print!("{}", report.render());

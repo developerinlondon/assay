@@ -273,6 +273,12 @@ Run Lua suites through moon/mise tasks. For assay-engine client smoke tests use
 `mise run engine-lua` or `moon run engine-lua:test`; the lifecycle runner is
 `crates/assay-engine/tests-lua/run.lua` and should stay in Assay Lua instead of bash.
 
+### Engine authentication
+
+Use `assay.engine.auth` for sign-in, sessions and Zanzibar checks. With `assay-engine 0.11`,
+applications define their own roles, memberships and approval flows. Check
+[auth schema compatibility](https://assay.rs/auth-overview.html) before upgrading an existing store.
+
 ### Logging and Utilities
 
 | Function         | Description              |

@@ -34,7 +34,6 @@ async fn seed_account(h: &Harness, email_verified: bool) -> String {
             email_verified,
             display_name: None,
             created_at: 1.0,
-            did_slug: None,
         })
         .await
         .unwrap();
@@ -171,43 +170,6 @@ async fn a_verified_trusted_email_takes_over_a_bare_unverified_account() {
     let user = h.ctx.users.get_user_by_id(&id).await.unwrap().unwrap();
     assert!(user.email_verified);
     assert_eq!(google_user(&h).await.expect("linked").id, id);
-    assert_claim_chained(&h, &id).await;
-}
-
-/// The takeover is a chained row in the account's own audit, naming the
-/// provider and how many of each credential went. The account appears only
-/// as actor and subject, which erasure pseudonymises; the detail is kept.
-async fn assert_claim_chained(h: &Harness, id: &str) {
-    use assay_auth::console::chain::{GENESIS, verify_rows};
-    let store = h.ctx.console.as_ref().unwrap();
-    let chain = store.audit_chain(id, 0, 50).await.unwrap();
-    assert!(verify_rows(0, GENESIS.into(), &chain).ok);
-    let row = chain
-        .iter()
-        .find(|r| r.action == "account.claimed")
-        .expect("a chained account.claimed row");
-    let user = format!("user:{id}");
-    assert_eq!(row.kind, "account");
-    assert_eq!(row.actor, user);
-    assert_eq!(row.subject.as_deref(), Some(user.as_str()));
-    assert_eq!(row.source, "system");
-    assert!(
-        !row.detail.to_string().contains(id),
-        "actor and subject name the account; the detail must not: {}",
-        row.detail
-    );
-    assert_eq!(row.detail["provider"], "google");
-    let revoked = &row.detail["revoked"];
-    for (kind, n) in [
-        ("password", 1),
-        ("passkeys", 1),
-        ("upstream links", 1),
-        ("recovery tokens", 1),
-        ("refresh tokens", 0),
-        ("sessions", 2),
-    ] {
-        assert_eq!(revoked[kind], n, "{kind}: {revoked}");
-    }
 }
 
 /// The same verified address on both sides is the same person: link, and
@@ -250,15 +212,15 @@ async fn an_untrusted_upstream_never_links_by_email() {
 /// An account that owns more than its sign-in credentials is not taken over
 /// automatically: the operator decides.
 #[tokio::test]
-async fn an_unverified_account_that_owns_a_token_is_not_taken_over() {
+async fn an_unverified_account_with_an_authorization_grant_is_not_taken_over() {
     let idp = Idp::start().await;
     let h = harness(&idp).await;
     let id = seed_account(&h, false).await;
     sql(
         &h,
-        "INSERT INTO auth.personal_tokens
-             (id, user_id, tenant_id, name, token_hash, prefix, scopes, created_at, expires_at)
-         VALUES ('pat_1', ?1, ?1, 'ci', 'pat-hash', 'pat', '[]', 1.0, 4000000000.0)",
+        "INSERT INTO auth.zanzibar_tuples
+        (object_type, object_id, relation, subject_type, subject_id, subject_rel, created_at)
+        VALUES ('doc', 'd1', 'viewer', 'user', ?1, '', 1.0)",
         &id,
     )
     .await;
@@ -369,7 +331,6 @@ async fn a_verified_account_without_credentials_is_linked_not_claimed() {
             email_verified: true,
             display_name: Some("Owner".into()),
             created_at: 1.0,
-            did_slug: None,
         })
         .await
         .unwrap();
@@ -391,88 +352,4 @@ async fn a_verified_account_without_credentials_is_linked_not_claimed() {
     assert!(!audit.contains("claimed"), "{audit}");
     let sessions = h.ctx.sessions.list_for_user(&id).await.unwrap();
     assert_eq!(sessions.len(), 1, "the new sign-in's session");
-}
-
-/// Grants made to the account's DID, or to an agent DID under it, belong to
-/// the account as much as grants to its id: the claim refuses.
-#[tokio::test]
-async fn an_unverified_account_holding_a_grant_on_its_did_is_not_taken_over() {
-    let agent = "'did:web:identity.example.test:' || ? || ':k7x2q9m4t8zz'";
-    let tenant = "'did:web:identity.example.test:' || ?";
-    for (object, subject) in [
-        ("'d1'", agent),
-        ("'d1'", tenant),
-        (agent, "'usr_someone'"),
-        (tenant, "'usr_someone'"),
-    ] {
-        let idp = Idp::start().await;
-        let h = harness(&idp).await;
-        let id = seed_account(&h, false).await;
-        grant(&h, object, subject, &id).await;
-        let reply = sign_in(&h.app, &idp, RETURN_TO, google(true)).await;
-        assert_eq!(
-            reply.status,
-            StatusCode::FORBIDDEN,
-            "{object} {subject}: {}",
-            reply.body
-        );
-        assert_eq!(
-            auth_epoch(&h, &id).await,
-            0,
-            "a refusal rolls the epoch back"
-        );
-    }
-}
-
-/// `_` in an account id is a literal there, not a LIKE wildcard: a grant to
-/// another tenant's agent does not hold up the claim.
-#[tokio::test]
-async fn a_grant_on_a_lookalike_did_does_not_block_the_claim() {
-    let idp = Idp::start().await;
-    let h = harness(&idp).await;
-    let id = seed_account(&h, false).await;
-    let lookalike = id.replace('_', "X");
-    grant(
-        &h,
-        "'d1'",
-        "'did:web:identity.example.test:' || ? || ':k7x2q9m4t8zz'",
-        &lookalike,
-    )
-    .await;
-    assert_signed_in(&sign_in(&h.app, &idp, RETURN_TO, google(true)).await);
-    assert_eq!(auth_epoch(&h, &id).await, 1);
-}
-
-async fn grant(h: &Harness, object: &str, subject: &str, id: &str) {
-    let statement = format!(
-        "INSERT INTO auth.zanzibar_tuples
-             (object_type, object_id, relation, subject_type, subject_id, subject_rel, created_at)
-         VALUES ('doc', {object}, 'viewer', 'agent', {subject}, '', 1.0)"
-    );
-    let mut query = sqlx::query(&statement);
-    for _ in 0..statement.matches('?').count() {
-        query = query.bind(id);
-    }
-    query.execute(&h.pool).await.unwrap();
-}
-
-/// The taken-over account's DID is derived from the claimed email, not kept
-/// from the account the squatter made.
-#[tokio::test]
-async fn a_claim_resets_the_did_slug() {
-    let idp = Idp::start().await;
-    let h = harness(&idp).await;
-    let id = seed_account(&h, false).await;
-    sql(
-        &h,
-        "UPDATE auth.users SET did_slug = 'squatter-pick' WHERE id = ?",
-        &id,
-    )
-    .await;
-
-    assert_signed_in(&sign_in(&h.app, &idp, RETURN_TO, google(true)).await);
-
-    let user = h.ctx.users.get_user_by_id(&id).await.unwrap().unwrap();
-    assert_eq!(user.did_slug(), "owner");
-    assert_eq!(auth_epoch(&h, &id).await, 1, "the claim moves the epoch");
 }

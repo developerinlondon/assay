@@ -179,15 +179,6 @@ pub async fn create_client(
     if let Err(e) = provider.clients.create(&client).await {
         return server_error(&format!("persist client: {e}"));
     }
-    audit(
-        &ctx,
-        &headers,
-        "admin.oauth_client.create",
-        &client.client_id,
-        serde_json::Value::Null,
-        client_view(&client),
-    )
-    .await;
     (
         StatusCode::CREATED,
         Json(CreateClientResponse {
@@ -291,7 +282,6 @@ pub async fn update_client(
             ));
         }
     };
-    let before = client_view(&existing);
     let updated = OidcClient {
         client_id: existing.client_id,
         client_secret_hash: existing.client_secret_hash,
@@ -310,15 +300,6 @@ pub async fn update_client(
     if let Err(e) = provider.clients.update(&updated).await {
         return server_error(&format!("update client: {e}"));
     }
-    audit(
-        &ctx,
-        &headers,
-        "admin.oauth_client.update",
-        &id,
-        before,
-        client_view(&updated),
-    )
-    .await;
     (StatusCode::OK, Json(updated)).into_response()
 }
 
@@ -336,18 +317,7 @@ pub async fn delete_client(
         None => return svc_unavailable("oidc_provider not enabled"),
     };
     match provider.clients.delete(&id).await {
-        Ok(true) => {
-            audit(
-                &ctx,
-                &headers,
-                "admin.oauth_client.delete",
-                &id,
-                json!({ "client_id": id }),
-                serde_json::Value::Null,
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": "unknown client_id"})),
@@ -388,122 +358,21 @@ pub async fn rotate_client_secret(
         Err(e) => return server_error(&format!("hash secret: {e}")),
     };
     match provider.clients.rotate_secret_hash(&id, &hash).await {
-        Ok(true) => {
-            audit(
-                &ctx,
-                &headers,
-                "admin.oauth_client.rotate_secret",
-                &id,
-                json!({ "secret": "old" }),
-                json!({ "secret": "new" }),
-            )
-            .await;
-            (
-                StatusCode::OK,
-                Json(RotateSecretResponse {
-                    client_id: id,
-                    client_secret: plaintext,
-                }),
-            )
-                .into_response()
-        }
-        Ok(false) => unknown_client(),
+        Ok(true) => (
+            StatusCode::OK,
+            Json(RotateSecretResponse {
+                client_id: id,
+                client_secret: plaintext,
+            }),
+        )
+            .into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "unknown client_id"})),
+        )
+            .into_response(),
         Err(e) => server_error(&format!("rotate secret: {e}")),
     }
-}
-
-/// Body for `PUT /admin/oidc/clients/{id}/service`.
-#[derive(Clone, Debug, Deserialize)]
-#[non_exhaustive]
-pub struct ClientServiceBody {
-    pub org_id: String,
-    pub slug: String,
-}
-
-/// Link a client to the registered service it signs users in to, so
-/// consent for an Org installs that Org's subscription to the service.
-pub async fn set_client_service(
-    State(ctx): State<AuthCtx>,
-    State(keys): State<AdminApiKeys>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<ClientServiceBody>,
-) -> Response {
-    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
-        return *r;
-    }
-    let Some(provider) = ctx.oidc_provider.as_ref() else {
-        return svc_unavailable("oidc_provider not enabled");
-    };
-    let Some(identity) = ctx.agent_identity.as_ref() else {
-        return svc_unavailable("agent identity store not configured");
-    };
-    match provider.clients.get(&id).await {
-        Ok(Some(_)) => {}
-        Ok(None) => return unknown_client(),
-        Err(e) => return server_error(&format!("load client: {e}")),
-    }
-    if let Err(r) =
-        crate::agent_identity::active_service(identity.as_ref(), &body.org_id, &body.slug).await
-    {
-        return *r;
-    }
-    if let Err(e) = provider
-        .clients
-        .set_service(&id, &body.org_id, &body.slug)
-        .await
-    {
-        return server_error(&format!("link service: {e}"));
-    }
-    let link = json!({ "org_id": body.org_id, "slug": body.slug });
-    audit(
-        &ctx,
-        &headers,
-        "admin.oauth_client.set_service",
-        &id,
-        json!(null),
-        link.clone(),
-    )
-    .await;
-    (StatusCode::OK, Json(link)).into_response()
-}
-
-pub async fn clear_client_service(
-    State(ctx): State<AuthCtx>,
-    State(keys): State<AdminApiKeys>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> Response {
-    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
-        return *r;
-    }
-    let Some(provider) = ctx.oidc_provider.as_ref() else {
-        return svc_unavailable("oidc_provider not enabled");
-    };
-    match provider.clients.clear_service(&id).await {
-        Ok(true) => {
-            audit(
-                &ctx,
-                &headers,
-                "admin.oauth_client.clear_service",
-                &id,
-                json!({}),
-                json!(null),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Ok(false) => unknown_client(),
-        Err(e) => server_error(&format!("unlink service: {e}")),
-    }
-}
-
-fn unknown_client() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({"error": "unknown client_id"})),
-    )
-        .into_response()
 }
 
 // =====================================================================
@@ -589,21 +458,9 @@ pub async fn upsert_upstream(
         auth_params: auth_params_map,
         trust_email: body.trust_email,
     };
-    let before = provider.upstream.get(&row.slug).await.ok().flatten();
     if let Err(e) = provider.upstream.upsert(&row).await {
         return server_error(&format!("upsert upstream: {e}"));
     }
-    audit(
-        &ctx,
-        &headers,
-        "admin.upstream.upsert",
-        &row.slug,
-        before
-            .as_ref()
-            .map_or(serde_json::Value::Null, upstream_view),
-        upstream_view(&row),
-    )
-    .await;
     if let Some(registry) = &ctx.oidc {
         let row_clone = row.clone();
         let public_url = provider.public_url.clone();
@@ -692,15 +549,6 @@ pub async fn delete_upstream(
     };
     match provider.upstream.delete(&slug).await {
         Ok(true) => {
-            audit(
-                &ctx,
-                &headers,
-                "admin.upstream.delete",
-                &slug,
-                json!({ "slug": slug }),
-                serde_json::Value::Null,
-            )
-            .await;
             if let Some(registry) = &ctx.oidc {
                 registry.remove(&slug);
             }
@@ -762,24 +610,3 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 // integration-test suite — `require_admin` here is a one-line wrapper
 // over `gate::require_role_for`, so a per-handler test would just
 // duplicate gate.rs's coverage.
-
-async fn audit(
-    ctx: &AuthCtx,
-    headers: &HeaderMap,
-    action: &str,
-    subject: &str,
-    before: serde_json::Value,
-    after: serde_json::Value,
-) {
-    crate::admin_audit::record(ctx, headers, &[], "client", action, subject, before, after).await;
-}
-
-/// What the audit keeps of a client: no secret hash.
-fn client_view(c: &OidcClient) -> serde_json::Value {
-    json!({ "client_id": c.client_id, "name": c.name, "redirect_uris": c.redirect_uris, "scopes": c.default_scopes })
-}
-
-/// What the audit keeps of an upstream provider: no client secret.
-fn upstream_view(u: &UpstreamProvider) -> serde_json::Value {
-    json!({ "slug": u.slug, "issuer": u.issuer, "client_id": u.client_id, "enabled": u.enabled, "scopes": u.scopes })
-}

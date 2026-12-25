@@ -1,5 +1,8 @@
 # OAuth for MCP clients
 
+> **Historical API.** The standalone engine 0.11 no longer provides these application routes. Check
+> the [auth schema](engine-store-migration.md#auth-compatibility) before upgrading.
+
 The OIDC provider can act as the authorization server for one MCP resource (NeutronID:
 `https://neutronid.ai/mcp`). Any MCP client that follows the MCP authorization spec, revision
 **2026-07-28**, can add the resource, send the owner through sign-in, and receive a token whose

@@ -111,10 +111,7 @@ impl JwtConfig {
     /// Verify a token minted by this OIDC provider for a dynamic client
     /// audience. The caller must validate the signed audience and token
     /// purpose after decoding.
-    pub(crate) fn verify_provider_token<T: DeserializeOwned>(
-        &self,
-        token: &str,
-    ) -> Result<TokenData<T>> {
+    pub fn verify_provider_token<T: DeserializeOwned>(&self, token: &str) -> Result<TokenData<T>> {
         self.verify_with_policy(token, false)
     }
 
@@ -577,7 +574,7 @@ mod tests {
         let claims = Claims {
             sub: "user_alice".to_string(),
             iss: "https://auth.example.test/auth".to_string(),
-            aud: "agentkit-pages".to_string(),
+            aud: "example-app".to_string(),
             exp: future_exp(),
         };
         let token = cfg.issue(&claims).unwrap();
@@ -597,7 +594,7 @@ mod tests {
             .issue(&Claims {
                 sub: "user_alice".to_string(),
                 iss: "https://attacker.example/auth".to_string(),
-                aud: "agentkit-pages".to_string(),
+                aud: "example-app".to_string(),
                 exp: future_exp(),
             })
             .unwrap();

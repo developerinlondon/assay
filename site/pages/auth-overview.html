@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Assay — Auth & IdP (v0.2.0)</title>
-  <meta name="description" content="assay-engine v0.2.0 ships a full Ory replacement: passkey, OIDC client + provider, biscuit capability tokens, Zanzibar ReBAC, JWT/JWKS rotation, sessions — one binary.">
+  <title>Assay — Auth &amp; IdP</title>
+  <meta name="description" content="Use the built-in identity provider or embed Assay with your own auth routes. Learn about OIDC, sessions, passkeys, Zanzibar permissions and storage compatibility.">
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="page-modules">
@@ -12,21 +12,26 @@
 
   <main>
     <a href="changelog.html" class="release-banner">
-      <span class="release-banner-tag">v0.2.0</span>
-      <span class="release-banner-text">assay-engine becomes a full Ory replacement: passkey, OIDC provider, biscuit, Zanzibar — all in one ~19 MB static binary.</span>
+      <span class="release-banner-tag">v0.11.0</span>
+      <span class="release-banner-text">Read the breaking changes in assay-engine, assay-auth, assay-dashboard and assay-vault.</span>
       <span class="release-banner-arrow">&rarr;</span>
     </a>
 
     <h1>Auth &amp; IdP overview</h1>
     <p style="font-size: 1.15rem; color: var(--text-secondary); margin-bottom: 1.5rem;">
-      <code>assay-engine v0.2.0</code> ships a complete identity provider in the same binary that
-      runs the Temporal-replacement workflow engine. One process. PG18 or SQLite. Ory + Hydra +
-      Keto in ~19 MB.
+      <code>assay-engine 0.11.0</code> includes an identity provider for PostgreSQL and SQLite.
+      Applications define organisations, agents, roles and approval flows. Assay evaluates
+      permissions using the namespaces and relations an application supplies.
     </p>
 
-    <h2>What's in v0.2.0</h2>
-    <p>Every primitive a serious self-hosted IdP needs, packaged into one Rust crate
-      (<code>assay-auth</code>) and composed into <code>assay-engine</code>:</p>
+    <h2>Before upgrading</h2>
+    <p>Check the highest <code>auth</code> version in <code>engine.migrations</code>.
+      The built-in schema version is 36. For an existing installation, test sign-in on an isolated
+      copy before rolling out the release. Applications own any additional identity tables.</p>
+    <p>To supply your own auth routes and migrations, call
+      <code>assay_engine::embedded::build_excluding(cfg, &amp;["auth"])</code> in the host.</p>
+
+    <h2>Built-in features of assay-auth 0.14.0</h2>
 
     <table>
       <thead>
@@ -60,7 +65,7 @@
         <code>auth.users</code> &harr; <code>workflow.workflows</code> (cross-schema FKs on PG,
         both attachments on SQLite). Splitting Ory + Temporal forces 2-phase commit.</li>
       <li><strong>Lua-scriptable.</strong> Every auth surface is reachable from the
-        <code>assay.auth</code> Lua stdlib module — operators build login, admin, and federation
+        <code>assay.engine.auth</code> Lua stdlib module — operators build login, admin, and federation
         flows in scripts the runtime binary ships with.</li>
       <li><strong>Module enablement is runtime, not build-time.</strong> Compile auth in once;
         flip <code>engine.modules.auth.enabled</code> per environment without redeploying.</li>

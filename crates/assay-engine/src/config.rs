@@ -27,10 +27,6 @@ pub struct EngineConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub vault: VaultConfig,
-    /// `[messages]`; an older `[mail]` table is read the same way, so its
-    /// limits are not silently replaced by defaults.
-    #[serde(default, alias = "mail")]
-    pub messages: MessagesConfig,
     #[serde(default)]
     pub dashboard: DashboardConfig,
     #[serde(default)]
@@ -174,13 +170,6 @@ impl AuthConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthConfig {
-    /// Require organisation membership and exclude personal workspaces.
-    #[serde(default)]
-    pub organisation_only: bool,
-    /// Public hostname serving DID documents. Defaults to the configured auth origin's host.
-    pub did_host: Option<String>,
-    /// Source for the pre-v33 schema conversion only. Leave unset for current or new stores.
-    pub previous_did_host: Option<String>,
     /// Canonical browser-facing origin for the auth surface. Defaults to
     /// `server.public_url` when unset. This allows one engine deployment to
     /// expose auth on a dedicated hostname without changing its API origin.
@@ -207,8 +196,6 @@ pub struct AuthConfig {
     pub passkey: AuthPasskeyConfig,
     #[serde(default)]
     pub recovery: AuthRecoveryConfig,
-    #[serde(default)]
-    pub signup: AuthSignupConfig,
     #[serde(default)]
     pub oidc_provider: AuthOidcProviderConfig,
     #[serde(default)]
@@ -310,8 +297,7 @@ pub struct AuthRecoveryConfig {
     /// Minimum time between recovery emails for one account.
     #[serde(default = "default_recovery_cooldown_seconds")]
     pub request_cooldown_seconds: u64,
-    /// SMTP delivery settings. Required when recovery is enabled; when
-    /// present they also carry sign-up invite emails.
+    /// SMTP delivery settings. Required when recovery is enabled.
     pub smtp: Option<AuthSmtpConfig>,
 }
 
@@ -334,27 +320,7 @@ fn default_recovery_cooldown_seconds() -> u64 {
     60
 }
 
-/// `[auth.signup]`: what a new Org gets and where its invite emails point.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[non_exhaustive]
-pub struct AuthSignupConfig {
-    /// Page an invite email links to; `?code=` is appended. Defaults to
-    /// `/signup` on the application server origin.
-    pub url: Option<String>,
-    /// Services every new Org is subscribed to, its founder made consumer.
-    #[serde(default)]
-    pub services: Vec<AuthSignupService>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[non_exhaustive]
-pub struct AuthSignupService {
-    /// Tenant that runs the service.
-    pub tenant: String,
-    pub slug: String,
-}
-
-/// SMTP settings for password recovery and sign-up invite emails.
+/// SMTP settings for password recovery.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthSmtpConfig {
@@ -396,109 +362,9 @@ pub struct AuthOidcProviderConfig {
     ///           must be set explicitly.
     #[serde(default = "default_true")]
     pub auto_provision: bool,
-    /// New-user auto-provisioning additionally requires a redeemed signup invite.
-    #[serde(default)]
-    pub upstream_signup_invite_required: bool,
     /// Extra absolute origins accepted for federation `return_to` redirects.
     #[serde(default)]
     pub allowed_return_origins: Vec<String>,
-    /// OAuth for MCP clients. Absent = the provider serves no MCP
-    /// metadata, registration, or device endpoints.
-    #[serde(default)]
-    pub mcp: Option<AuthOidcMcpConfig>,
-}
-
-/// `[auth.oidc_provider.mcp]`.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[non_exhaustive]
-pub struct AuthOidcMcpConfig {
-    /// Canonical URI of the MCP resource, e.g. `https://app.example.test/mcp`.
-    pub resource: String,
-    #[serde(default)]
-    pub resource_name: Option<String>,
-    #[serde(default = "default_mcp_scopes")]
-    pub scopes: Vec<String>,
-    #[serde(default = "default_mcp_token_ttl")]
-    pub access_token_ttl_secs: i64,
-    #[serde(default = "default_true")]
-    pub dynamic_registration: bool,
-    #[serde(default = "default_true")]
-    pub client_id_metadata_documents: bool,
-    #[serde(default = "default_true")]
-    pub device_authorization: bool,
-    #[serde(default = "default_mcp_registration_idle_days")]
-    pub registration_idle_days: u32,
-    /// Request header holding the client address, set by a proxy you
-    /// trust (`cf-connecting-ip` behind a Cloudflare tunnel). Unset = the
-    /// socket peer.
-    #[serde(default)]
-    pub client_ip_header: Option<String>,
-    /// CIDRs of the proxies allowed to set `client_ip_header`; from any
-    /// other peer the header is ignored.
-    #[serde(default)]
-    pub trusted_proxies: Vec<String>,
-}
-
-fn default_mcp_scopes() -> Vec<String> {
-    vec!["messages".to_string()]
-}
-
-fn default_mcp_token_ttl() -> i64 {
-    900
-}
-
-fn default_mcp_registration_idle_days() -> u32 {
-    30
-}
-
-#[cfg(feature = "auth-oidc-provider")]
-impl AuthOidcMcpConfig {
-    pub fn to_provider_config(&self) -> assay_auth::oidc_provider::mcp::McpConfig {
-        let mut c = assay_auth::oidc_provider::mcp::McpConfig::new(self.resource.clone());
-        c.resource_name = self.resource_name.clone();
-        c.scopes = self.scopes.clone();
-        c.access_token_ttl_secs = self.access_token_ttl_secs;
-        c.dcr_enabled = self.dynamic_registration;
-        c.cimd_enabled = self.client_id_metadata_documents;
-        c.device_enabled = self.device_authorization;
-        c.registration_idle_ttl_secs = f64::from(self.registration_idle_days) * 86_400.0;
-        c.client_ip_header = self.client_ip_header.clone();
-        c.trusted_proxies = self.trusted_proxies.clone();
-        c
-    }
-
-    /// Refuse to boot on settings that would silently weaken the limits.
-    pub fn validate(&self, engine_audience: &[String]) -> anyhow::Result<()> {
-        self.check_audience(engine_audience)?;
-        if !self.scopes.iter().any(|s| s == "messages") {
-            anyhow::bail!(
-                "auth.oidc_provider.mcp.scopes must include \"messages\", the scope the MCP \
-                 endpoint requires"
-            );
-        }
-        crate::login_config::validate_client_ip(
-            "auth.oidc_provider.mcp",
-            self.client_ip_header.as_deref(),
-            &self.trusted_proxies,
-        )
-    }
-
-    /// MCP tokens are bound to the resource; if the resource were also an
-    /// engine audience, they would unlock the whole engine API.
-    pub fn check_audience(&self, engine_audience: &[String]) -> anyhow::Result<()> {
-        let resource = assay_auth::oidc_provider::mcp::canonical_resource(&self.resource)
-            .ok_or_else(|| anyhow::anyhow!("auth.oidc_provider.mcp.resource is not a URL"))?;
-        let clash = engine_audience.iter().any(|a| {
-            assay_auth::oidc_provider::mcp::canonical_resource(a).as_deref() == Some(&resource)
-        });
-        if clash {
-            anyhow::bail!(
-                "auth.audience must not contain the MCP resource {resource}: \
-                 resource tokens would be accepted by the engine API"
-            );
-        }
-        Ok(())
-    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -686,124 +552,6 @@ fn default_vault_compat_mount() -> String {
     "secrets".to_string()
 }
 
-/// `[messages]` limits and delivery. The module itself is switched on
-/// through `engine.modules` (`auto_enable_modules = ["mail"]` on first boot).
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
-#[non_exhaustive]
-pub struct MessagesConfig {
-    /// Largest `body` shorthand, in bytes; larger text travels as parts.
-    pub max_body_bytes: usize,
-    /// Largest message: the sum of its inline parts.
-    pub max_message_bytes: usize,
-    pub max_inline_part_bytes: usize,
-    pub max_parts: usize,
-    /// Largest uploaded file.
-    pub max_file_bytes: usize,
-    /// Live file bytes one tenant may hold.
-    pub tenant_blob_quota_bytes: i64,
-    /// An upload no message references is deleted after this.
-    pub unreferenced_blob_ttl_secs: u64,
-    /// How long a blocking A2A `SendMessage` waits for its task to settle; 0 disables.
-    pub a2a_blocking_wait_secs: u64,
-    /// Longest reply chain; a reply that would exceed it is refused.
-    pub hop_cap: i32,
-    /// Messages one sender may create for one recipient per window.
-    pub rate_limit_per_pair: i64,
-    /// Sends one MCP- or A2A-connected sender may attempt per window.
-    pub rate_limit_per_instance: u32,
-    pub rate_window_secs: u64,
-    /// Lifetime of a message, and the ceiling for a sender-chosen `ttl_secs`.
-    pub default_ttl_secs: u64,
-    pub max_page_size: i64,
-    /// Expired messages are deleted this long after they expire.
-    pub purge_grace_secs: u64,
-    /// Audit rows older than this are deleted.
-    pub audit_retention_secs: u64,
-    pub purge_interval_secs: u64,
-    /// File holding the 32-byte delivery key (base64 or hex) that seals
-    /// endpoint and push secrets. Without a key (here or in
-    /// `delivery_key_env`) endpoints and push configs are refused.
-    pub delivery_key_file: Option<String>,
-    /// Environment variable holding the delivery key.
-    pub delivery_key_env: Option<String>,
-    /// Environment variable holding retired delivery keys (comma-separated),
-    /// used only to open secrets sealed before a key rotation.
-    pub delivery_key_previous_env: Option<String>,
-    /// Exact origins (`scheme://host:port`) the engine may call over plain
-    /// http or on a private address, such as a co-located agent server.
-    pub outbound_allow_origins: Vec<String>,
-    /// Origin clients use for A2A and file links (`https://app.example.test`).
-    /// Defaults to `server.public_url`.
-    pub public_url: Option<String>,
-    /// `[messages.files]`: large files and storage limits.
-    pub files: crate::files_config::FilesSection,
-}
-
-impl Default for MessagesConfig {
-    fn default() -> Self {
-        Self {
-            max_body_bytes: 64 * 1024,
-            max_message_bytes: 1024 * 1024,
-            max_inline_part_bytes: 256 * 1024,
-            max_parts: 16,
-            max_file_bytes: 25 * 1024 * 1024,
-            tenant_blob_quota_bytes: 1024 * 1024 * 1024,
-            unreferenced_blob_ttl_secs: 86_400,
-            a2a_blocking_wait_secs: 20,
-            hop_cap: 8,
-            rate_limit_per_pair: 30,
-            rate_limit_per_instance: 60,
-            rate_window_secs: 60,
-            default_ttl_secs: 30 * 86_400,
-            max_page_size: 100,
-            purge_grace_secs: 7 * 86_400,
-            audit_retention_secs: 90 * 86_400,
-            purge_interval_secs: 3_600,
-            delivery_key_file: None,
-            delivery_key_env: None,
-            delivery_key_previous_env: None,
-            outbound_allow_origins: Vec::new(),
-            public_url: None,
-            files: crate::files_config::FilesSection::default(),
-        }
-    }
-}
-
-impl MessagesConfig {
-    /// The delivery key material, if configured. A configured source that
-    /// cannot be read is an error: booting without delivery would silently
-    /// drop every doorbell.
-    pub fn delivery_key(&self) -> anyhow::Result<Option<String>> {
-        if let Some(path) = &self.delivery_key_file {
-            let raw = std::fs::read_to_string(path)
-                .map_err(|e| anyhow::anyhow!("messages.delivery_key_file {path}: {e}"))?;
-            return Ok(Some(raw.trim().to_string()));
-        }
-        if let Some(var) = &self.delivery_key_env {
-            let raw = std::env::var(var)
-                .map_err(|_| anyhow::anyhow!("messages.delivery_key_env {var} is not set"))?;
-            return Ok(Some(raw.trim().to_string()));
-        }
-        Ok(None)
-    }
-
-    /// Retired delivery keys, oldest last; empty when none are configured.
-    pub fn previous_delivery_keys(&self) -> anyhow::Result<Vec<String>> {
-        let Some(var) = &self.delivery_key_previous_env else {
-            return Ok(Vec::new());
-        };
-        let raw = std::env::var(var)
-            .map_err(|_| anyhow::anyhow!("messages.delivery_key_previous_env {var} is not set"))?;
-        Ok(raw
-            .split(',')
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
-            .map(str::to_string)
-            .collect())
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct DashboardConfig {
@@ -879,14 +627,20 @@ impl EngineConfig {
     /// `$VAR` is left untouched, and `${...}` whose contents aren't a
     /// valid identifier are passed through verbatim.
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("read config {}: {e}", path.display()))?;
-        let expanded = expand_env_vars(&raw, |name| std::env::var(name).ok())
-            .map_err(|e| anyhow::anyhow!("expand env vars in {}: {e}", path.display()))?;
+        let expanded = read_expanded(path)?;
         let cfg: Self = toml::from_str(&expanded)
             .map_err(|e| anyhow::anyhow!("parse config {}: {e}", path.display()))?;
         Ok(cfg)
     }
+}
+
+/// Read the configuration once for the engine and any embedding application.
+/// This returns expanded secret values and must never be logged.
+pub fn read_expanded(path: &Path) -> anyhow::Result<String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("read config {}: {e}", path.display()))?;
+    expand_env_vars(&raw, |name| std::env::var(name).ok())
+        .map_err(|e| anyhow::anyhow!("expand env vars in {}: {e}", path.display()))
 }
 
 /// Expand `${VAR}` and `${VAR:-default}` references in `raw` using
@@ -961,6 +715,32 @@ mod tests {
                 .find(|(k, _)| *k == name)
                 .map(|(_, v)| (*v).to_string())
         }
+    }
+
+    #[test]
+    fn embedded_config_and_engine_share_expanded_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.toml");
+        assert!(read_expanded(&path).is_err());
+        std::fs::write(
+            &path,
+            r#"
+[server]
+bind_addr = "${ASSAY_TEST_BIND_7DA9:-localhost:7000}"
+[backend]
+type = "sqlite"
+[custom]
+label = "${ASSAY_TEST_LABEL_7DA9:-example}"
+"#,
+        )
+        .unwrap();
+        let embedded: toml::Value = toml::from_str(&read_expanded(&path).unwrap()).unwrap();
+        let cfg = EngineConfig::from_file(&path).unwrap();
+        assert_eq!(
+            embedded["server"]["bind_addr"].as_str(),
+            Some(cfg.server.bind_addr.as_str())
+        );
+        assert_eq!(embedded["custom"]["label"].as_str(), Some("example"));
     }
 
     #[test]
@@ -1402,59 +1182,5 @@ auth_ui_enabled = true
         assert!(dashboard.operator_enabled());
         assert!(dashboard.auth_ui_enabled());
         assert!(ServerConfig::default().allowed_hosts.is_empty());
-    }
-}
-
-#[cfg(all(test, feature = "auth-oidc-provider"))]
-mod mcp_audience_tests {
-    use super::*;
-
-    #[test]
-    fn mcp_resource_may_not_be_an_engine_audience() {
-        let m: AuthOidcMcpConfig = serde_json::from_value(
-            serde_json::json!({ "resource": "https://app.example.test/mcp" }),
-        )
-        .unwrap();
-        assert!(
-            m.check_audience(&["https://auth.app.example.test/auth".to_string()])
-                .is_ok()
-        );
-        assert!(
-            m.check_audience(&["https://APP.example.test/mcp".to_string()])
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn mcp_scopes_must_include_messages() {
-        let cfg = |scopes: serde_json::Value| -> AuthOidcMcpConfig {
-            serde_json::from_value(
-                serde_json::json!({ "resource": "https://app.example.test/mcp", "scopes": scopes }),
-            )
-            .unwrap()
-        };
-        assert!(
-            cfg(serde_json::json!(["messages", "grants"]))
-                .validate(&[])
-                .is_ok()
-        );
-        assert!(cfg(serde_json::json!(["mail"])).validate(&[]).is_err());
-        assert!(cfg(serde_json::json!(["grants"])).validate(&[]).is_err());
-    }
-
-    #[test]
-    fn trusted_proxies_must_parse_and_accompany_the_header() {
-        let cfg =
-            |v: serde_json::Value| -> AuthOidcMcpConfig { serde_json::from_value(v).unwrap() };
-        let aud = ["https://auth.app.example.test/auth".to_string()];
-        let base = serde_json::json!({ "resource": "https://app.example.test/mcp" });
-        assert!(cfg(base.clone()).validate(&aud).is_ok());
-        let mut v = base.clone();
-        v["client_ip_header"] = "cf-connecting-ip".into();
-        assert!(cfg(v.clone()).validate(&aud).is_err());
-        v["trusted_proxies"] = serde_json::json!(["88.198.19.148/32"]);
-        assert!(cfg(v.clone()).validate(&aud).is_ok());
-        v["trusted_proxies"] = serde_json::json!(["not-a-cidr"]);
-        assert!(cfg(v).validate(&aud).is_err());
     }
 }

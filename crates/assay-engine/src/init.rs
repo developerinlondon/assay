@@ -47,10 +47,7 @@ pub struct BuiltinModule {
 /// Built-in modules implied by the running build's compile-time features.
 ///
 /// Workflow is always-on (the engine is currently the workflow runtime).
-/// Auth — when compiled in via the `auth` Cargo feature — seeds disabled
-/// so operators of existing v0.1.2 deployments don't get unexpected
-/// auth migrations on upgrade. Local dev flips this via
-/// `EngineConfig.auto_enable_modules = ["auth"]`.
+/// An embedding application may supply its own authentication stack.
 pub fn builtin_modules() -> Vec<BuiltinModule> {
     #[cfg_attr(not(feature = "vault"), allow(unused_mut))]
     let mut mods = vec![
@@ -59,8 +56,6 @@ pub fn builtin_modules() -> Vec<BuiltinModule> {
             version: env!("CARGO_PKG_VERSION"),
             default_enabled: true,
         },
-        // engine itself authenticates every admin + workflow request via
-        // the auth module; running with auth disabled isn't supported.
         BuiltinModule {
             name: "auth",
             version: env!("CARGO_PKG_VERSION"),
@@ -131,23 +126,17 @@ pub struct SqliteBoot {
 impl EngineBoot {
     /// Run the boot sequence end-to-end against the configured backend.
     pub async fn run(cfg: &EngineConfig) -> anyhow::Result<Self> {
-        let origin = cfg
-            .auth
-            .public_url
-            .as_ref()
-            .unwrap_or(&cfg.server.public_url);
-        let url = url::Url::parse(origin)?;
-        let host = cfg
-            .auth
-            .did_host
-            .as_deref()
-            .or_else(|| url.host_str())
-            .ok_or_else(|| anyhow::anyhow!("set auth.did_host to the public identity hostname"))?;
-        assay_auth::store::configure_did_host(host, cfg.auth.previous_did_host.as_deref())?;
+        Self::run_excluding(cfg, &[]).await
+    }
+
+    pub(crate) async fn run_excluding(
+        cfg: &EngineConfig,
+        exclude: &[&str],
+    ) -> anyhow::Result<Self> {
         match cfg.backend.clone() {
             #[cfg(feature = "backend-postgres")]
             BackendConfig::Postgres { url } => {
-                let boot = pg_boot(&url, &cfg.auto_enable_modules).await?;
+                let boot = pg_boot(&url, &cfg.auto_enable_modules, exclude).await?;
                 Ok(EngineBoot::Postgres(boot))
             }
             #[cfg(feature = "backend-sqlite")]
@@ -156,7 +145,7 @@ impl EngineBoot {
                     .backend
                     .sqlite_data_dir()
                     .expect("sqlite backend yields data_dir");
-                let boot = sqlite_boot(&data_dir, &cfg.auto_enable_modules).await?;
+                let boot = sqlite_boot(&data_dir, &cfg.auto_enable_modules, exclude).await?;
                 Ok(EngineBoot::Sqlite(boot))
             }
             #[allow(unreachable_patterns)]
@@ -184,7 +173,7 @@ impl EngineBoot {
 }
 
 #[cfg(feature = "backend-postgres")]
-async fn pg_boot(url: &str, auto_enable: &[String]) -> anyhow::Result<PgBoot> {
+async fn pg_boot(url: &str, auto_enable: &[String], exclude: &[&str]) -> anyhow::Result<PgBoot> {
     use assay_domain::engine::PgEngineSchema;
     use assay_domain::events::PgEngineEventBus;
     use sqlx::PgPool;
@@ -201,7 +190,8 @@ async fn pg_boot(url: &str, auto_enable: &[String]) -> anyhow::Result<PgBoot> {
         .map_err(|e| anyhow::anyhow!("engine schema migrate (pg): {e}"))?;
     record_engine_migration_pg(&pool, "engine", 1).await?;
 
-    let modules = read_or_seed_modules_pg(&schema, auto_enable).await?;
+    let mut modules = read_or_seed_modules_pg(&schema, auto_enable).await?;
+    modules.retain(|name| !exclude.contains(&name.as_str()));
 
     // Per-module schema setup. The workflow module's actual DDL still
     // runs inside `PostgresStore::migrate` when the engine binary builds
@@ -235,9 +225,6 @@ async fn pg_boot(url: &str, auto_enable: &[String]) -> anyhow::Result<PgBoot> {
         .await
         .map_err(|e| anyhow::anyhow!("commit module schema tx: {e}"))?;
 
-    // Auth schema migration — always runs (auth is mandatory per
-    // boot) and smoke-touches the OIDC provider tables so missing DDL or
-    // permission issues surface here rather than at first request.
     if modules.iter().any(|m| m == "auth") {
         assay_auth::schema::migrate_postgres(&pool)
             .await
@@ -370,7 +357,11 @@ fn spawn_pg_instance_lifecycle(pool: sqlx::PgPool, id: uuid::Uuid) {
 }
 
 #[cfg(feature = "backend-sqlite")]
-async fn sqlite_boot(data_dir: &str, auto_enable: &[String]) -> anyhow::Result<SqliteBoot> {
+async fn sqlite_boot(
+    data_dir: &str,
+    auto_enable: &[String],
+    exclude: &[&str],
+) -> anyhow::Result<SqliteBoot> {
     use assay_domain::engine::SqliteEngineSchema;
     use assay_domain::events::SqliteEngineEventBus;
 
@@ -383,12 +374,12 @@ async fn sqlite_boot(data_dir: &str, auto_enable: &[String]) -> anyhow::Result<S
         .map_err(|e| anyhow::anyhow!("engine schema migrate (sqlite): {e}"))?;
     record_engine_migration_sqlite(&pool, "engine", 1).await?;
 
-    let modules = read_or_seed_modules_sqlite(&schema, auto_enable).await?;
+    let mut modules = read_or_seed_modules_sqlite(&schema, auto_enable).await?;
+    modules.retain(|name| !exclude.contains(&name.as_str()));
     for name in &modules {
         record_engine_migration_sqlite(&pool, name, 1).await?;
     }
 
-    // Auth schema migration — always runs (auth is mandatory per
     if modules.iter().any(|m| m == "auth") {
         assay_auth::schema::migrate_sqlite(&pool)
             .await
@@ -592,8 +583,7 @@ mod tests {
     /// first boot now.
     #[tokio::test(flavor = "multi_thread")]
     async fn sqlite_boot_default_runs_auth_migration() {
-        assay_auth::store::configure_did_host("localhost", None).unwrap();
-        let boot = sqlite_boot(":memory:", &[]).await.expect("boot");
+        let boot = sqlite_boot(":memory:", &[], &[]).await.expect("boot");
         assert!(
             boot.modules.iter().any(|m| m == "auth"),
             "auth must be in active modules by default; got {:?}",

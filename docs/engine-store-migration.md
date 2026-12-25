@@ -10,6 +10,30 @@ store, and this is the way across without starting over.
 > — but a database shared with an application is a name collision waiting to be confusing.
 > `CREATE DATABASE assay_engine` costs nothing.
 
+## Auth compatibility
+
+Before upgrading an existing deployment to `assay-engine 0.11.0`, check the auth migration ledger on
+the source. In SQLite, open `engine.db` and use `migrations` as the table name. In PostgreSQL, run
+
+```sql
+SELECT MAX(version) FROM engine.migrations WHERE module = 'auth';
+```
+
+| Highest auth version | Action                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Fresh store or 1–35  | Back up an existing store and verify sign-in on an isolated copy. The engine initializes the generic tables and leaves application-owned tables alone. |
+| 36                   | The generic schema is current for this release.                                                                                                        |
+| Above 36             | Use a compatible newer release.                                                                                                                        |
+
+The SQLite transfer command changes the storage backend. It cannot convert an application's identity
+records to the generic schema. Do not remove tables or edit the migration ledger to make an
+incompatible store pass the check.
+
+If your application supplies its own identity provider and migrations, call
+`assay_engine::embedded::build_excluding(cfg, &["auth"])` and mount the application's auth routes.
+Check sign-in, consent and permission decisions on a restored copy before switching traffic. Keep
+the old binary and the matching database backup together for rollback.
+
 ## What is in the store
 
 The SQLite backend is not one file. It is one database per module in the data directory, ATTACHed

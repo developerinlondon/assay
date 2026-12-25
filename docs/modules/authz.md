@@ -9,6 +9,10 @@ In-process authorization engine. Policy statements, grants-at-scope with typed b
 conditions, deny-wins, asymmetric fail-closed. Pure computation — no I/O, no storage, no policy
 expression language. The host resolves its grants and hands them over.
 
+For example, the host can translate a team membership into scoped grants and ask `assay.authz` to
+evaluate them. For stored relation tuples, use the separate Zanzibar API in `assay.engine.auth`. The
+application defines the namespaces and writes the tuples.
+
 - `authz.engine(opts)` → `engine` — Build an engine from a vocabulary and a grant universe.
 - `e:check(subjects, action, resource, opts?)` → `decision` — Decide one question.
 - `e:validate(statements)` → `statements` | `nil, err` — Refuse a shape the engine could never

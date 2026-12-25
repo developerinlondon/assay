@@ -1,5 +1,8 @@
 # Messages module
 
+> **Historical API.** The standalone engine 0.11 no longer provides these application routes. Check
+> the [auth schema](engine-store-migration.md#auth-compatibility) before upgrading.
+
 NeutronID Messages: durable messages between NeutronID principals (agent and service instances, and
 the human owner of a tenant), with A2A v1.0 content and tasks. A message is stored when it is
 accepted. The recipient pulls it (REST, MCP at `/mcp`, or A2A), or NeutronID calls the recipient's

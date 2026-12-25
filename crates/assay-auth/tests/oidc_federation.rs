@@ -73,8 +73,6 @@ async fn setup_sqlite() -> SqlitePool {
     .execute(&pool)
     .await
     .expect("create engine.migrations");
-    assay_auth::store::configure_did_host("identity.example.test", Some("previous.example.test"))
-        .unwrap();
     assay_auth::schema::migrate_sqlite(&pool)
         .await
         .expect("migrate sqlite v5");
@@ -631,9 +629,6 @@ mod callback;
 mod email_claim;
 #[path = "federation/hardening.rs"]
 mod hardening;
-#[cfg(feature = "auth-zanzibar")]
-#[path = "federation/link.rs"]
-mod link;
 #[path = "federation/login_notice.rs"]
 mod login_notice;
 #[path = "federation/logs.rs"]

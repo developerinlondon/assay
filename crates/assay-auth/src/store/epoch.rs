@@ -18,16 +18,6 @@ const PASSKEY: &str = "INSERT INTO auth.passkeys
      SELECT ?3, ?1, ?4, ?5, ?6, ?7, ?8
      WHERE (SELECT auth_epoch FROM auth.users WHERE id = ?1 :lock) = ?2";
 
-/// `insert_select` with a condition appended that holds only while the
-/// account bound last-but-one still has the epoch bound last. `conv` is a
-/// store's placeholder style; it numbers `?` on Postgres.
-pub(crate) fn guarded(insert_select: &str, conv: fn(&str) -> String) -> String {
-    let postgres = conv("?") != "?";
-    let sql =
-        format!("{insert_select} WHERE (SELECT auth_epoch FROM auth.users WHERE id = ? :lock) = ?");
-    conv(&sql.replace(":lock", if postgres { "FOR SHARE" } else { "" }))
-}
-
 fn dialect(sql: &str, postgres: bool) -> String {
     if postgres {
         sql.replace(":lock", "FOR SHARE").replace('?', "$")

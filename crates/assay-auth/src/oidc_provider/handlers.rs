@@ -27,7 +27,6 @@ use crate::ctx::AuthCtx;
 
 use super::authorize::{self as authz, AuthorizeRequest, AuthorizeValidation};
 use super::consent::{ConsentPage, scopes_already_granted};
-use super::org_consent;
 use subtle::ConstantTimeEq;
 
 use super::introspect::{IntrospectRequest, IntrospectResponse};
@@ -53,10 +52,6 @@ pub(crate) fn resume_cookie(provider: &super::OidcProviderConfig) -> (&'static s
 /// (success or failure).
 const UPSTREAM_BINDING_COOKIE: &str = "assay_oidc_binding";
 
-/// Cookie carrying the signup invite code from `/start` to `/callback`
-/// when the provider requires invites for new-user auto-provisioning.
-const UPSTREAM_SIGNUP_INVITE_COOKIE: &str = "assay_signup_invite";
-
 // =====================================================================
 //   /authorize
 // =====================================================================
@@ -66,10 +61,9 @@ const UPSTREAM_SIGNUP_INVITE_COOKIE: &str = "assay_signup_invite";
 pub async fn authorize_get(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
-    peer: super::mcp::PeerIp,
     Query(req): Query<AuthorizeRequest>,
 ) -> Response {
-    authorize(ctx, headers, peer, req, authz::LoginNotice::default()).await
+    authorize(ctx, headers, req, authz::LoginNotice::default()).await
 }
 
 /// The routed `/authorize`: [`authorize_get`] plus the upstream sign-in error
@@ -77,18 +71,16 @@ pub async fn authorize_get(
 pub(crate) async fn authorize_routed(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
-    peer: super::mcp::PeerIp,
     Query(req): Query<AuthorizeRequest>,
     notice: Result<Query<authz::LoginNotice>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let notice = notice.map(|q| q.0).unwrap_or_default();
-    authorize(ctx, headers, peer, req, notice).await
+    authorize(ctx, headers, req, notice).await
 }
 
 async fn authorize(
     ctx: AuthCtx,
     headers: HeaderMap,
-    peer: super::mcp::PeerIp,
     req: AuthorizeRequest,
     notice: authz::LoginNotice,
 ) -> Response {
@@ -97,8 +89,7 @@ async fn authorize(
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
 
-    let caller = super::mcp::caller_key(&ctx, &headers, &peer).await;
-    let client = match super::mcp::lookup_client_for(provider, &req.client_id, &caller).await {
+    let client = match provider.clients.get(&req.client_id).await {
         Ok(Some(c)) => c,
         Ok(None) => {
             return error_html(
@@ -109,34 +100,8 @@ async fn authorize(
         Err(e) => return server_error_html(&format!("client lookup failed: {e}")),
     };
 
-    // Anyone can register a dynamic client with any https redirect, so its
-    // error redirects would make this an open redirector for anonymous
-    // visitors; they get an error page instead.
-    let may_redirect = client.redirect_matches(&req.redirect_uri)
-        && (has_live_session(&ctx, &headers).await
-            || !super::mcp::is_dynamic_client(provider, &client.client_id)
-                .await
-                .unwrap_or(true));
-    let agent_flow = match agent_flow_target(provider, &req, &client).await {
-        Ok(v) => v,
-        Err(description) if may_redirect => {
-            return redirect_error(provider, &req, "invalid_target", &description);
-        }
-        Err(description) => return error_html(StatusCode::BAD_REQUEST, &description),
-    };
-    match authz::validate_for(&req, &client, agent_flow) {
-        AuthorizeValidation::Ok { scopes } if agent_flow => {
-            agent_authorize(
-                ctx.clone(),
-                &headers,
-                req,
-                client,
-                scopes,
-                may_redirect,
-                &notice,
-            )
-            .await
-        }
+    let may_redirect = client.redirect_matches(&req.redirect_uri);
+    match authz::validate(&req, &client) {
         AuthorizeValidation::Ok { scopes } => {
             authorize_post_validate(ctx.clone(), &headers, req, client, scopes, &notice).await
         }
@@ -150,16 +115,6 @@ async fn authorize(
     }
 }
 
-async fn has_live_session(ctx: &AuthCtx, headers: &HeaderMap) -> bool {
-    match parse_cookie(headers, crate::session::SESSION_COOKIE) {
-        Some(sid) => matches!(
-            ctx.sessions.get(&sid).await,
-            Ok(Some(s)) if s.expires_at > now_secs()
-        ),
-        None => false,
-    }
-}
-
 fn redirect_error(
     provider: &super::OidcProviderConfig,
     req: &AuthorizeRequest,
@@ -169,79 +124,6 @@ fn redirect_error(
     let url =
         authz::redirect_with_error(&req.redirect_uri, error, description, req.state.as_deref());
     Redirect::to(&authz::append_iss(&url, &provider.issuer)).into_response()
-}
-
-/// Whether this request is for the MCP resource. A `resource` naming
-/// anything else is refused; a dynamically registered client is always
-/// bound to the MCP resource, even when it omits the parameter.
-pub(crate) async fn agent_flow_target(
-    provider: &super::OidcProviderConfig,
-    req: &AuthorizeRequest,
-    client: &super::types::OidcClient,
-) -> Result<bool, String> {
-    let Some(mcp) = provider.mcp.as_ref() else {
-        return match req.resource {
-            Some(_) => Err("resource indicators are not supported here".to_string()),
-            None => Ok(false),
-        };
-    };
-    match req.resource.as_deref() {
-        Some(r) if mcp.is_resource(r) => Ok(true),
-        Some(_) => Err("unknown resource".to_string()),
-        None => super::mcp::is_dynamic_client(provider, &client.client_id)
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "registration lookup");
-                "client lookup failed".to_string()
-            }),
-    }
-}
-
-/// Agent flow: always ask the owner (each approval names or picks an
-/// agent), with the request parked in the resume cookie.
-async fn agent_authorize(
-    ctx: AuthCtx,
-    headers: &HeaderMap,
-    req: AuthorizeRequest,
-    client: super::types::OidcClient,
-    scopes: Vec<String>,
-    may_redirect: bool,
-    notice: &authz::LoginNotice,
-) -> Response {
-    let Some(provider) = ctx.oidc_provider.as_ref() else {
-        return server_misconfigured("oidc_provider is not enabled");
-    };
-    let Some(mcp) = provider.mcp.as_ref() else {
-        return server_misconfigured("mcp is not enabled");
-    };
-    let scopes = match super::mcp::grant::resolve_scopes(&scopes.join(" "), mcp) {
-        Ok(s) => s,
-        Err(e) if may_redirect => return redirect_error(provider, &req, "invalid_scope", &e),
-        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
-    };
-    let session = match parse_cookie(headers, crate::session::SESSION_COOKIE) {
-        Some(sid) => ctx
-            .sessions
-            .get(&sid)
-            .await
-            .ok()
-            .flatten()
-            .filter(|s| s.expires_at > now_secs()),
-        None => None,
-    };
-    let Some(session) = session else {
-        let original = rebuild_authorize_url(&ctx, &req);
-        return Redirect::to(&authz::login_url(&original, notice)).into_response();
-    };
-    let resume = encode_resume(&req);
-    let mut response = super::mcp::consent::render_for_authorize(
-        &ctx, &client, &req, &session, &scopes, &resume, None,
-    )
-    .await;
-    if let Ok(value) = resume_set_cookie(provider, &resume).parse() {
-        response.headers_mut().append(header::SET_COOKIE, value);
-    }
-    response
 }
 
 /// Branch of [`authorize_get`] for the validated path. Resolves the
@@ -277,19 +159,6 @@ async fn authorize_post_validate(
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
 
-    if org_consent::wants_org(&scopes) {
-        return org_consent::authorize(
-            &ctx,
-            headers,
-            req,
-            &client,
-            scopes,
-            &session.user_id,
-            &session.csrf_token,
-        )
-        .await;
-    }
-
     let needs_consent = if !client.require_consent {
         false
     } else {
@@ -315,8 +184,14 @@ async fn authorize_post_validate(
             csrf_token: &session.csrf_token,
             resume_token: &signed,
         };
-        let owner = super::mcp::consent::owner_label(&ctx, &session.user_id).await;
-        let mut response = page.response(owner.as_deref(), None, None);
+        let owner = ctx
+            .users
+            .get_user_by_id(&session.user_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|u| u.email.or(u.display_name));
+        let mut response = page.response(owner.as_deref());
         // Set the resume cookie so the consent POST can rebuild the
         // authorize request without trusting form payload alone.
         if let Ok(value) = resume_set_cookie(provider, &resume).parse() {
@@ -326,7 +201,7 @@ async fn authorize_post_validate(
     }
 
     // No consent required — issue the code.
-    issue_authorization_code(&ctx, req, &session.user_id, scopes, None).await
+    issue_authorization_code(&ctx, req, &session.user_id, scopes).await
 }
 
 /// Common path: build + persist an [`AuthorizationCode`] row, then
@@ -336,14 +211,13 @@ pub(crate) async fn issue_authorization_code(
     req: AuthorizeRequest,
     user_id: &str,
     scopes: Vec<String>,
-    org_id: Option<String>,
 ) -> Response {
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
         None => return server_misconfigured("oidc_provider is not enabled"),
     };
     let code = authz::build_code(user_id, &req, scopes);
-    if let Err(e) = provider.codes.create_bound(&code, org_id.as_deref()).await {
+    if let Err(e) = provider.codes.create(&code).await {
         return server_error_html(&format!("persist authorization code: {e}"));
     }
     let redirect = authz::redirect_with_code(&req.redirect_uri, &code.code, req.state.as_deref());
@@ -397,9 +271,8 @@ fn rebuild_authorize_url(ctx: &AuthCtx, req: &AuthorizeRequest) -> String {
 pub async fn consent_post(
     State(ctx): State<AuthCtx>,
     headers: HeaderMap,
-    Form(form): Form<org_consent::ConsentForm>,
+    Form(submission): Form<super::consent::ConsentSubmission>,
 ) -> Response {
-    let (submission, org) = (form.base, form.org);
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
         None => return server_misconfigured("oidc_provider is not enabled"),
@@ -411,7 +284,7 @@ pub async fn consent_post(
         Some(sid) => ctx.sessions.get(&sid).await.ok().flatten(),
         None => None,
     };
-    let Some(session) = session else {
+    let Some(session) = session.filter(|s| s.expires_at > now_secs()) else {
         return error_html(StatusCode::UNAUTHORIZED, "no active session");
     };
     if !bool::from(
@@ -457,25 +330,16 @@ pub async fn consent_post(
         Ok(Some(c)) if c.redirect_matches(&req.redirect_uri) => c,
         _ => return error_html(StatusCode::BAD_REQUEST, "unknown client or redirect_uri"),
     };
-    // Dynamic clients only ever receive agent-subject codes.
-    if !matches!(agent_flow_target(provider, &req, &client).await, Ok(false)) {
+
+    let AuthorizeValidation::Ok { scopes } = authz::validate(&req, &client) else {
         return error_html(
             StatusCode::BAD_REQUEST,
-            "this client must use agent consent",
+            "authorization request is no longer valid",
         );
-    }
-    let scopes: Vec<String> = req
-        .scope
-        .split_whitespace()
-        .map(|s| s.to_string())
-        .collect();
-
+    };
     if !submission.allowed() {
         // Deny → redirect with error=access_denied.
         return redirect_error(provider, &req, "access_denied", "user denied consent");
-    }
-    if org_consent::wants_org(&scopes) {
-        return org_consent::approve(&ctx, req, &session.user_id, scopes, org.as_deref()).await;
     }
 
     // Persist the consent grant.
@@ -489,7 +353,7 @@ pub async fn consent_post(
         return server_error_html(&format!("persist consent: {e}"));
     }
 
-    issue_authorization_code(&ctx, req, &session.user_id, scopes, None).await
+    issue_authorization_code(&ctx, req, &session.user_id, scopes).await
 }
 
 // =====================================================================
@@ -514,12 +378,16 @@ pub async fn token_post(
         Err((status, body)) => return (status, Json(body)).into_response(),
     };
 
+    if req.resource.is_some() {
+        return token_err(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            Some("unexpected resource indicator".into()),
+        );
+    }
     match req.grant_type.as_str() {
         "authorization_code" => grant_authorization_code(&ctx, &client, &req).await,
         "refresh_token" => grant_refresh(&ctx, &client, &req).await,
-        super::mcp::DEVICE_CODE_GRANT if client.allows_grant(super::mcp::DEVICE_CODE_GRANT) => {
-            super::mcp::device::device_token(&ctx, &client, &req).await
-        }
         other => token_err(
             StatusCode::BAD_REQUEST,
             errors::UNSUPPORTED_GRANT_TYPE,
@@ -572,7 +440,7 @@ async fn authenticate_client(
         }
     };
 
-    let client = match super::mcp::lookup_client(provider, &client_id).await {
+    let client = match provider.clients.get(&client_id).await {
         Ok(Some(c)) => c,
         _ => {
             return Err((
@@ -662,7 +530,7 @@ async fn grant_authorization_code(
             Some("code is required".into()),
         );
     };
-    let (consumed, code_org) = match provider.codes.consume_bound(code_str).await {
+    let consumed = match provider.codes.consume(code_str).await {
         Ok(Some(c)) => c,
         Ok(None) => {
             return token_err(
@@ -723,75 +591,12 @@ async fn grant_authorization_code(
         }
     }
 
-    if super::mcp::grant::is_agent_subject(&consumed.user_id) {
-        if let Some(r) = &req.resource
-            && !provider.mcp.as_ref().is_some_and(|m| m.is_resource(r))
-        {
-            return token_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_target",
-                Some("code was issued for a different resource".into()),
-            );
-        }
-        if let Some(transfer) = &consumed.custody_transfer {
-            let Some(store) = ctx.agent_identity.as_ref() else {
-                return token_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    errors::SERVER_ERROR,
-                    None,
-                );
-            };
-            if let Err(msg) = super::mcp::grant::complete_transfer(
-                ctx,
-                store.as_ref(),
-                transfer,
-                &consumed.user_id,
-                &client.client_id,
-            )
-            .await
-            {
-                return token_err(
-                    StatusCode::BAD_REQUEST,
-                    errors::INVALID_GRANT,
-                    Some(msg.into()),
-                );
-            }
-            let issued =
-                super::mcp::grant::issue_tokens(ctx, client, &consumed.user_id, &consumed.scopes)
-                    .await;
-            if !issued.status().is_success() {
-                let mut response = token_err(
-                    issued.status(),
-                    errors::SERVER_ERROR,
-                    Some(
-                        "the agent was moved to engine custody but token issuance failed; \
-                         connect again"
-                            .into(),
-                    ),
-                );
-                response.extensions_mut().insert(crate::error::PublicDetail);
-                return response;
-            }
-            return issued;
-        }
-        return super::mcp::grant::issue_tokens(ctx, client, &consumed.user_id, &consumed.scopes)
-            .await;
-    }
-    if req.resource.is_some() {
-        return token_err(
-            StatusCode::BAD_REQUEST,
-            "invalid_target",
-            Some("code was not issued for a resource".into()),
-        );
-    }
-
     issue_token_pair(
         ctx,
         client,
         &consumed.user_id,
         &consumed.scopes,
         consumed.nonce.as_deref(),
-        code_org.as_deref(),
     )
     .await
 }
@@ -822,7 +627,7 @@ async fn grant_refresh(
         );
     };
     let hash = tok::hash_refresh_token(presented);
-    let (row, refresh_org) = match provider.refresh.get_bound(&hash).await {
+    let row = match provider.refresh.get(&hash).await {
         Ok(Some(r)) => r,
         Ok(None) => {
             return token_err(
@@ -880,36 +685,7 @@ async fn grant_refresh(
             );
         }
     }
-    if super::mcp::grant::is_agent_subject(&row.user_id) {
-        if let Some(r) = &req.resource
-            && !provider.mcp.as_ref().is_some_and(|m| m.is_resource(r))
-        {
-            return token_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_target",
-                Some("refresh token was issued for a different resource".into()),
-            );
-        }
-        if let Some(m) = provider.mcp.as_ref()
-            && super::mcp::grant::resolve_scopes(&row.scopes.join(" "), m).is_err()
-        {
-            return token_err(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                Some("refresh token carries a scope this resource no longer offers".into()),
-            );
-        }
-        return super::mcp::grant::issue_tokens(ctx, client, &row.user_id, &row.scopes).await;
-    }
-    issue_token_pair(
-        ctx,
-        client,
-        &row.user_id,
-        &row.scopes,
-        None,
-        refresh_org.as_deref(),
-    )
-    .await
+    issue_token_pair(ctx, client, &row.user_id, &row.scopes, None).await
 }
 
 /// Mint id_token + access_token + refresh_token (when `offline_access`
@@ -922,7 +698,6 @@ async fn issue_token_pair(
     user_id: &str,
     scopes: &[String],
     nonce: Option<&str>,
-    org_id: Option<&str>,
 ) -> Response {
     let provider = match ctx.oidc_provider.as_ref() {
         Some(p) => p,
@@ -931,23 +706,6 @@ async fn issue_token_pair(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 errors::SERVER_ERROR,
                 None,
-            );
-        }
-    };
-    let org = match org_consent::bound_org(ctx, user_id, scopes, org_id).await {
-        Ok(o) => o,
-        Err(org_consent::Unbound::Lookup(e)) => {
-            return token_err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                errors::SERVER_ERROR,
-                Some(format!("org membership: {e}")),
-            );
-        }
-        Err(_) => {
-            return token_err(
-                StatusCode::BAD_REQUEST,
-                errors::INVALID_GRANT,
-                Some("the grant is not bound to an Org the user belongs to".into()),
             );
         }
     };
@@ -961,7 +719,7 @@ async fn issue_token_pair(
 
     let sid = tok::mint_sid();
 
-    let mut id_claims = tok::build_id_token_claims(
+    let id_claims = tok::build_id_token_claims(
         &provider.issuer,
         user_id,
         &client.client_id,
@@ -972,13 +730,8 @@ async fn issue_token_pair(
         email_verified,
         display_name.as_deref(),
     );
-    let mut access_claims =
+    let access_claims =
         tok::build_access_token_claims(&provider.issuer, user_id, &client.client_id, &sid, scopes);
-    let actor_did = user.as_ref().map(|u| u.did());
-    if let Some(org) = &org {
-        org_consent::add_claims(&mut id_claims, org, actor_did.as_deref());
-        org_consent::add_claims(&mut access_claims, org, actor_did.as_deref());
-    }
 
     let jwt = match ctx.jwt.as_ref() {
         Some(j) => j,
@@ -1018,8 +771,7 @@ async fn issue_token_pair(
     let refresh_token = if issue_refresh {
         let plaintext = tok::mint_refresh_token();
         let row = tok::build_refresh_row(user_id, &client.client_id, scopes, &plaintext);
-        let bound = org.as_ref().map(|o| o.id.as_str());
-        if let Err(e) = provider.refresh.create_bound(&row, bound).await {
+        if let Err(e) = provider.refresh.create(&row).await {
             return token_err(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 errors::SERVER_ERROR,
@@ -1110,22 +862,7 @@ pub async fn userinfo_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Res
         }
     };
     let scopes = data.claims.claims.scopes();
-    let mut claims = userinfo::build_userinfo(&user, &scopes);
-    let bound = jwt
-        .verify_provider_token::<org_consent::OrgClaim>(token)
-        .map(|d| d.claims.org_id)
-        .unwrap_or_default();
-    match org_consent::bound_org(&ctx, &user.id, &scopes, bound.as_deref()).await {
-        Ok(Some(org)) => org_consent::add_claims(&mut claims, &org, Some(&user.did())),
-        Ok(None) => {}
-        Err(_) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "invalid_token"})),
-            )
-                .into_response();
-        }
-    }
+    let claims = userinfo::build_userinfo(&user, &scopes);
     (StatusCode::OK, Json(claims)).into_response()
 }
 
@@ -1298,7 +1035,6 @@ pub async fn logout_get(
 #[derive(Deserialize)]
 pub struct UpstreamStartQuery {
     pub return_to: Option<String>,
-    pub invite_code: Option<String>,
 }
 
 /// `GET /oidc/upstream/{slug}/start` — kick off federated login.
@@ -1336,15 +1072,6 @@ pub async fn upstream_start(
     if let Ok(value) = build_binding_cookie(&started.binding_token, &provider.public_url).parse() {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
-    if let Some(code) = q
-        .invite_code
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        && let Ok(value) = build_signup_invite_cookie(code, &provider.public_url).parse()
-    {
-        response.headers_mut().append(header::SET_COOKIE, value);
-    }
     response
 }
 
@@ -1373,7 +1100,6 @@ pub async fn upstream_callback(
         None => return server_misconfigured("oidc client registry is not enabled"),
     };
     let binding_token = parse_cookie(&headers, UPSTREAM_BINDING_COOKIE);
-    let signup_invite = parse_cookie(&headers, UPSTREAM_SIGNUP_INVITE_COOKIE);
     let info = match super::federation::complete_upstream_login(
         registry,
         &provider.upstream_states,
@@ -1395,10 +1121,6 @@ pub async fn upstream_callback(
             return response;
         }
     };
-    if let Some(linked) = super::upstream::link::intercept(&ctx, &headers, &q.state, &info).await {
-        return linked;
-    }
-
     // Look up or create the local user. Two regimes:
     //   auto_provision=true  → first sign-in for an upstream subject
     //                          creates an `auth.users` row from the
@@ -1512,32 +1234,12 @@ pub async fn upstream_callback(
                     email,
                     display_name: info.display_name.clone(),
                     created_at: now_secs(),
-                    did_slug: None,
                 };
                 if let Err(e) = ctx.users.create_user(&user).await {
                     let mut response = sign_in_failed("create user", &e);
                     append_clear_binding_cookie(&mut response, &provider.public_url);
                     return response;
                 }
-                if provider.upstream_signup_invite_required {
-                    let code = signup_invite
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|c| !c.is_empty());
-                    let rejection = match code {
-                        Some(code) => redeem_or_reason(&ctx, code, &user.id).await,
-                        None => Some("invite_required"),
-                    };
-                    if let Some(reason) = rejection {
-                        let _ = ctx.users.delete_user(&user.id).await;
-                        let mut response =
-                            invite_required_response(info.return_to.as_deref(), reason);
-                        append_clear_binding_cookie(&mut response, &provider.public_url);
-                        append_clear_signup_invite_cookie(&mut response, &provider.public_url);
-                        return response;
-                    }
-                }
-                crate::signup::provision_new_org(&ctx, &user.id).await;
                 user
             };
             if let Err(e) = ctx
@@ -1581,21 +1283,12 @@ pub async fn upstream_callback(
             return response;
         }
     };
-    crate::console::devices::record_sign_in(
-        &ctx,
-        &session.id,
-        &user.id,
-        crate::console::devices::METHOD_OIDC,
-        &headers,
-    )
-    .await;
     let mut response = Redirect::to(info.return_to.as_deref().unwrap_or("/")).into_response();
     let cookie = crate::session::cookie_for(&session, &provider.public_url);
     if let Ok(value) = cookie.to_string().parse() {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     append_clear_binding_cookie(&mut response, &provider.public_url);
-    append_clear_signup_invite_cookie(&mut response, &provider.public_url);
     response
 }
 
@@ -1630,80 +1323,6 @@ pub(crate) fn append_clear_binding_cookie(response: &mut Response, public_url: &
         format!("{UPSTREAM_BINDING_COOKIE}=; Path={path}; Max-Age=0; HttpOnly; SameSite=Lax");
     if let Ok(value) = cleared.parse() {
         response.headers_mut().append(header::SET_COOKIE, value);
-    }
-}
-
-fn build_signup_invite_cookie(code: &str, public_url: &url::Url) -> String {
-    let secure_attr = if is_plain_http(public_url) {
-        ""
-    } else {
-        "; Secure"
-    };
-    format!(
-        "{UPSTREAM_SIGNUP_INVITE_COOKIE}={code}; Path={}; HttpOnly; SameSite=Lax; \
-         Max-Age=300{secure_attr}",
-        binding_cookie_path(public_url)
-    )
-}
-
-fn append_clear_signup_invite_cookie(response: &mut Response, public_url: &url::Url) {
-    let cleared = format!(
-        "{UPSTREAM_SIGNUP_INVITE_COOKIE}=; Path={}; Max-Age=0; HttpOnly; SameSite=Lax",
-        binding_cookie_path(public_url)
-    );
-    if let Ok(value) = cleared.parse() {
-        response.headers_mut().append(header::SET_COOKIE, value);
-    }
-}
-
-fn with_error_param(target: &str, error: &str) -> String {
-    with_query_param(target, "error", error)
-}
-
-fn with_query_param(target: &str, key: &str, value: &str) -> String {
-    let sep = if target.contains('?') { '&' } else { '?' };
-    format!("{target}{sep}{key}={value}")
-}
-
-/// Redeem `code` for `user_id`; the reason it was refused, as the
-/// `error` query value the sign-up page reads, when it was.
-async fn redeem_or_reason(ctx: &AuthCtx, code: &str, user_id: &str) -> Option<&'static str> {
-    let hash = crate::session::invite_code_hash(code);
-    let now = now_secs();
-    if ctx
-        .users
-        .redeem_signup_invite(&hash, user_id, now)
-        .await
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let invite = ctx.users.get_signup_invite(&hash).await.ok().flatten();
-    Some(
-        match invite.map(|i| crate::signup::InviteStatus::of(&i, now)) {
-            None => "invite_invalid",
-            Some(crate::signup::InviteStatus::Used) => "invite_used",
-            Some(crate::signup::InviteStatus::Expired) => "invite_expired",
-            Some(crate::signup::InviteStatus::Revoked) => "invite_revoked",
-            Some(_) => "invite_invalid",
-        },
-    )
-}
-
-fn invite_required_response(return_to: Option<&str>, reason: &str) -> Response {
-    let reference = crate::error::log_refusal("upstream sign-in", reason);
-    match return_to {
-        Some(target) => {
-            let target = with_error_param(target, reason);
-            let target = with_query_param(&target, "error_reference", &reference);
-            Redirect::to(&target).into_response()
-        }
-        None => error_html(
-            StatusCode::FORBIDDEN,
-            &format!(
-                "A valid invite code is required to create a new account. Reference: {reference}"
-            ),
-        ),
     }
 }
 
@@ -1868,7 +1487,7 @@ fn err_body(code: &str, desc: Option<String>) -> TokenErrorBody {
 /// Render a plain-text error page with the given status. Used for the
 /// non-redirect-safe authorize errors (bad client_id, bad redirect_uri).
 pub(crate) fn error_html(status: StatusCode, message: &str) -> Response {
-    use super::mcp::pages::{Icon, Tone, document, respond, status_card};
+    use super::pages::{Icon, Tone, document, respond, status_card};
     let (title, tone, icon) = match status {
         StatusCode::FORBIDDEN => ("Access denied", Tone::Red, Icon::Cross),
         StatusCode::UNAUTHORIZED => ("Sign-in required", Tone::Neutral, Icon::Lock),
@@ -2109,31 +1728,19 @@ mod tests {
     #[test]
     fn validate_return_to_accepts_allowlisted_origin() {
         let u = return_to_issuer();
-        let allowed = vec!["https://agentid.example".to_string()];
-        let target = "https://agentid.example/auth/done".to_string();
+        let allowed = vec!["https://app.example".to_string()];
+        let target = "https://app.example/auth/done".to_string();
         assert_eq!(
             validate_return_to(Some(target.clone()), &u, &allowed),
             Some(target)
         );
         assert_eq!(
             validate_return_to(
-                Some("https://agentid.example.evil.com/auth/done".to_string()),
+                Some("https://app.example.evil.com/auth/done".to_string()),
                 &u,
                 &allowed
             ),
             None
-        );
-    }
-
-    #[test]
-    fn with_error_param_appends_query() {
-        assert_eq!(
-            with_error_param("https://agentid.example/auth/signup", "invite_required"),
-            "https://agentid.example/auth/signup?error=invite_required"
-        );
-        assert_eq!(
-            with_error_param("https://agentid.example/auth/signup?x=1", "invite_required"),
-            "https://agentid.example/auth/signup?x=1&error=invite_required"
         );
     }
 

@@ -99,7 +99,6 @@ mod tests {
             email_verified: true,
             display_name: Some("Alice".to_string()),
             created_at: 0.0,
-            did_slug: None,
         }
     }
 
@@ -159,11 +158,11 @@ mod tests {
         let mut claims = ProviderAccessTokenClaims {
             claims: AccessTokenClaims {
                 sub: "u".into(),
-                aud: "agentkit-pages".into(),
+                aud: "example-app".into(),
                 exp: 0,
                 iat: 0,
                 scope: "openid email".into(),
-                client_id: "agentkit-pages".into(),
+                client_id: "example-app".into(),
                 sid: "s".into(),
             },
             token_use: "access".into(),

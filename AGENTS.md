@@ -469,6 +469,13 @@ Use moon/mise tasks for Lua suites. The assay-engine Lua client smoke suite is `
 lifecycle; prefer Assay Lua plus `process.spawn`, `process.wait`, `http`, and `fs` so the test
 harness exercises the runtime it is validating.
 
+### Engine authentication
+
+Use `assay.engine.auth` for sign-in, sessions and Zanzibar checks. Applications define the
+namespaces, roles and membership rules. Keep application-specific identity routes, consent and
+migrations in the host. See [auth compatibility](docs/engine-store-migration.md#auth-compatibility)
+before upgrading an existing store to engine 0.11.
+
 ### `http.serve` Response Shapes
 
 Route handlers return a table. Three shapes are supported:

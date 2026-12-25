@@ -108,7 +108,7 @@ pub fn parse_cidr(raw: &str) -> Option<(IpAddr, u8)> {
     (len <= max).then_some((ip, len))
 }
 
-pub(crate) fn cidr_contains(cidr: &str, ip: IpAddr) -> bool {
+pub fn cidr_contains(cidr: &str, ip: IpAddr) -> bool {
     let Some((net, len)) = parse_cidr(cidr) else {
         return false;
     };

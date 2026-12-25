@@ -11,80 +11,21 @@
 //! already been migrated by [`crate::schema`]. Engine boot runs the
 //! migration before constructing the stores.
 
-/// A new user's founder row in its own tenant, inside the user insert.
-macro_rules! insert_founder {
-    ($tx:expr, $user:expr, $conv:expr) => {
-        crate::authz::membership::write_membership!(
-            $tx,
-            $conv,
-            &$user.id,
-            &$user.id,
-            Some("owner"),
-            $user.created_at
-        )
-    };
-}
-
-/// The rows of a deleted user's own tenant that name no agent.
-macro_rules! delete_founder_tenant {
-    ($tx:expr, $id:expr, $conv:expr) => {
-        sqlx::query(&$conv(
-            "DELETE FROM auth.agent_blueprints WHERE tenant_id = ?",
-        ))
-        .bind($id)
-        .execute(&mut *$tx)
-        .await
-        .context("auth.users delete tenant")?;
-        crate::authz::membership::write_membership!($tx, $conv, $id, $id, None, 0.0);
-    };
-}
-
-mod identity;
-pub use identity::{configure_did_host, did_host, is_legacy_did, try_did_host};
-pub mod lifecycle;
-pub mod schema_v33;
 pub mod types;
 
-#[cfg(feature = "backend-postgres")]
-pub mod postgres;
-#[cfg(feature = "backend-postgres")]
-mod postgres_lifecycle;
-#[cfg(feature = "backend-sqlite")]
-pub mod sqlite;
-#[cfg(feature = "backend-sqlite")]
-mod sqlite_lifecycle;
-
-pub use lifecycle::{
-    AgentEvent, AgentKey, AgentLifecycleStore, AgentProfile, ModelBackend, STATUS_REMOVED,
-    ServiceEndpoint,
-};
 pub mod claim;
 pub(crate) mod epoch;
+#[cfg(feature = "backend-postgres")]
+pub mod postgres;
+#[cfg(feature = "backend-sqlite")]
+pub mod sqlite;
 pub use claim::ClaimOutcome;
 pub use types::*;
 
-/// Rewrite `?` placeholders to Postgres `$n`, so one SQL body serves both
-/// backends.
 #[cfg(feature = "backend-postgres")]
-pub(crate) fn numbered(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 8);
-    let mut n = 0;
-    for ch in sql.chars() {
-        if ch == '?' {
-            n += 1;
-            out.push('$');
-            out.push_str(&n.to_string());
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-#[cfg(feature = "backend-postgres")]
-pub use postgres::{PostgresAgentIdentityStore, PostgresSessionStore, PostgresUserStore};
+pub use postgres::{PostgresSessionStore, PostgresUserStore};
 #[cfg(feature = "backend-sqlite")]
-pub use sqlite::{SqliteAgentIdentityStore, SqliteSessionStore, SqliteUserStore};
+pub use sqlite::{SqliteSessionStore, SqliteUserStore};
 
 /// CRUD over `auth.users`, `auth.user_upstream`, `auth.passkeys`.
 ///
@@ -118,9 +59,6 @@ pub trait UserStore: Send + Sync + 'static {
     /// `ON DELETE CASCADE` foreign keys handle the dependents
     /// (`auth.passkeys`, `auth.sessions`, `auth.user_upstream`).
     async fn delete_user(&self, id: &str) -> anyhow::Result<bool>;
-    /// Display name of a tenant (Org); `None` until one is set.
-    async fn get_tenant_name(&self, tenant_id: &str) -> anyhow::Result<Option<String>>;
-    async fn set_tenant_name(&self, tenant_id: &str, name: &str) -> anyhow::Result<()>;
 
     // Password credentials — stored as Argon2id PHC strings on `auth.users`.
     async fn set_password_hash(&self, user_id: &str, hash: &str) -> anyhow::Result<()>;
@@ -210,49 +148,6 @@ pub trait UserStore: Send + Sync + 'static {
     /// Admin: list every (provider, subject) link for a user. Used by
     /// the dashboard's user-detail pane to show federated identities.
     async fn list_upstream_for_user(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>>;
-
-    // Sign-up invites — `auth.signup_invites`. Codes are stored hashed
-    // (SHA-256 hex); redemption is atomic and single-use.
-    async fn create_signup_invite(&self, invite: &SignupInvite) -> anyhow::Result<()>;
-    /// Atomically redeem an invite for `user_id` at `now` (epoch secs).
-    /// Returns `Ok(true)` iff the invite existed, was unused, and was
-    /// unexpired — and is now marked used by `user_id`.
-    async fn redeem_signup_invite(
-        &self,
-        code_hash: &str,
-        user_id: &str,
-        now: f64,
-    ) -> anyhow::Result<bool>;
-    /// Admin: every invite, newest first.
-    async fn list_signup_invites(&self) -> anyhow::Result<Vec<SignupInvite>>;
-    /// Insert a tenant-minted invite only while the tenant holds fewer than
-    /// `limit` live codes (unused and unexpired, or used; revoked and lapsed
-    /// codes free their slot). `Ok(false)` when the quota is full.
-    async fn create_signup_invite_within_quota(
-        &self,
-        invite: &SignupInvite,
-        limit: i64,
-    ) -> anyhow::Result<bool>;
-    async fn get_signup_invite(&self, code_hash: &str) -> anyhow::Result<Option<SignupInvite>>;
-    /// A tenant's own invites, newest first.
-    async fn list_signup_invites_for_tenant(
-        &self,
-        tenant_id: &str,
-    ) -> anyhow::Result<Vec<SignupInvite>>;
-    /// Revoke a tenant's own unused, unrevoked invite.
-    async fn revoke_signup_invite(
-        &self,
-        tenant_id: &str,
-        code_hash: &str,
-        now: f64,
-    ) -> anyhow::Result<bool>;
-    /// Record the address a tenant's own unused, unrevoked invite was mailed to.
-    async fn mark_signup_invite_sent(
-        &self,
-        tenant_id: &str,
-        code_hash: &str,
-        email: &str,
-    ) -> anyhow::Result<bool>;
 }
 
 /// CRUD over `auth.sessions`. The session manager
@@ -287,111 +182,4 @@ pub trait SessionStore: Send + Sync + 'static {
 
     /// Admin: total session count (optionally filtered by user).
     async fn count_all(&self, user_filter: Option<&str>) -> anyhow::Result<i64>;
-}
-
-/// Tenant-scoped blueprints and instances. Reads return `None` for
-/// rows owned by someone else — no cross-tenant existence leak.
-#[derive(Debug)]
-pub enum ProfileReadError {
-    Sealed,
-    Backend(anyhow::Error),
-}
-
-/// Reads an instance's vault profile item for recovery bundles.
-/// An `Ok(None)` means the instance has not synced a profile yet.
-#[async_trait::async_trait]
-pub trait RecoveryProfileReader: Send + Sync + 'static {
-    async fn read_profile(
-        &self,
-        realm: &str,
-        instance_id: &str,
-    ) -> Result<Option<String>, ProfileReadError>;
-}
-
-#[async_trait::async_trait]
-pub trait AgentIdentityStore: AgentLifecycleStore + Send + Sync + 'static {
-    async fn create_blueprint(&self, blueprint: &Blueprint) -> anyhow::Result<()>;
-    async fn get_blueprint(&self, tenant_id: &str, id: &str) -> anyhow::Result<Option<Blueprint>>;
-    async fn list_blueprints(&self, tenant_id: &str) -> anyhow::Result<Vec<Blueprint>>;
-    async fn create_instance(&self, instance: &AgentInstance) -> anyhow::Result<()>;
-    /// [`Self::create_instance`] while the enroller's `auth_epoch` is still
-    /// `epoch`; `Ok(false)` when a takeover moved it.
-    async fn create_instance_at_epoch(
-        &self,
-        instance: &AgentInstance,
-        epoch: i64,
-    ) -> anyhow::Result<bool> {
-        let _ = (instance, epoch);
-        anyhow::bail!("this agent identity store has no auth epoch")
-    }
-    async fn get_instance(
-        &self,
-        tenant_id: &str,
-        id: &str,
-    ) -> anyhow::Result<Option<AgentInstance>>;
-    /// Lookup by DID alone (the DID embeds tenant + slug, so it is
-    /// globally unique). Used by the machine-token exchange, where
-    /// the caller proves possession of the instance key and there is
-    /// no tenant session to scope by.
-    async fn get_instance_by_did(&self, did: &str) -> anyhow::Result<Option<AgentInstance>>;
-    /// Lookup by (tenant, slug) for the public DID publisher. The
-    /// slug is unique per tenant, so this resolves a DID document
-    /// without any caller authentication.
-    async fn get_instance_by_slug(
-        &self,
-        tenant_id: &str,
-        slug: &str,
-    ) -> anyhow::Result<Option<AgentInstance>>;
-    /// Rotate the instance key and/or flip its status, tenant-scoped.
-    /// `None` leaves that column unchanged. A new key, recorded as added by
-    /// the `adder` user, revokes every active key in `auth.agent_keys`,
-    /// becomes the only one and makes the adder the enroller. Returns false when no row matched (unknown id,
-    /// another tenant's instance, a new key for an agent that is not
-    /// client-custodied, or an adder whose `auth_epoch` is no longer the
-    /// one given).
-    async fn update_instance(
-        &self,
-        tenant_id: &str,
-        id: &str,
-        public_key: Option<&str>,
-        status: Option<&str>,
-        adder: Option<(&str, i64)>,
-    ) -> anyhow::Result<bool>;
-    async fn list_instances(
-        &self,
-        tenant_id: &str,
-        blueprint_id: Option<&str>,
-    ) -> anyhow::Result<Vec<AgentInstance>>;
-    /// Store the instance-signed agent card statement and signature,
-    /// tenant-scoped. Returns false when no row matched. Key rotation
-    /// through `update_instance` clears both columns.
-    async fn set_card_signature(
-        &self,
-        tenant_id: &str,
-        id: &str,
-        signature: &str,
-        statement: &str,
-    ) -> anyhow::Result<bool>;
-    async fn create_subscription(&self, subscription: &Subscription) -> anyhow::Result<()>;
-    async fn get_subscription(
-        &self,
-        subscriber_tenant_id: &str,
-        id: &str,
-    ) -> anyhow::Result<Option<Subscription>>;
-    async fn list_subscriptions(
-        &self,
-        subscriber_tenant_id: &str,
-    ) -> anyhow::Result<Vec<Subscription>>;
-    async fn list_subscriptions_for_service(
-        &self,
-        service_did: &str,
-        subscriber_tenant_id: Option<&str>,
-    ) -> anyhow::Result<Vec<Subscription>>;
-    async fn set_subscription_status(
-        &self,
-        subscriber_tenant_id: &str,
-        id: &str,
-        status: &str,
-        updated_at: f64,
-    ) -> anyhow::Result<bool>;
 }

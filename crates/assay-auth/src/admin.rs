@@ -40,12 +40,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::ctx::AuthCtx;
-use crate::session::invite_code_hash;
 use crate::state::AdminApiKeys;
-use crate::store::{SignupInvite, User};
+use crate::store::User;
 
 /// Build the cross-cutting admin router. Generic over a parent state
 /// `S` from which `AuthCtx` and [`AdminApiKeys`] can be extracted via
@@ -93,10 +92,6 @@ where
         .route("/admin/zanzibar/check", post(zanzibar_check_handler))
         .route("/admin/zanzibar/expand", post(zanzibar_expand_handler))
         .route("/admin/audit", get(audit_list))
-        .route(
-            "/admin/signup-invites",
-            get(list_signup_invites).post(mint_signup_invite),
-        )
 }
 
 /// Admin-bearer-only gate shared by every admin handler. Per the
@@ -197,7 +192,6 @@ async fn create_user_handler(
         email_verified: body.email_verified,
         display_name: body.display_name,
         created_at: now_secs(),
-        did_slug: None,
     };
     if let Err(e) = ctx.users.create_user(&user).await {
         return server_error(&format!("create user: {e}"));
@@ -220,78 +214,7 @@ async fn create_user_handler(
             return svc_unavailable("auth-password feature not compiled in");
         }
     }
-    crate::admin_audit::record(&ctx, &headers, std::slice::from_ref(&id), "admin", "admin.user.create", &format!("user:{id}"), Value::Null,
-        json!({ "display_name": user.display_name, "email_verified": user.email_verified, "password_set": body.password.is_some() })).await;
     (StatusCode::CREATED, Json(user)).into_response()
-}
-
-#[derive(Deserialize)]
-pub struct MintSignupInviteBody {
-    /// Optional lifetime in seconds. `None` = never expires.
-    pub expires_in_secs: Option<f64>,
-}
-
-/// Mint a sign-up invite code. The plaintext is returned exactly once;
-/// only its SHA-256 hash is stored.
-async fn mint_signup_invite(
-    State(ctx): State<AuthCtx>,
-    State(keys): State<AdminApiKeys>,
-    headers: HeaderMap,
-    body: Option<Json<MintSignupInviteBody>>,
-) -> Response {
-    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
-        return *r;
-    }
-    let now = now_secs();
-    let expires_at = body
-        .and_then(|Json(b)| b.expires_in_secs)
-        .map(|secs| now + secs);
-    let code = crate::signup::new_invite_code();
-    let invite = SignupInvite {
-        code_hash: invite_code_hash(&code),
-        created_at: now,
-        expires_at,
-        used_by_user_id: None,
-        used_at: None,
-        created_by_tenant: None,
-        sent_to_email: None,
-        revoked_at: None,
-    };
-    if let Err(e) = ctx.users.create_signup_invite(&invite).await {
-        return server_error(&format!("create signup invite: {e}"));
-    }
-    crate::admin_audit::record(
-        &ctx,
-        &headers,
-        &[],
-        "admin",
-        "admin.signup_invite.mint",
-        "signup_invite",
-        Value::Null,
-        json!({ "expires_at": expires_at }),
-    )
-    .await;
-    (
-        StatusCode::CREATED,
-        Json(json!({ "invite_code": code, "expires_at": expires_at })),
-    )
-        .into_response()
-}
-
-/// List sign-up invites (metadata only — codes are stored hashed and
-/// cannot be recovered).
-async fn list_signup_invites(
-    State(ctx): State<AuthCtx>,
-    State(keys): State<AdminApiKeys>,
-    headers: HeaderMap,
-) -> Response {
-    if let Err(r) = require_admin(&headers, &ctx, &keys).await {
-        return *r;
-    }
-    match ctx.users.list_signup_invites().await {
-        Ok(rows) => Json(rows).into_response(),
-        Err(e) => server_error(&format!("list signup invites: {e}")),
-    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -399,15 +322,6 @@ async fn update_user_handler(
         }
         Err(e) => return server_error(&format!("get user: {e}")),
     };
-    let before = json!({ "email_verified": user.email_verified });
-    let email_changed = body
-        .email
-        .as_ref()
-        .is_some_and(|e| user.email.as_ref() != Some(e));
-    let name_changed = body
-        .display_name
-        .as_ref()
-        .is_some_and(|n| user.display_name.as_ref() != Some(n));
     if let Some(email) = body.email {
         user.email = Some(email);
     }
@@ -420,12 +334,6 @@ async fn update_user_handler(
     if let Err(e) = ctx.users.update_user(&user).await {
         return server_error(&format!("update user: {e}"));
     }
-    let changed: Vec<&str> = [("display_name", name_changed), ("email", email_changed)]
-        .into_iter()
-        .filter_map(|(field, yes)| yes.then_some(field))
-        .collect();
-    crate::admin_audit::record(&ctx, &headers, std::slice::from_ref(&id), "admin", "admin.user.update", &format!("user:{id}"), before,
-        json!({ "changed": changed, "email_verified": user.email_verified, "email_changed": email_changed })).await;
     (StatusCode::OK, Json(user)).into_response()
 }
 
@@ -439,20 +347,7 @@ async fn delete_user_handler(
         return *r;
     }
     match ctx.users.delete_user(&id).await {
-        Ok(true) => {
-            crate::admin_audit::record(
-                &ctx,
-                &headers,
-                std::slice::from_ref(&id),
-                "admin",
-                "admin.user.delete",
-                &format!("user:{id}"),
-                json!({ "exists": true }),
-                Value::Null,
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": "unknown user_id"})),
@@ -502,17 +397,6 @@ async fn password_reset_handler(
         if let Err(e) = ctx.users.set_password_hash(&id, &hash).await {
             return server_error(&format!("set password hash: {e}"));
         }
-        crate::admin_audit::record(
-            &ctx,
-            &headers,
-            std::slice::from_ref(&id),
-            "admin",
-            "admin.user.password_reset",
-            &format!("user:{id}"),
-            Value::Null,
-            json!({ "password_set": true }),
-        )
-        .await;
         StatusCode::NO_CONTENT.into_response()
     }
     #[cfg(not(feature = "auth-password"))]
@@ -586,33 +470,8 @@ async fn revoke_session(
     if let Err(r) = require_admin(&headers, &ctx, &keys).await {
         return *r;
     }
-    let owner_id = ctx
-        .sessions
-        .get(&id)
-        .await
-        .ok()
-        .flatten()
-        .map(|s| s.user_id);
     match ctx.sessions.delete(&id).await {
-        Ok(true) => {
-            let tenants: Vec<String> = owner_id
-                .iter()
-                .filter(|u| !u.starts_with("did:"))
-                .cloned()
-                .collect();
-            crate::admin_audit::record(
-                &ctx,
-                &headers,
-                &tenants,
-                "admin",
-                "admin.session.revoke",
-                "session",
-                json!({ "sessions": 1 }),
-                json!({ "sessions": 0 }),
-            )
-            .await;
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": "unknown session_id"})),
@@ -637,20 +496,7 @@ async fn revoke_sessions_for_user(
         return *r;
     }
     match ctx.sessions.delete_for_user(&user_id).await {
-        Ok(n) => {
-            crate::admin_audit::record(
-                &ctx,
-                &headers,
-                std::slice::from_ref(&user_id),
-                "admin",
-                "admin.session.revoke_all",
-                &format!("user:{user_id}"),
-                json!({ "sessions": n }),
-                json!({ "sessions": 0 }),
-            )
-            .await;
-            (StatusCode::OK, Json(RevokeAllResponse { revoked: n })).into_response()
-        }
+        Ok(n) => (StatusCode::OK, Json(RevokeAllResponse { revoked: n })).into_response(),
         Err(e) => server_error(&format!("revoke for user: {e}")),
     }
 }
@@ -784,26 +630,12 @@ async fn zanzibar_define_namespace(
         let Some(store) = ctx.zanzibar.as_ref() else {
             return svc_unavailable("zanzibar not enabled");
         };
-        let before = store.get_namespace(&schema.name).await.ok().flatten();
         return match store.define_namespace(&schema).await {
-            Ok(()) => {
-                crate::admin_audit::record(
-                    &ctx,
-                    &headers,
-                    &[],
-                    "grant",
-                    "admin.namespace.define",
-                    &schema.name,
-                    serde_json::to_value(&before).unwrap_or(Value::Null),
-                    serde_json::to_value(&schema).unwrap_or(Value::Null),
-                )
-                .await;
-                (
-                    StatusCode::CREATED,
-                    Json(json!({"ok": true, "name": schema.name})),
-                )
-                    .into_response()
-            }
+            Ok(()) => (
+                StatusCode::CREATED,
+                Json(json!({"ok": true, "name": schema.name})),
+            )
+                .into_response(),
             Err(e) => server_error(&format!("define namespace: {e}")),
         };
     }
@@ -906,18 +738,7 @@ async fn zanzibar_write_tuple(
         };
         let tuple = body_to_tuple(body);
         return match store.write_tuple(&tuple).await {
-            Ok(()) => {
-                tuple_event(
-                    &ctx,
-                    &headers,
-                    "admin.tuple.write",
-                    &tuple,
-                    Value::Null,
-                    json!(tuple),
-                )
-                .await;
-                (StatusCode::CREATED, Json(json!({"ok": true}))).into_response()
-            }
+            Ok(()) => (StatusCode::CREATED, Json(json!({"ok": true}))).into_response(),
             Err(e) => server_error(&format!("write tuple: {e}")),
         };
     }
@@ -997,18 +818,7 @@ async fn zanzibar_delete_tuple(
         };
         let tuple = body_to_tuple(tuple_body);
         return match store.delete_tuple(&tuple).await {
-            Ok(true) => {
-                tuple_event(
-                    &ctx,
-                    &headers,
-                    "admin.tuple.delete",
-                    &tuple,
-                    json!(tuple),
-                    Value::Null,
-                )
-                .await;
-                StatusCode::NO_CONTENT.into_response()
-            }
+            Ok(true) => StatusCode::NO_CONTENT.into_response(),
             Ok(false) => (
                 StatusCode::NOT_FOUND,
                 Json(json!({"error": "tuple not found"})),
@@ -1200,28 +1010,6 @@ async fn audit_list(
 // =====================================================================
 
 #[cfg(feature = "auth-zanzibar")]
-#[cfg(feature = "auth-zanzibar")]
-async fn tuple_event(
-    ctx: &AuthCtx,
-    headers: &HeaderMap,
-    action: &str,
-    t: &crate::zanzibar::Tuple,
-    before: Value,
-    after: Value,
-) {
-    let tenants = crate::admin_audit::tuple_tenants(
-        &t.object_type,
-        &t.object_id,
-        &t.subject_type,
-        &t.subject_id,
-    );
-    let subject = format!("{}:{}#{}", t.object_type, t.object_id, t.relation);
-    crate::admin_audit::record(
-        ctx, headers, &tenants, "grant", action, &subject, before, after,
-    )
-    .await;
-}
-
 fn body_to_tuple(body: TupleBody) -> crate::zanzibar::Tuple {
     crate::zanzibar::Tuple {
         object_type: body.object_type,

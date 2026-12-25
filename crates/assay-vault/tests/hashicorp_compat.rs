@@ -128,7 +128,7 @@ async fn seeded_app() -> Router {
     kv.put("platform/immich/db", br#"{"password":"x"}"#, json!({}))
         .await
         .unwrap();
-    kv.put("apps/neutron", br#"{"token":"t"}"#, json!({}))
+    kv.put("apps/demo", br#"{"token":"t"}"#, json!({}))
         .await
         .unwrap();
     app_for(ctx, "secrets")

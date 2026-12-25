@@ -27,7 +27,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{FromRef, State};
 use axum::response::IntoResponse;
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use url::Url;
 
 use crate::ctx::AuthCtx;
@@ -43,10 +43,8 @@ pub mod handlers;
 pub mod introspect;
 pub mod issuer_validation;
 pub mod jwks;
-pub mod mcp;
-pub mod org_consent;
+pub mod pages;
 pub mod revoke;
-pub mod schema_v30;
 pub mod store;
 pub mod token;
 pub mod types;
@@ -110,18 +108,11 @@ pub struct OidcProviderConfig {
     /// gets by pre-populating `auth.users` via the admin API / the
     /// `/auth/users` sysops page.
     pub auto_provision: bool,
-    /// When `true` (with `auto_provision`), the federation callback may
-    /// create a new `auth.users` row only after redeeming a single-use
-    /// signup invite carried in the `assay_signup_invite` cookie (set by
-    /// `/oidc/upstream/{slug}/start?invite_code=...`). Existing linked
-    /// users are unaffected. Default `false` preserves open auto-provision.
-    pub upstream_signup_invite_required: bool,
     /// Extra absolute origins accepted for federation `return_to`
     /// redirects (e.g. the public product site that hosts the sign-in
     /// pages and calls this engine as a pure API backend). Same-origin
     /// and path-only targets are always accepted. Default empty.
     pub allowed_return_origins: Vec<String>,
-    pub mcp: Option<mcp::McpProvider>,
 }
 
 impl OidcProviderConfig {
@@ -162,9 +153,7 @@ impl OidcProviderConfig {
             // engine deployments set `false` via engine.toml for
             // invite-only posture.
             auto_provision: true,
-            upstream_signup_invite_required: false,
             allowed_return_origins: Vec::new(),
-            mcp: None,
         }
     }
 
@@ -176,11 +165,6 @@ impl OidcProviderConfig {
         self
     }
 
-    pub fn with_upstream_signup_invite_required(mut self, on: bool) -> Self {
-        self.upstream_signup_invite_required = on;
-        self
-    }
-
     pub fn with_allowed_return_origins(mut self, origins: Vec<String>) -> Self {
         self.allowed_return_origins = origins;
         self
@@ -188,11 +172,6 @@ impl OidcProviderConfig {
 
     /// Replace the JWKS source. Engine boot calls this with the
     /// active backend pool so `/jwks.json` reads the live row set.
-    pub fn with_mcp(mut self, mcp: mcp::McpProvider) -> Self {
-        self.mcp = Some(mcp);
-        self
-    }
-
     pub fn with_jwks_source(mut self, src: JwksSource) -> Self {
         self.jwks_source = src;
         self
@@ -292,7 +271,6 @@ where
         // without an admin key. Returns only slug + display_name +
         // icon_url; secrets and disabled rows are filtered server-side.
         .route("/upstreams", get(upstreams_public::list_public))
-        .merge(mcp::issuer_routes::<S>())
 }
 
 /// OIDC admin router — operator-only CRUD for OIDC clients and
@@ -320,10 +298,6 @@ where
         .route(
             "/admin/oidc/clients/{id}/rotate-secret",
             post(admin::rotate_client_secret),
-        )
-        .route(
-            "/admin/oidc/clients/{id}/service",
-            put(admin::set_client_service).delete(admin::clear_client_service),
         )
         .route(
             "/admin/oidc/upstream",
@@ -367,7 +341,7 @@ async fn consent_preview(State(ctx): State<AuthCtx>) -> impl IntoResponse {
         csrf_token: "csrf_preview",
         resume_token: "resume_preview",
     };
-    page.response(None, None, None)
+    page.response(None)
 }
 
 #[cfg(test)]

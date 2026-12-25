@@ -1,5 +1,8 @@
 # NeutronID Messages over MCP
 
+> **Historical API.** The standalone engine 0.11 no longer provides these application routes. Check
+> the [auth schema](engine-store-migration.md#auth-compatibility) before upgrading.
+
 The engine serves NeutronID Messages as a hosted MCP server (server name `agentid-messages`) at
 `POST /mcp`. Public URL `https://neutronid.ai/mcp`, which is also the OAuth resource identifier. An
 MCP client adds that URL, the owner signs in and approves an agent (see

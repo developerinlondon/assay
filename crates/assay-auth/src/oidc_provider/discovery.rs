@@ -22,7 +22,7 @@ pub fn build_discovery(issuer: &str) -> Value {
         "revocation_endpoint": format!("{issuer}/revoke"),
         "introspection_endpoint": format!("{issuer}/introspect"),
         "end_session_endpoint": format!("{issuer}/logout"),
-        "scopes_supported": ["openid", "email", "profile", "org", "offline_access"],
+        "scopes_supported": ["openid", "email", "profile", "offline_access"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "subject_types_supported": ["public"],
@@ -36,7 +36,6 @@ pub fn build_discovery(issuer: &str) -> Value {
         "authorization_response_iss_parameter_supported": true,
         "claims_supported": [
             "sub", "email", "email_verified", "name", "preferred_username", "sid",
-            "org", "org_role", "actor_did"
         ],
     })
 }
@@ -46,10 +45,7 @@ pub async fn discovery_handler(State(ctx): State<AuthCtx>) -> Json<Value> {
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return Json(build_discovery(""));
     };
-    let mut doc = build_discovery(&provider.issuer);
-    if let Some(mcp) = provider.mcp.as_ref() {
-        super::mcp::metadata::extend_metadata(&mut doc, &provider.issuer, mcp);
-    }
+    let doc = build_discovery(&provider.issuer);
     Json(doc)
 }
 
@@ -76,7 +72,7 @@ mod tests {
             doc["scopes_supported"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("org"))
+                .contains(&json!("openid"))
         );
         assert_eq!(doc["issuer"], "https://idp.example.com");
         assert_eq!(

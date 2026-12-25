@@ -71,55 +71,8 @@ pub const MODULE_NAME: &str = "auth";
 ///               V1 `CREATE TABLE` for fresh deployments.
 /// V8: adds `auth.passkey_ceremonies`, the server-side state of passkey
 ///               ceremonies between start and finish, keyed by nonce hash.
-/// V9: adds `auth.agent_blueprints` + `auth.agent_instances`.
-/// V10: unique index on `auth.agent_instances(did)` for DID lookup.
-/// V11: `skills_manifest` column on `auth.agent_blueprints`.
-/// V12: `card_signature` + `card_statement` columns on
-///      `auth.agent_instances` (instance-signed agent card).
-/// V13: `auth.subscriptions` (marketplace entitlement state).
-/// V14: `auth.signup_invites` (hashed, single-use sign-up invite codes).
-/// V15: `did_slug` column on `auth.users` (human DID slug, minted at creation).
-/// V16: MCP client registrations, device-authorization codes, and the
-///      `custody` column on `auth.agent_instances`.
-/// V17: `auth.agent_profiles`, `auth.agent_keys`, `auth.agent_reenrol_codes`,
-///      `auth.agent_identity_events`; each client-custody instance's key is
-///      copied into `auth.agent_keys` as `key-1`, and an instance whose
-///      `public_key` no active key matches loses its active keys (an older
-///      binary replaced the key). `approved` on `auth.subscriptions`.
-/// V18: `custody_transfer` on `auth.oidc_authorization_codes`: a custody
-///      transfer the owner approved, applied only when the code is redeemed.
-/// V19: tenant console tables (see [`crate::console::schema`]).
-/// V20: emails are lowercased and unique case-insensitively, and
-///      `trust_email` on `auth.upstream_providers`. Boot stops here if two
-///      accounts hold emails that differ only by case: merge them first.
-/// V21: `auth_epoch` on `auth.users`, bumped when an account is claimed so a
-///      login verified against the old credentials cannot mint a session.
-/// V22: see [`crate::console::schema_v22`].
-/// V23: `enrolled_by` on `auth.agent_instances`, `issued_by` on
-///      `auth.agent_reenrol_codes` and `added_by` on `auth.agent_keys`;
-///      existing rows stay NULL unless
-///      [`crate::agent_lifecycle::backfill`] attributes them, once, after
-///      the DDL.
-/// V24: permissions console tables (`perm_action_grants`, `perm_agent_details`,
-///      `perm_reports_to`, `perm_staged_changes`).
-/// V25: `created_by_tenant`, `sent_to_email` and `revoked_at` on
-///      `auth.signup_invites`, for codes an account mints, mails and revokes;
-///      `auth.tenants`, one row per Org (tenant) with its display name.
-/// V26: `claimed_by` and `claimed_at` on `auth.oidc_device_codes`, set when a
-///      signed-in owner opens a device code, so the console can list the
-///      requests waiting on that owner.
-/// V27: `auth.messaging_policy`, an Org's default for agent-to-agent
-///      messaging; no row means allow.
-/// V28: Orgs, see [`crate::console::orgs::schema`].
-/// V29: the Org screens, see [`crate::console::orgs::schema_v29`].
-/// V30: Org-bound authorizations, see [`crate::oidc_provider::schema_v30`].
-/// V31: upstream link details, see [`crate::console::signin::schema_v31`].
-/// V32: authz grants, see [`crate::authz::schema`].
-/// V33: DIDs move to the new domain, see [`crate::store::schema_v33`].
-/// V34: client-to-service links, see `oidc_provider::org_consent::services`.
-/// V35: engine contract for services — tenant revision counter and
-/// Org-to-service bindings, see [`crate::console::orgs::schema_v35`].
-pub const MIGRATION_VERSION: i32 = crate::console::orgs::schema_v35::PEG_CONTRACT_VERSION;
+/// V36 adds email uniqueness, account epochs, passkey usage and tuple expiry.
+pub const MIGRATION_VERSION: i32 = 36;
 
 /// Postgres DDL for the auth schema, version 1.
 ///
@@ -775,477 +728,6 @@ pub const SQLITE_DDL_V8: &[(&str, &str)] = &[
     ),
 ];
 
-pub const PG_DDL_V9: &str = r#"
-CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
-    id              TEXT PRIMARY KEY,
-    tenant_id        TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    display_name    TEXT NOT NULL,
-    harness         TEXT NOT NULL,
-    default_skills  JSONB NOT NULL DEFAULT '[]',
-    transport       TEXT NOT NULL,
-    grants          JSONB NOT NULL DEFAULT '[]',
-    policy          JSONB NOT NULL DEFAULT '{}',
-    skills_manifest JSONB NOT NULL DEFAULT '[]',
-    created_at      DOUBLE PRECISION NOT NULL,
-    updated_at      DOUBLE PRECISION NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_blueprints_tenant
-    ON auth.agent_blueprints (tenant_id, created_at);
-CREATE TABLE IF NOT EXISTS auth.agent_instances (
-    id             TEXT PRIMARY KEY,
-    blueprint_id   TEXT NOT NULL REFERENCES auth.agent_blueprints(id) ON DELETE CASCADE,
-    tenant_id       TEXT NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-    slug           TEXT NOT NULL,
-    display_name   TEXT NOT NULL,
-    did            TEXT NOT NULL,
-    public_key     TEXT NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'active',
-    card_signature TEXT,
-    card_statement TEXT,
-    created_at     DOUBLE PRECISION NOT NULL,
-    UNIQUE (tenant_id, slug)
-);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_tenant
-    ON auth.agent_instances (tenant_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_instances_blueprint
-    ON auth.agent_instances (blueprint_id);
-"#;
-
-pub const PG_DDL_V10: &str = r#"
-CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_agent_instances_did
-    ON auth.agent_instances (did);
-"#;
-
-pub const PG_DDL_V11: &str = r#"
-ALTER TABLE auth.agent_blueprints
-    ADD COLUMN IF NOT EXISTS skills_manifest JSONB NOT NULL DEFAULT '[]';
-"#;
-
-pub const SQLITE_DDL_V9: &[(&str, &str)] = &[
-    (
-        "agent_blueprints",
-        "CREATE TABLE IF NOT EXISTS auth.agent_blueprints (
-            id              TEXT PRIMARY KEY,
-            tenant_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            display_name    TEXT NOT NULL,
-            harness         TEXT NOT NULL,
-            default_skills  TEXT NOT NULL DEFAULT '[]',
-            transport       TEXT NOT NULL,
-            grants          TEXT NOT NULL DEFAULT '[]',
-            policy          TEXT NOT NULL DEFAULT '{}',
-            skills_manifest TEXT NOT NULL DEFAULT '[]',
-            created_at      REAL NOT NULL,
-            updated_at      REAL NOT NULL
-        )",
-    ),
-    (
-        "idx_agent_blueprints_tenant",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_blueprints_tenant \
-         ON agent_blueprints (tenant_id, created_at)",
-    ),
-    (
-        "agent_instances",
-        "CREATE TABLE IF NOT EXISTS auth.agent_instances (
-            id             TEXT PRIMARY KEY,
-            blueprint_id   TEXT NOT NULL REFERENCES agent_blueprints(id) ON DELETE CASCADE,
-            tenant_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            slug           TEXT NOT NULL,
-            display_name   TEXT NOT NULL,
-            did            TEXT NOT NULL,
-            public_key     TEXT NOT NULL,
-            status         TEXT NOT NULL DEFAULT 'active',
-            card_signature TEXT,
-            card_statement TEXT,
-            created_at     REAL NOT NULL,
-            UNIQUE (tenant_id, slug)
-        )",
-    ),
-    (
-        "idx_agent_instances_tenant",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_tenant \
-         ON agent_instances (tenant_id, created_at)",
-    ),
-    (
-        "idx_agent_instances_blueprint",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_blueprint \
-         ON agent_instances (blueprint_id)",
-    ),
-];
-
-pub const SQLITE_DDL_V11: &[(&str, &str)] = &[(
-    "agent_blueprints_skills_manifest",
-    "ALTER TABLE auth.agent_blueprints \
-     ADD COLUMN skills_manifest TEXT NOT NULL DEFAULT '[]'",
-)];
-
-pub const SQLITE_DDL_V10: &[(&str, &str)] = &[(
-    "idx_agent_instances_did",
-    "CREATE UNIQUE INDEX IF NOT EXISTS auth.idx_auth_agent_instances_did \
-     ON agent_instances (did)",
-)];
-
-pub const PG_DDL_V12: &str = r#"
-ALTER TABLE auth.agent_instances
-    ADD COLUMN IF NOT EXISTS card_signature TEXT,
-    ADD COLUMN IF NOT EXISTS card_statement TEXT;
-"#;
-
-pub const SQLITE_DDL_V12: &[(&str, &str)] = &[
-    (
-        "agent_instances_card_signature",
-        "ALTER TABLE auth.agent_instances ADD COLUMN card_signature TEXT",
-    ),
-    (
-        "agent_instances_card_statement",
-        "ALTER TABLE auth.agent_instances ADD COLUMN card_statement TEXT",
-    ),
-];
-
-pub const PG_DDL_V13: &str = r#"
-CREATE TABLE IF NOT EXISTS auth.subscriptions (
-    id                   TEXT PRIMARY KEY,
-    subscriber_tenant_id TEXT NOT NULL,
-    service_tenant_id    TEXT NOT NULL,
-    service_slug         TEXT NOT NULL,
-    service_did          TEXT NOT NULL,
-    plan                 TEXT NOT NULL,
-    limits               JSONB NOT NULL DEFAULT '{}'::jsonb,
-    status               TEXT NOT NULL DEFAULT 'active',
-    billing_ref          TEXT,
-    created_at           DOUBLE PRECISION NOT NULL,
-    updated_at           DOUBLE PRECISION NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_subscriptions_subscriber
-    ON auth.subscriptions (subscriber_tenant_id);
-CREATE INDEX IF NOT EXISTS idx_auth_subscriptions_service
-    ON auth.subscriptions (service_did);
-"#;
-
-pub const PG_DDL_V14: &str = r#"
-CREATE TABLE IF NOT EXISTS auth.signup_invites (
-    code_hash       TEXT PRIMARY KEY,
-    created_at      DOUBLE PRECISION NOT NULL,
-    expires_at      DOUBLE PRECISION,
-    used_by_user_id TEXT,
-    used_at         DOUBLE PRECISION
-);
-"#;
-
-pub const SQLITE_DDL_V14: &[(&str, &str)] = &[(
-    "signup_invites",
-    "CREATE TABLE IF NOT EXISTS auth.signup_invites (
-        code_hash       TEXT PRIMARY KEY,
-        created_at      REAL NOT NULL,
-        expires_at      REAL,
-        used_by_user_id TEXT,
-        used_at         REAL
-    )",
-)];
-
-pub const PG_DDL_V15: &str = r#"
-ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS did_slug TEXT;
-"#;
-
-pub const SQLITE_DDL_V15: &[(&str, &str)] = &[(
-    "users_did_slug",
-    "ALTER TABLE auth.users ADD COLUMN did_slug TEXT",
-)];
-
-pub const PG_DDL_V16: &str = r#"
-CREATE TABLE IF NOT EXISTS auth.oidc_client_registrations (
-    client_id    TEXT PRIMARY KEY,
-    kind         TEXT NOT NULL,
-    created_at   DOUBLE PRECISION NOT NULL,
-    last_used_at DOUBLE PRECISION NOT NULL,
-    expires_at   DOUBLE PRECISION NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_oidc_client_registrations_expires
-    ON auth.oidc_client_registrations (expires_at);
-CREATE INDEX IF NOT EXISTS idx_auth_oidc_client_registrations_last_used
-    ON auth.oidc_client_registrations (kind, last_used_at);
-CREATE TABLE IF NOT EXISTS auth.oidc_device_codes (
-    device_code_hash TEXT PRIMARY KEY,
-    user_code        TEXT NOT NULL UNIQUE,
-    client_id        TEXT NOT NULL,
-    scopes           TEXT NOT NULL,
-    status           TEXT NOT NULL,
-    subject          TEXT,
-    interval_secs    BIGINT NOT NULL,
-    last_poll_at     DOUBLE PRECISION NOT NULL,
-    created_at       DOUBLE PRECISION NOT NULL,
-    expires_at       DOUBLE PRECISION NOT NULL
-);
-ALTER TABLE auth.agent_instances ADD COLUMN IF NOT EXISTS custody TEXT NOT NULL DEFAULT 'client';
-"#;
-
-pub const SQLITE_DDL_V16: &[(&str, &str)] = &[
-    (
-        "oidc_client_registrations",
-        "CREATE TABLE IF NOT EXISTS auth.oidc_client_registrations (
-        client_id    TEXT PRIMARY KEY,
-        kind         TEXT NOT NULL,
-        created_at   REAL NOT NULL,
-        last_used_at REAL NOT NULL,
-        expires_at   REAL NOT NULL
-    )",
-    ),
-    (
-        "idx_oidc_client_registrations_expires",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_oidc_client_registrations_expires \
-         ON oidc_client_registrations (expires_at)",
-    ),
-    (
-        "idx_oidc_client_registrations_last_used",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_oidc_client_registrations_last_used \
-         ON oidc_client_registrations (kind, last_used_at)",
-    ),
-    (
-        "oidc_device_codes",
-        "CREATE TABLE IF NOT EXISTS auth.oidc_device_codes (
-        device_code_hash TEXT PRIMARY KEY,
-        user_code        TEXT NOT NULL UNIQUE,
-        client_id        TEXT NOT NULL,
-        scopes           TEXT NOT NULL,
-        status           TEXT NOT NULL,
-        subject          TEXT,
-        interval_secs    INTEGER NOT NULL,
-        last_poll_at     REAL NOT NULL,
-        created_at       REAL NOT NULL,
-        expires_at       REAL NOT NULL
-    )",
-    ),
-];
-
-pub const SQLITE_DDL_V16_COLUMNS: &[(&str, &str)] = &[(
-    "agent_instances_custody",
-    "ALTER TABLE auth.agent_instances ADD COLUMN custody TEXT NOT NULL DEFAULT 'client'",
-)];
-
-pub const PG_DDL_V17: &str = r#"
-CREATE TABLE IF NOT EXISTS auth.agent_profiles (
-    instance_id       TEXT PRIMARY KEY REFERENCES auth.agent_instances(id) ON DELETE CASCADE,
-    tenant_id         TEXT NOT NULL,
-    runtime           TEXT,
-    transport         TEXT,
-    description       TEXT,
-    kind              TEXT,
-    model_backends    JSONB NOT NULL DEFAULT '[]',
-    service_endpoints JSONB NOT NULL DEFAULT '[]',
-    updated_at        DOUBLE PRECISION NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_profiles_tenant
-    ON auth.agent_profiles (tenant_id);
-CREATE TABLE IF NOT EXISTS auth.agent_keys (
-    instance_id TEXT NOT NULL REFERENCES auth.agent_instances(id) ON DELETE CASCADE,
-    key_id      TEXT NOT NULL,
-    tenant_id   TEXT NOT NULL,
-    public_key  TEXT NOT NULL,
-    runtime     TEXT,
-    status      TEXT NOT NULL,
-    created_at  DOUBLE PRECISION NOT NULL,
-    revoked_at  DOUBLE PRECISION,
-    PRIMARY KEY (instance_id, key_id)
-);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_keys_tenant
-    ON auth.agent_keys (tenant_id);
-CREATE TABLE IF NOT EXISTS auth.agent_reenrol_codes (
-    code_hash          TEXT PRIMARY KEY,
-    instance_id        TEXT NOT NULL REFERENCES auth.agent_instances(id) ON DELETE CASCADE,
-    tenant_id          TEXT NOT NULL,
-    runtime            TEXT,
-    keep_existing_keys BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at         DOUBLE PRECISION NOT NULL,
-    expires_at         DOUBLE PRECISION NOT NULL,
-    used_at            DOUBLE PRECISION
-);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_reenrol_codes_instance
-    ON auth.agent_reenrol_codes (instance_id);
-CREATE TABLE IF NOT EXISTS auth.agent_identity_events (
-    id          TEXT PRIMARY KEY,
-    tenant_id   TEXT NOT NULL,
-    instance_id TEXT NOT NULL,
-    did         TEXT NOT NULL,
-    event       TEXT NOT NULL,
-    actor       TEXT NOT NULL,
-    detail      JSONB NOT NULL DEFAULT '{}',
-    created_at  DOUBLE PRECISION NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_agent_identity_events_instance
-    ON auth.agent_identity_events (tenant_id, instance_id, created_at);
-INSERT INTO auth.agent_keys
-    (instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at)
-SELECT i.id, 'key-1', i.tenant_id, i.public_key, NULL, 'active', i.created_at, NULL
-FROM auth.agent_instances i
-WHERE i.custody = 'client'
-  AND NOT EXISTS (SELECT 1 FROM auth.agent_keys k WHERE k.instance_id = i.id);
-UPDATE auth.agent_keys SET status = 'revoked', revoked_at = EXTRACT(EPOCH FROM now())::double precision
-WHERE status = 'active' AND instance_id IN (
-    SELECT i.id FROM auth.agent_instances i
-    WHERE NOT EXISTS (
-        SELECT 1 FROM auth.agent_keys k
-        WHERE k.instance_id = i.id AND k.status = 'active' AND k.public_key = i.public_key));
-ALTER TABLE auth.subscriptions ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT FALSE;
-"#;
-
-pub const SQLITE_DDL_V17: &[(&str, &str)] = &[
-    (
-        "agent_profiles",
-        "CREATE TABLE IF NOT EXISTS auth.agent_profiles (
-        instance_id       TEXT PRIMARY KEY REFERENCES agent_instances(id) ON DELETE CASCADE,
-        tenant_id         TEXT NOT NULL,
-        runtime           TEXT,
-        transport         TEXT,
-        description       TEXT,
-        kind              TEXT,
-        model_backends    TEXT NOT NULL DEFAULT '[]',
-        service_endpoints TEXT NOT NULL DEFAULT '[]',
-        updated_at        REAL NOT NULL
-    )",
-    ),
-    (
-        "idx_agent_profiles_tenant",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_profiles_tenant \
-         ON agent_profiles (tenant_id)",
-    ),
-    (
-        "agent_keys",
-        "CREATE TABLE IF NOT EXISTS auth.agent_keys (
-        instance_id TEXT NOT NULL REFERENCES agent_instances(id) ON DELETE CASCADE,
-        key_id      TEXT NOT NULL,
-        tenant_id   TEXT NOT NULL,
-        public_key  TEXT NOT NULL,
-        runtime     TEXT,
-        status      TEXT NOT NULL,
-        created_at  REAL NOT NULL,
-        revoked_at  REAL,
-        PRIMARY KEY (instance_id, key_id)
-    )",
-    ),
-    (
-        "idx_agent_keys_tenant",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_keys_tenant \
-         ON agent_keys (tenant_id)",
-    ),
-    (
-        "agent_reenrol_codes",
-        "CREATE TABLE IF NOT EXISTS auth.agent_reenrol_codes (
-        code_hash          TEXT PRIMARY KEY,
-        instance_id        TEXT NOT NULL REFERENCES agent_instances(id) ON DELETE CASCADE,
-        tenant_id          TEXT NOT NULL,
-        runtime            TEXT,
-        keep_existing_keys INTEGER NOT NULL DEFAULT 0,
-        created_at         REAL NOT NULL,
-        expires_at         REAL NOT NULL,
-        used_at            REAL
-    )",
-    ),
-    (
-        "idx_agent_reenrol_codes_instance",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_reenrol_codes_instance \
-         ON agent_reenrol_codes (instance_id)",
-    ),
-    (
-        "agent_identity_events",
-        "CREATE TABLE IF NOT EXISTS auth.agent_identity_events (
-        id          TEXT PRIMARY KEY,
-        tenant_id   TEXT NOT NULL,
-        instance_id TEXT NOT NULL,
-        did         TEXT NOT NULL,
-        event       TEXT NOT NULL,
-        actor       TEXT NOT NULL,
-        detail      TEXT NOT NULL DEFAULT '{}',
-        created_at  REAL NOT NULL
-    )",
-    ),
-    (
-        "idx_agent_identity_events_instance",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_agent_identity_events_instance \
-         ON agent_identity_events (tenant_id, instance_id, created_at)",
-    ),
-    (
-        "agent_keys_backfill",
-        "INSERT INTO auth.agent_keys
-            (instance_id, key_id, tenant_id, public_key, runtime, status, created_at, revoked_at)
-         SELECT i.id, 'key-1', i.tenant_id, i.public_key, NULL, 'active', i.created_at, NULL
-         FROM auth.agent_instances i
-         WHERE i.custody = 'client'
-           AND NOT EXISTS (SELECT 1 FROM auth.agent_keys k WHERE k.instance_id = i.id)",
-    ),
-    (
-        "agent_keys_mirror_mismatch",
-        "UPDATE auth.agent_keys SET status = 'revoked',
-             revoked_at = (julianday('now') - 2440587.5) * 86400.0
-         WHERE status = 'active' AND instance_id IN (
-             SELECT i.id FROM auth.agent_instances i
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM auth.agent_keys k
-                 WHERE k.instance_id = i.id AND k.status = 'active'
-                   AND k.public_key = i.public_key))",
-    ),
-];
-
-pub const PG_DDL_V23_ENROLLED_BY: &str = "ALTER TABLE auth.agent_instances \
-     ADD COLUMN IF NOT EXISTS enrolled_by TEXT; \
-     ALTER TABLE auth.agent_reenrol_codes ADD COLUMN IF NOT EXISTS issued_by TEXT; \
-     ALTER TABLE auth.agent_keys ADD COLUMN IF NOT EXISTS added_by TEXT;";
-
-pub const SQLITE_DDL_V23_ENROLLED_BY_COLUMNS: &[(&str, &str)] = &[
-    (
-        "agent_instances_enrolled_by",
-        "ALTER TABLE auth.agent_instances ADD COLUMN enrolled_by TEXT",
-    ),
-    (
-        "agent_reenrol_codes_issued_by",
-        "ALTER TABLE auth.agent_reenrol_codes ADD COLUMN issued_by TEXT",
-    ),
-    (
-        "agent_keys_added_by",
-        "ALTER TABLE auth.agent_keys ADD COLUMN added_by TEXT",
-    ),
-];
-
-pub const PG_DDL_V18: &str = "ALTER TABLE auth.oidc_authorization_codes \
-     ADD COLUMN IF NOT EXISTS custody_transfer TEXT;";
-
-pub const SQLITE_DDL_V18_COLUMNS: &[(&str, &str)] = &[(
-    "oidc_authorization_codes_custody_transfer",
-    "ALTER TABLE auth.oidc_authorization_codes ADD COLUMN custody_transfer TEXT",
-)];
-
-pub const SQLITE_DDL_V17_COLUMNS: &[(&str, &str)] = &[(
-    "subscriptions_approved",
-    "ALTER TABLE auth.subscriptions ADD COLUMN approved INTEGER NOT NULL DEFAULT 0",
-)];
-
-pub const SQLITE_DDL_V13: &[(&str, &str)] = &[
-    (
-        "subscriptions",
-        "CREATE TABLE IF NOT EXISTS auth.subscriptions (
-        id                   TEXT PRIMARY KEY,
-        subscriber_tenant_id TEXT NOT NULL,
-        service_tenant_id    TEXT NOT NULL,
-        service_slug         TEXT NOT NULL,
-        service_did          TEXT NOT NULL,
-        plan                 TEXT NOT NULL,
-        limits               TEXT NOT NULL DEFAULT '{}',
-        status               TEXT NOT NULL DEFAULT 'active',
-        billing_ref          TEXT,
-        created_at           REAL NOT NULL,
-        updated_at           REAL NOT NULL
-    )",
-    ),
-    (
-        "idx_subscriptions_subscriber",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_subscriber \
-         ON subscriptions (subscriber_tenant_id)",
-    ),
-    (
-        "idx_subscriptions_service",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_subscriptions_service \
-         ON subscriptions (service_did)",
-    ),
-];
-
 pub const PG_DDL_V20: &str = r#"
 UPDATE auth.users SET email = LOWER(email) WHERE email <> LOWER(email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_auth_users_email_lower ON auth.users (LOWER(email));
@@ -1278,143 +760,55 @@ pub const SQLITE_DDL_V21_COLUMNS: &[(&str, &str)] = &[(
     "ALTER TABLE auth.users ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 0",
 )];
 
-pub const PG_DDL_V26: &str = r#"
-ALTER TABLE auth.oidc_device_codes ADD COLUMN IF NOT EXISTS claimed_by TEXT;
-ALTER TABLE auth.oidc_device_codes ADD COLUMN IF NOT EXISTS claimed_at DOUBLE PRECISION;
+const PG_DDL_V36: &str = r#"
+ALTER TABLE auth.passkeys ADD COLUMN IF NOT EXISTS last_used_at DOUBLE PRECISION;
+ALTER TABLE auth.zanzibar_tuples ADD COLUMN IF NOT EXISTS expires_at DOUBLE PRECISION;
+CREATE INDEX IF NOT EXISTS idx_auth_zanzibar_tuples_expiry
+    ON auth.zanzibar_tuples (expires_at) WHERE expires_at IS NOT NULL;
 "#;
 
-pub const SQLITE_DDL_V26_COLUMNS: &[(&str, &str)] = &[
+#[cfg(feature = "backend-sqlite")]
+const SQLITE_DDL_V36_COLUMNS: &[(&str, &str)] = &[
     (
-        "device_codes_claimed_by",
-        "ALTER TABLE auth.oidc_device_codes ADD COLUMN claimed_by TEXT",
+        "passkeys_last_used_at",
+        "ALTER TABLE auth.passkeys ADD COLUMN last_used_at REAL",
     ),
     (
-        "device_codes_claimed_at",
-        "ALTER TABLE auth.oidc_device_codes ADD COLUMN claimed_at REAL",
+        "zanzibar_tuples_expires_at",
+        "ALTER TABLE auth.zanzibar_tuples ADD COLUMN expires_at REAL",
     ),
 ];
 
-pub const PG_DDL_V27: &str = r#"
-CREATE TABLE IF NOT EXISTS auth.messaging_policy (
-    tenant_id               TEXT PRIMARY KEY,
-    agent_messaging_default TEXT NOT NULL,
-    updated_at              DOUBLE PRECISION NOT NULL
-);
-"#;
-
-pub const SQLITE_DDL_V27: &[(&str, &str)] = &[(
-    "messaging_policy",
-    "CREATE TABLE IF NOT EXISTS auth.messaging_policy (
-        tenant_id               TEXT PRIMARY KEY,
-        agent_messaging_default TEXT NOT NULL,
-        updated_at              REAL NOT NULL
-    )",
+#[cfg(feature = "backend-sqlite")]
+const SQLITE_DDL_V36: &[(&str, &str)] = &[(
+    "tuple_expiry",
+    "CREATE INDEX IF NOT EXISTS auth.idx_auth_zanzibar_tuples_expiry
+         ON zanzibar_tuples (expires_at) WHERE expires_at IS NOT NULL",
 )];
 
-pub const PG_DDL_V25: &str = r#"
-ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS created_by_tenant TEXT;
-ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS sent_to_email TEXT;
-ALTER TABLE auth.signup_invites ADD COLUMN IF NOT EXISTS revoked_at DOUBLE PRECISION;
-CREATE TABLE IF NOT EXISTS auth.tenants (
-    tenant_id  TEXT PRIMARY KEY,
-    name       TEXT NOT NULL,
-    created_at DOUBLE PRECISION NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_auth_signup_invites_tenant
-    ON auth.signup_invites (created_by_tenant);
-"#;
-
-pub const SQLITE_DDL_V25_COLUMNS: &[(&str, &str)] = &[
-    (
-        "signup_invites_created_by_tenant",
-        "ALTER TABLE auth.signup_invites ADD COLUMN created_by_tenant TEXT",
-    ),
-    (
-        "signup_invites_sent_to_email",
-        "ALTER TABLE auth.signup_invites ADD COLUMN sent_to_email TEXT",
-    ),
-    (
-        "signup_invites_revoked_at",
-        "ALTER TABLE auth.signup_invites ADD COLUMN revoked_at REAL",
-    ),
-];
-
-pub const SQLITE_DDL_V25: &[(&str, &str)] = &[
-    (
-        "signup_invites_tenant_idx",
-        "CREATE INDEX IF NOT EXISTS auth.idx_auth_signup_invites_tenant
-        ON signup_invites (created_by_tenant)",
-    ),
-    (
-        "tenants",
-        "CREATE TABLE IF NOT EXISTS auth.tenants (
-            tenant_id  TEXT PRIMARY KEY,
-            name       TEXT NOT NULL,
-            created_at REAL NOT NULL
-        )",
-    ),
-];
+fn check_version(version: Option<i32>) -> anyhow::Result<()> {
+    match version {
+        None | Some(1..=MIGRATION_VERSION) => Ok(()),
+        Some(v) => anyhow::bail!("unsupported auth schema version {v}, use a compatible server"),
+    }
+}
 
 #[cfg(any(feature = "backend-postgres", test))]
-pub(crate) const PG_DDL_PACKS: [&str; 33] = [
-    PG_DDL_V1,
-    PG_DDL_V2,
-    PG_DDL_V3,
-    PG_DDL_V4,
-    PG_DDL_V5,
-    PG_DDL_V6,
-    PG_DDL_V7,
-    PG_DDL_V8,
-    PG_DDL_V9,
-    PG_DDL_V10,
-    PG_DDL_V11,
-    PG_DDL_V12,
-    PG_DDL_V13,
-    PG_DDL_V14,
-    PG_DDL_V15,
-    PG_DDL_V16,
-    PG_DDL_V17,
-    PG_DDL_V18,
-    crate::console::schema::PG_DDL_V19,
-    PG_DDL_V20,
-    PG_DDL_V21,
-    crate::console::schema_v22::PG_DDL_V22,
-    PG_DDL_V23_ENROLLED_BY,
-    crate::console::PG_DDL_PERM,
-    PG_DDL_V25,
-    PG_DDL_V26,
-    PG_DDL_V27,
-    crate::console::orgs::schema::PG_DDL_ORGS,
-    crate::console::orgs::schema_v29::PG_DDL_SCREENS,
-    crate::oidc_provider::schema_v30::PG_DDL_ORG_CONSENT,
-    crate::console::signin::schema_v31::PG_DDL_SIGN_IN_METHODS,
-    crate::oidc_provider::org_consent::services::PG_DDL_CLIENT_SERVICES,
-    crate::console::orgs::schema_v35::PG_DDL_PEG_CONTRACT,
+pub(crate) const PG_DDL_PACKS: [&str; 11] = [
+    PG_DDL_V1, PG_DDL_V2, PG_DDL_V3, PG_DDL_V4, PG_DDL_V5, PG_DDL_V6, PG_DDL_V7, PG_DDL_V8,
+    PG_DDL_V20, PG_DDL_V21, PG_DDL_V36,
 ];
 
 /// Postgres migration runner.
 ///
-/// Applies every DDL pack V1–V8 in order. Splits each pack into
+/// Applies every DDL pack through V36 in order. Splits each pack into
 /// individual statements (sqlx requires one statement per `query`),
 /// executes each, then records `(MODULE_NAME, MIGRATION_VERSION)` into
 /// `engine.migrations`. Idempotent: every CREATE uses `IF NOT EXISTS`
 /// and every ALTER uses `ADD COLUMN IF NOT EXISTS`.
 #[cfg(feature = "backend-postgres")]
 pub async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
-    crate::store::try_did_host()?;
-    use crate::console::audit_store::AuditChain;
-    assay_domain::engine::retry_ddl(3, || migrate_postgres_once(pool)).await?;
-    let store = crate::console::PostgresConsoleStore::new(pool.clone());
-    assay_domain::engine::retry_ddl(3, || store.backfill_enrolled_by(unix_now()))
-        .await
-        .map(drop)
-}
-
-#[cfg(any(feature = "backend-postgres", feature = "backend-sqlite"))]
-fn unix_now() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
+    assay_domain::engine::retry_ddl(3, || migrate_postgres_once(pool)).await
 }
 
 #[cfg(feature = "backend-postgres")]
@@ -1424,26 +818,18 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     assay_domain::engine::acquire_schema_lock(&mut tx)
         .await
         .context("acquire schema migration advisory lock")?;
+    let current =
+        sqlx::query_scalar("SELECT MAX(version) FROM engine.migrations WHERE module = $1")
+            .bind(MODULE_NAME)
+            .fetch_one(&mut *tx)
+            .await?;
+    check_version(current)?;
     for ddl in PG_DDL_PACKS {
         for stmt in split_pg_statements(ddl) {
             sqlx::query(&stmt)
                 .execute(&mut *tx)
                 .await
                 .with_context(|| format!("auth pg migrate: {}", first_line(&stmt)))?;
-        }
-    }
-    crate::console::orgs::schema::backfill_postgres(&mut tx).await?;
-    crate::authz::schema::migrate_postgres(&mut tx).await?;
-    let did_moved: i64 = sqlx::query_scalar(&crate::store::schema_v33::applied_query())
-        .fetch_one(&mut *tx)
-        .await
-        .context("auth pg migrate: V33 applied")?;
-    if did_moved == 0 {
-        for stmt in crate::store::schema_v33::statements() {
-            sqlx::query(&stmt)
-                .execute(&mut *tx)
-                .await
-                .with_context(|| format!("auth pg migrate: {stmt}"))?;
         }
     }
     sqlx::query(
@@ -1462,7 +848,7 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 /// SQLite migration runner.
 ///
 /// Caller must have ATTACHed the auth database as `auth` before
-/// calling. Applies every DDL pack V1–V8 in order. Each DDL chunk is
+/// calling. Applies every DDL pack through V36 in order. Each DDL chunk is
 /// executed as its own statement; the per-table failure context names
 /// the table that broke so engine boot logs are actionable. Idempotent:
 /// CREATEs use `IF NOT EXISTS`; `ALTER TABLE … ADD COLUMN` statements
@@ -1470,144 +856,52 @@ async fn migrate_postgres_once(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 /// re-run — equivalent to `IF NOT EXISTS` for column additions.
 #[cfg(feature = "backend-sqlite")]
 pub async fn migrate_sqlite(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
-    crate::store::try_did_host()?;
-    use crate::console::audit_store::AuditChain;
     use anyhow::Context;
+    let mut tx = pool.begin().await.context("begin auth migrate tx")?;
+    let current = sqlx::query_scalar("SELECT MAX(version) FROM engine.migrations WHERE module = ?")
+        .bind(MODULE_NAME)
+        .fetch_one(&mut *tx)
+        .await?;
+    check_version(current)?;
     for pack in [SQLITE_DDL_V1, SQLITE_DDL_V2, SQLITE_DDL_V3, SQLITE_DDL_V4] {
         for (label, stmt) in pack {
             sqlx::query(stmt)
-                .execute(pool)
+                .execute(&mut *tx)
                 .await
                 .with_context(|| format!("auth sqlite migrate: {label}"))?;
         }
     }
-    // V5 and V7 use ALTER TABLE ADD COLUMN which SQLite does not support
-    // with IF NOT EXISTS — tolerate duplicate-column errors so re-running
-    // on an already-migrated DB is a no-op.
     for (label, stmt) in SQLITE_DDL_V5
         .iter()
         .chain(SQLITE_DDL_V7)
-        .chain(SQLITE_DDL_V11)
-        .chain(SQLITE_DDL_V12)
-        .chain(SQLITE_DDL_V15)
+        .chain(SQLITE_DDL_V20_COLUMNS)
+        .chain(SQLITE_DDL_V21_COLUMNS)
+        .chain(SQLITE_DDL_V36_COLUMNS)
     {
-        if let Err(e) = sqlx::query(stmt).execute(pool).await {
-            let msg = format!("{e}");
-            if msg.contains("duplicate column name") {
-                continue;
-            }
-            // Fresh databases: V11 runs before V9 creates the table,
-            // and the V9 CREATE already carries the column.
-            if (*label == "agent_blueprints_skills_manifest"
-                || label.starts_with("agent_instances_card"))
-                && msg.contains("no such table")
-            {
-                continue;
-            }
+        if let Err(e) = sqlx::query(stmt).execute(&mut *tx).await
+            && !format!("{e}").contains("duplicate column name")
+        {
             return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
         }
     }
     for (label, stmt) in SQLITE_DDL_V6
         .iter()
         .chain(SQLITE_DDL_V8)
-        .chain(SQLITE_DDL_V9)
-        .chain(SQLITE_DDL_V10)
-        .chain(SQLITE_DDL_V13)
-        .chain(SQLITE_DDL_V14)
-        .chain(SQLITE_DDL_V16)
-    {
-        sqlx::query(stmt)
-            .execute(pool)
-            .await
-            .with_context(|| format!("auth sqlite migrate: {label}"))?;
-    }
-    // Columns on tables the loop above creates.
-    for (label, stmt) in SQLITE_DDL_V16_COLUMNS {
-        if let Err(e) = sqlx::query(stmt).execute(pool).await
-            && !format!("{e}").contains("duplicate column name")
-        {
-            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
-        }
-    }
-    for (label, stmt) in SQLITE_DDL_V17_COLUMNS.iter().chain(SQLITE_DDL_V18_COLUMNS) {
-        if let Err(e) = sqlx::query(stmt).execute(pool).await
-            && !format!("{e}").contains("duplicate column name")
-        {
-            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
-        }
-    }
-    for (label, stmt) in crate::console::schema::SQLITE_DDL_V19_COLUMNS
-        .iter()
-        .chain(SQLITE_DDL_V20_COLUMNS)
-        .chain(SQLITE_DDL_V21_COLUMNS)
-        .chain(SQLITE_DDL_V25_COLUMNS)
-        .chain(SQLITE_DDL_V26_COLUMNS)
-    {
-        if let Err(e) = sqlx::query(stmt).execute(pool).await
-            && !format!("{e}").contains("duplicate column name")
-        {
-            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
-        }
-    }
-    // After V16_COLUMNS: the key backfill reads `custody`.
-    for (label, stmt) in SQLITE_DDL_V17
-        .iter()
-        .chain(crate::console::schema::SQLITE_DDL_V19)
         .chain(SQLITE_DDL_V20)
-        .chain(crate::console::schema_v22::SQLITE_DDL_V22)
-        .chain(crate::console::SQLITE_DDL_PERM)
-        .chain(SQLITE_DDL_V25)
-        .chain(SQLITE_DDL_V27)
-        .chain(crate::console::orgs::schema::SQLITE_DDL_ORGS)
-        .chain(crate::console::orgs::schema_v29::SQLITE_DDL_SCREENS)
-        .chain(crate::oidc_provider::schema_v30::SQLITE_DDL_ORG_CONSENT)
-        .chain(crate::oidc_provider::org_consent::services::SQLITE_DDL_CLIENT_SERVICES)
-        .chain(crate::console::orgs::schema_v35::SQLITE_DDL_PEG_CONTRACT)
+        .chain(SQLITE_DDL_V36)
     {
         sqlx::query(stmt)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
             .with_context(|| format!("auth sqlite migrate: {label}"))?;
-    }
-    // Columns on tables V17 creates.
-    for (label, stmt) in crate::console::schema_v22::SQLITE_DDL_V22_COLUMNS
-        .iter()
-        .chain(SQLITE_DDL_V23_ENROLLED_BY_COLUMNS)
-        .chain(crate::console::orgs::schema::SQLITE_DDL_ORGS_COLUMNS)
-        .chain(crate::console::orgs::schema_v29::SQLITE_DDL_SCREENS_COLUMNS)
-        .chain(crate::oidc_provider::schema_v30::SQLITE_DDL_ORG_CONSENT_COLUMNS)
-        .chain(crate::console::signin::schema_v31::SQLITE_DDL_SIGN_IN_METHODS_COLUMNS)
-    {
-        if let Err(e) = sqlx::query(stmt).execute(pool).await
-            && !format!("{e}").contains("duplicate column name")
-        {
-            return Err(anyhow::anyhow!("auth sqlite migrate: {label}: {e}"));
-        }
-    }
-    crate::console::orgs::schema::migrate_sqlite(pool).await?;
-    crate::authz::schema::migrate_sqlite(pool).await?;
-    let did_moved: i64 = sqlx::query_scalar(&crate::store::schema_v33::applied_query())
-        .fetch_one(pool)
-        .await
-        .context("auth sqlite migrate: V33 applied")?;
-    if did_moved == 0 {
-        for stmt in crate::store::schema_v33::statements() {
-            sqlx::query(&stmt)
-                .execute(pool)
-                .await
-                .with_context(|| format!("auth sqlite migrate: {stmt}"))?;
-        }
     }
     sqlx::query("INSERT OR IGNORE INTO engine.migrations (module, version) VALUES (?, ?)")
         .bind(MODULE_NAME)
         .bind(MIGRATION_VERSION)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .context("record auth migration in engine.migrations")?;
-    crate::console::SqliteConsoleStore::new(pool.clone())
-        .backfill_enrolled_by(unix_now())
-        .await
-        .map(drop)
+    tx.commit().await.context("commit auth migrate tx")
 }
 
 /// Split a PG DDL chunk into individual statements. Drops pure-comment
@@ -1675,30 +969,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_versions_ascend_by_one() {
-        let named = [
-            crate::console::orgs::schema::ORGS_VERSION,
-            crate::console::orgs::schema_v29::SCREENS_VERSION,
-            crate::oidc_provider::schema_v30::ORG_CONSENT_VERSION,
-            crate::console::signin::schema_v31::SIGN_IN_METHODS_VERSION,
-            crate::authz::schema::AUTHZ_GRANTS_VERSION,
-            crate::store::schema_v33::DID_DOMAIN_VERSION,
-            crate::oidc_provider::org_consent::services::CLIENT_SERVICES_VERSION,
-            crate::console::orgs::schema_v35::PEG_CONTRACT_VERSION,
-        ];
+    fn only_compatible_schema_versions_can_upgrade() {
+        for version in [None, Some(1), Some(8), Some(35), Some(MIGRATION_VERSION)] {
+            check_version(version).unwrap();
+        }
+        for version in [0, MIGRATION_VERSION + 1] {
+            assert!(check_version(Some(version)).is_err());
+        }
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn incompatible_schema_is_refused_before_any_ddl() {
+        use sqlx::sqlite::SqliteConnectOptions;
+        let pool = attached_sqlite_pool(
+            SqliteConnectOptions::new().in_memory(true),
+            ":memory:".into(),
+            ":memory:".into(),
+        )
+        .await;
+        sqlx::query("INSERT INTO engine.migrations (module, version) VALUES ('auth', 37)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let err = migrate_sqlite(&pool).await.unwrap_err();
         assert!(
-            named.windows(2).all(|w| w[1] == w[0] + 1),
-            "versions must ascend by one with no duplicates: {named:?}"
+            err.to_string()
+                .contains("unsupported auth schema version 37")
         );
-        assert_eq!(named.last(), Some(&MIGRATION_VERSION));
-        let run_as_code = [
-            crate::authz::schema::AUTHZ_GRANTS_VERSION,
-            crate::store::schema_v33::DID_DOMAIN_VERSION,
-        ];
-        assert_eq!(
-            PG_DDL_PACKS.len() + run_as_code.len(),
-            MIGRATION_VERSION as usize
-        );
+        let tables: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM auth.sqlite_master WHERE type='table'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(tables, 0);
     }
 
     #[test]

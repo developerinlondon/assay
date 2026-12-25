@@ -106,7 +106,7 @@ pub struct WhitelabelConfig {
     pub accent: Option<String>,
     /// Sign-in wordmark, when the operator's product name reads as two
     /// parts. Split on `|`: everything after the first segment is set
-    /// back, so `Neutron|Core` reads as one mark with `Core` subordinate.
+    /// back, so `Example|Core` reads as one mark with `Core` subordinate.
     /// Empty ⇒ the plain `name` in one colour.
     pub login_brand: String,
     /// Sign-in story panel. Empty headline ⇒ no panel, and the page
@@ -645,8 +645,8 @@ v=__ASSETV__
 
     fn storied_cfg() -> WhitelabelConfig {
         WhitelabelConfig {
-            name: "Neutron Core".into(),
-            mark: "N".into(),
+            name: "Example Core".into(),
+            mark: "E".into(),
             login_headline: "Run your AI workforce.|Keep humans in control.".into(),
             login_subhead: "Delegate work to AI employees.".into(),
             login_note: "Important actions still require your approval.".into(),
@@ -682,19 +682,19 @@ v=__ASSETV__
     #[test]
     fn the_wordmark_is_the_plain_name_until_a_brand_split_is_configured() {
         let out = render_index(LOGIN_TEMPLATE, "42", &storied_cfg());
-        assert!(out.contains(r#"<span class="story-name">Neutron Core</span>"#));
+        assert!(out.contains(r#"<span class="story-name">Example Core</span>"#));
         assert!(!out.contains("story-name-tail"));
     }
 
     #[test]
     fn a_split_brand_sets_back_only_the_tail() {
         let cfg = WhitelabelConfig {
-            login_brand: "Neutron|Core".into(),
+            login_brand: "Example|Core".into(),
             ..storied_cfg()
         };
         let out = render_index(LOGIN_TEMPLATE, "42", &cfg);
         assert!(out.contains(
-            r#"<span class="story-name">Neutron <span class="story-name-tail">Core</span></span>"#
+            r#"<span class="story-name">Example <span class="story-name-tail">Core</span></span>"#
         ));
     }
 
@@ -702,7 +702,7 @@ v=__ASSETV__
     // trailing separator is a typo, not a request for one.
     #[test]
     fn a_brand_without_a_split_renders_one_colour() {
-        for raw in ["Neutron Core", "Neutron Core|", "|"] {
+        for raw in ["Example Core", "Example Core|", "|"] {
             let cfg = WhitelabelConfig {
                 login_brand: raw.into(),
                 ..storied_cfg()
@@ -715,12 +715,12 @@ v=__ASSETV__
     #[test]
     fn a_split_brand_is_escaped_like_every_other_operator_value() {
         let cfg = WhitelabelConfig {
-            login_brand: "<b>Neutron|Core</b>".into(),
+            login_brand: "<b>Example|Core</b>".into(),
             ..storied_cfg()
         };
         let out = render_index(LOGIN_TEMPLATE, "42", &cfg);
         assert!(!out.contains("<b>"));
-        assert!(out.contains("&lt;b&gt;Neutron"));
+        assert!(out.contains("&lt;b&gt;Example"));
     }
 
     // The panel must never read as live account data — it is labelled as

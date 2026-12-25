@@ -34,7 +34,7 @@ const FAULT_BODY_LIMIT: usize = 64 * 1024;
 
 /// Log a server-side failure at ERROR under a short reference the caller can
 /// quote back to the operator, and return that reference.
-pub(crate) fn log_fault(context: &str, error: &dyn std::fmt::Display) -> String {
+pub fn log_fault(context: &str, error: &dyn std::fmt::Display) -> String {
     let reference = new_reference();
     let error = format!("{error:#}");
     tracing::error!(reference = %reference, context, error, "request failed");
@@ -47,7 +47,7 @@ fn new_reference() -> String {
 
 /// Log a refused request (not a server fault) at WARN under a reference,
 /// and return that reference.
-pub(crate) fn log_refusal(context: &str, code: &str) -> String {
+pub fn log_refusal(context: &str, code: &str) -> String {
     let reference = new_reference();
     tracing::warn!(reference = %reference, context, error = code, "request refused");
     reference
@@ -56,7 +56,7 @@ pub(crate) fn log_refusal(context: &str, code: &str) -> String {
 /// Response extension: this 5xx's `error_description` was written for the
 /// caller and may be shown as is.
 #[derive(Clone, Copy)]
-pub(crate) struct PublicDetail;
+pub struct PublicDetail;
 
 const GENERIC_DESCRIPTION: &str =
     "The request could not be completed. Quote the reference to the operator of this service.";
@@ -65,7 +65,7 @@ const GENERIC_DESCRIPTION: &str =
 /// logged with its body and gets a reference header. A JSON object body is
 /// replaced by its error code, a generic description and the reference, so
 /// raw failure text stays in the log.
-pub(crate) async fn reference_server_errors(
+pub async fn reference_server_errors(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {

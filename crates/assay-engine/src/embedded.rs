@@ -84,6 +84,10 @@ pub struct EmbeddedEngine {
     /// that authenticate principals without owning the auth store.
     pub auth_ctx: Option<assay_auth::AuthCtx>,
 
+    /// Shared vault services for applications using their own authentication.
+    #[cfg(feature = "vault")]
+    pub vault_ctx: Option<assay_vault::VaultCtx>,
+
     /// Event bus shared with the engine's modules.
     pub event_bus: Arc<dyn EngineEventBus>,
 }
@@ -122,75 +126,36 @@ pub async fn build(cfg: EngineConfig) -> anyhow::Result<EmbeddedEngine> {
     build_excluding(cfg, &[]).await
 }
 
-/// Like [`build`], but modules named in `exclude` are not attached
-/// at boot (no context built, no routes mounted). Lets a
-/// composition root serve a module's surface itself — e.g. the
-/// mail API on a product-owned store — instead of duplicating it.
+/// Omit optional modules during boot. Excluding `auth` leaves
+/// admin endpoints gated by their configured bearer keys. Workflow and
+/// vault accept user tokens only with a host-supplied [`crate::server::BearerVerifier`].
+/// The caller supplies its own authentication stack and migrations.
 pub async fn build_excluding(
     cfg: EngineConfig,
     exclude: &[&str],
 ) -> anyhow::Result<EmbeddedEngine> {
-    let boot = EngineBoot::run(&cfg).await?;
-    match boot {
+    match EngineBoot::run_excluding(&cfg, exclude).await? {
         #[cfg(feature = "backend-postgres")]
-        EngineBoot::Postgres(mut b) => {
-            b.modules.retain(|m| !exclude.contains(&m.as_str()));
-            build_pg(cfg, b).await
-        }
+        EngineBoot::Postgres(b) => build_pg(cfg, b).await,
         #[cfg(feature = "backend-sqlite")]
-        EngineBoot::Sqlite(mut b) => {
-            b.modules.retain(|m| !exclude.contains(&m.as_str()));
-            build_sqlite(cfg, b).await
-        }
+        EngineBoot::Sqlite(b) => build_sqlite(cfg, b).await,
     }
 }
 
 #[cfg(feature = "backend-postgres")]
-#[cfg(feature = "vault")]
-struct VaultRecoveryProfileReader {
-    kv: assay_vault::KvService<assay_vault::ctx::DynKvStore>,
-}
-
-#[cfg(feature = "vault")]
-#[async_trait::async_trait]
-impl assay_auth::store::RecoveryProfileReader for VaultRecoveryProfileReader {
-    async fn read_profile(
-        &self,
-        realm: &str,
-        instance_id: &str,
-    ) -> Result<Option<String>, assay_auth::store::ProfileReadError> {
-        use assay_auth::store::ProfileReadError;
-        let path = assay_auth::agent_identity::profile_path(instance_id);
-        match self.kv.get_for_tenant(realm, &path, None).await {
-            Ok(read) => Ok(Some(String::from_utf8_lossy(&read.plaintext).into_owned())),
-            Err(assay_vault::VaultError::NotFound) => Ok(None),
-            Err(assay_vault::VaultError::Sealed) => Err(ProfileReadError::Sealed),
-            Err(e) => Err(ProfileReadError::Backend(anyhow::anyhow!("{e}"))),
-        }
-    }
-}
-
 async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<EmbeddedEngine> {
     let store = assay_workflow::PostgresStore::from_pool(b.pool.clone())
         .await
         .map_err(|e| anyhow::anyhow!("workflow store (pg): {e}"))?;
-    let auth_ctx = crate::build_auth_ctx_pg(&cfg, &b.pool).await?;
+    let auth_ctx = if b.modules.iter().any(|m| m == "auth") {
+        Some(crate::build_auth_ctx_pg(&cfg, &b.pool).await?)
+    } else {
+        None
+    };
     #[cfg(feature = "vault")]
     let vault_ctx = crate::build_vault_ctx_pg(&cfg.vault.sealing, &b.modules, &b.pool).await?;
     #[cfg(not(feature = "vault"))]
     let vault_ctx: Option<()> = None;
-
-    #[cfg(feature = "vault")]
-    let auth_ctx =
-        match &vault_ctx {
-            Some(vault_ctx) => match &vault_ctx.kv {
-                Some(kv) => auth_ctx.with_recovery_profile(std::sync::Arc::new(
-                    VaultRecoveryProfileReader { kv: kv.clone() },
-                )),
-                None => auth_ctx,
-            },
-            None => auth_ctx,
-        };
 
     compose(
         cfg,
@@ -198,7 +163,7 @@ async fn build_pg(cfg: EngineConfig, b: crate::init::PgBoot) -> anyhow::Result<E
         b.bus,
         b.modules,
         b.instance_id,
-        Some(auth_ctx),
+        auth_ctx,
         vault_ctx,
         EmbeddedPool::Postgres(b.pool),
     )
@@ -213,23 +178,15 @@ async fn build_sqlite(
     let store = assay_workflow::SqliteStore::from_attached_pool(b.pool.clone())
         .await
         .map_err(|e| anyhow::anyhow!("workflow store (sqlite): {e}"))?;
-    let auth_ctx = crate::build_auth_ctx_sqlite(&cfg, &b.pool).await?;
+    let auth_ctx = if b.modules.iter().any(|m| m == "auth") {
+        Some(crate::build_auth_ctx_sqlite(&cfg, &b.pool).await?)
+    } else {
+        None
+    };
     #[cfg(feature = "vault")]
     let vault_ctx = crate::build_vault_ctx_sqlite(&cfg.vault.sealing, &b.modules, &b.pool).await?;
     #[cfg(not(feature = "vault"))]
     let vault_ctx: Option<()> = None;
-
-    #[cfg(feature = "vault")]
-    let auth_ctx =
-        match &vault_ctx {
-            Some(vault_ctx) => match &vault_ctx.kv {
-                Some(kv) => auth_ctx.with_recovery_profile(std::sync::Arc::new(
-                    VaultRecoveryProfileReader { kv: kv.clone() },
-                )),
-                None => auth_ctx,
-            },
-            None => auth_ctx,
-        };
 
     compose(
         cfg,
@@ -237,7 +194,7 @@ async fn build_sqlite(
         b.bus,
         b.modules,
         b.instance_id,
-        Some(auth_ctx),
+        auth_ctx,
         vault_ctx,
         EmbeddedPool::Sqlite(b.pool),
     )
@@ -327,7 +284,7 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
         dashboard: dashboard_ctx,
         auth: auth_ctx.clone(),
         #[cfg(feature = "vault")]
-        vault: vault_ctx,
+        vault: vault_ctx.clone(),
         admin_api_keys,
         modules: Arc::new(modules.clone()),
         instance_id,
@@ -345,6 +302,8 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
         modules,
         engine_version: env!("CARGO_PKG_VERSION"),
         auth_ctx,
+        #[cfg(feature = "vault")]
+        vault_ctx,
         event_bus: Arc::clone(&bus),
     })
 }
@@ -359,4 +318,72 @@ async fn compose<S: WorkflowStore + Clone + 'static>(
 pub async fn migrate(cfg: &EngineConfig) -> anyhow::Result<()> {
     let _boot = EngineBoot::run(cfg).await?;
     Ok(())
+}
+
+#[cfg(all(test, feature = "backend-sqlite", feature = "vault"))]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn embedding_can_own_auth_without_losing_vault_or_admin_checks() {
+        let cfg: EngineConfig = toml::from_str(
+            r#"
+[server]
+public_url = "https://auth.example.test"
+allowed_hosts = ["auth.example.test"]
+[backend]
+type = "sqlite"
+data_dir = ":memory:"
+[dashboard]
+operator_enabled = false
+auth_ui_enabled = true
+[vault.sealing]
+source = "value"
+value = "fixture-only-vault-sealing-material-for-this-test"
+"#,
+        )
+        .unwrap();
+        let engine = build_excluding(cfg, &["auth"]).await.unwrap();
+        assert!(engine.auth_ctx.is_none());
+        assert!(engine.vault_ctx.is_some());
+        assert!(!engine.modules.iter().any(|name| name == "auth"));
+        assert!(engine.modules.iter().any(|name| name == "workflow"));
+        let EmbeddedPool::Sqlite(pool) = &engine.pool else {
+            panic!("expected SQLite");
+        };
+        let row: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM engine.migrations WHERE module = 'auth'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(row, 0);
+        let tables: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM auth.sqlite_master WHERE type = 'table'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(tables, 0);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, engine.router).await.unwrap() });
+        let http = reqwest::Client::new();
+        for (path, status) in [
+            ("/auth/login", StatusCode::NOT_FOUND),
+            ("/api/v1/engine/auth/whoami", StatusCode::NOT_FOUND),
+            ("/api/v1/engine/core/config", StatusCode::UNAUTHORIZED),
+            ("/api/v1/engine/core/health", StatusCode::OK),
+        ] {
+            let response = http
+                .get(format!("{base}{path}"))
+                .header("host", "auth.example.test")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{path}");
+        }
+        let rejected = http.get(format!("{base}/auth/login")).send().await.unwrap();
+        assert_eq!(rejected.status(), StatusCode::MISDIRECTED_REQUEST);
+    }
 }

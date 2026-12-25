@@ -5,8 +5,6 @@
 //! - `/api/v1/engine/core/*`     engine-core admin (admin-bearer-gated)
 //! - `/api/v1/engine/workflow/*` workflow API (admin-bearer-gated)
 //! - `/api/v1/engine/auth/*`     engine-internal auth + admin
-//! - `/api/v1/engine/messages/*` messages module (principal-authenticated)
-//! - `/{tenant}/{slug}/a2a`      A2A JSON-RPC per DID (messages module)
 //! - `/api/v1/vault/*`           vault module (admin-bearer-gated)
 //! - `/v1/*`                     Vault/OpenBao KV2 read facade (opt-in)
 //! - `/healthz`                  redirect to `/api/v1/engine/core/health`
@@ -65,11 +63,7 @@ fn cors_layer(origins: &[String]) -> tower_http::cors::CorsLayer {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::AUTHORIZATION,
-            header::HeaderName::from_static(assay_auth::console::tenancy::TENANT_HEADER),
-        ])
+        .allow_headers([header::CONTENT_TYPE, header::AUTHORIZATION])
 }
 
 pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> Router {
@@ -142,13 +136,6 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         } else {
             app.nest(&mount, spec_router)
         };
-        #[cfg(feature = "auth-oidc-provider")]
-        {
-            app = app.merge(
-                assay_auth::oidc_provider::mcp::root_routes::<EngineState<S>>()
-                    .with_state(state.clone()),
-            );
-        }
 
         // Engine-internal auth — login, logout (DELETE), whoami,
         // passkey ceremonies, admin (users/sessions/biscuit/jwks/
@@ -162,12 +149,6 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
                 .layer(cors_layer(&state.engine_config.auth.cors_allowed_origins));
         }
         app = app.nest("/api/v1/engine/auth", engine_auth_router);
-
-        // Public DID publisher at the domain root:
-        // GET /{tenant}/{slug}/did.json resolves did:web identifiers.
-        let publisher_router = assay_auth::agent_identity::publisher_router::<EngineState<S>>()
-            .with_state(state.clone());
-        app = app.merge(publisher_router);
 
         // Browser sign-in/recovery and the operator auth console are
         // independently gated so a public issuer does not need to expose
@@ -227,29 +208,38 @@ pub fn build_app<S: WorkflowStore + Clone + 'static>(state: EngineState<S>) -> R
         app = app.merge(bw);
     }
 
-    if auth_ui_enabled && !operator_ui_enabled {
-        let auth_url = state
-            .engine_config
-            .auth
-            .public_url
-            .as_deref()
-            .unwrap_or(&state.engine_config.server.public_url);
-        let auth_host = url::Url::parse(auth_url)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_owned));
-        let root = Router::new()
-            .route("/", get(auth_origin_root))
-            .with_state(auth_host);
-        app = app.merge(root);
+    if state.auth.is_some() {
+        app = app.merge(auth_origin_router(&state.engine_config));
     }
+    protect(app, &state.engine_config.server.allowed_hosts)
+}
 
-    if !state.engine_config.server.allowed_hosts.is_empty() {
+/// Redirect the public sign-in host only when no operator UI owns its root.
+pub fn auth_origin_router(config: &crate::EngineConfig) -> Router {
+    if !config.dashboard.auth_ui_enabled() || config.dashboard.operator_enabled() {
+        return Router::new();
+    }
+    let origin = config
+        .auth
+        .public_url
+        .as_ref()
+        .unwrap_or(&config.server.public_url);
+    let auth_host = url::Url::parse(origin)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned));
+    Router::new()
+        .route("/", get(auth_origin_root))
+        .with_state(auth_host)
+}
+
+/// Apply the same host checks and panic handling to an embedder's routes.
+pub fn protect(mut app: Router, allowed_hosts: &[String]) -> Router {
+    if !allowed_hosts.is_empty() {
         app = app.layer(axum::middleware::from_fn_with_state(
-            state,
-            allowed_host_middleware::<S>,
+            Arc::<[String]>::from(allowed_hosts),
+            allowed_host_middleware,
         ));
     }
-
     with_panic_guard(app)
 }
 
@@ -301,13 +291,13 @@ async fn auth_origin_root(
     StatusCode::NOT_FOUND.into_response()
 }
 
-async fn allowed_host_middleware<S: WorkflowStore + Clone + 'static>(
-    axum::extract::State(state): axum::extract::State<EngineState<S>>,
+async fn allowed_host_middleware(
+    axum::extract::State(allowed_hosts): axum::extract::State<Arc<[String]>>,
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     if request.uri().path() == "/api/v1/engine/core/health"
-        || host_is_allowed(request.headers(), &state.engine_config.server.allowed_hosts)
+        || host_is_allowed(request.headers(), &allowed_hosts)
     {
         return next.run(request).await;
     }
@@ -334,6 +324,54 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
         .map(|authority| authority.host().to_owned())
 }
 
+/// Validate a bearer token when the host owns authentication. Install with
+/// `axum::Extension(Arc::new(verifier) as Arc<dyn BearerVerifier>)` on the
+/// embedded engine router. Verify the signed token, audience and any live
+/// revocation state before returning a subject. Never trust a subject header.
+/// This interface cannot grant operator privileges.
+#[async_trait::async_trait]
+pub trait BearerVerifier: Send + Sync + 'static {
+    async fn verify(&self, headers: &HeaderMap) -> Result<String, Box<Response>>;
+}
+
+async fn resource_caller(
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+    auth: Option<&assay_auth::AuthCtx>,
+    keys: &crate::state::AdminApiKeys,
+) -> Result<assay_vault::ctx::VaultCaller, Box<Response>> {
+    use assay_vault::ctx::VaultCaller;
+    if let Some(auth) = auth {
+        return Ok(
+            match assay_auth::gate::require_admin_or_jwt(headers, auth, keys).await? {
+                None => VaultCaller::Admin,
+                Some(sub) => VaultCaller::User(sub),
+            },
+        );
+    }
+    let Err(refusal) = assay_auth::gate::require_admin_bearer(headers, keys) else {
+        return Ok(VaultCaller::Admin);
+    };
+    let Some(verifier) = extensions.get::<Arc<dyn BearerVerifier>>() else {
+        return Err(refusal);
+    };
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .is_some_and(|(scheme, token)| {
+            scheme.eq_ignore_ascii_case("bearer") && !token.trim().is_empty()
+        });
+    if !bearer {
+        return Err(refusal);
+    }
+    let subject = verifier.verify(headers).await?;
+    if subject.trim().is_empty() {
+        return Err(refusal);
+    }
+    Ok(VaultCaller::User(subject))
+}
+
 /// Resource-server middleware applied to every engine module router.
 /// Accepts EITHER the operator admin api-key (service-to-service /
 /// break-glass) OR a JWT from a configured trusted issuer (per-user
@@ -358,21 +396,16 @@ async fn admin_bearer_middleware<S: WorkflowStore + Clone + 'static>(
         return next.run(request).await;
     }
     let keys = crate::state::AdminApiKeys(Arc::clone(&state.admin_api_keys));
-    // If auth is configured, accept admin bearer OR trusted JWT.
-    // If auth is not configured at all (no AuthCtx), only the admin
-    // bearer path is available — fall back to the strict check.
-    let caller = match state.auth.as_ref() {
-        Some(auth) => {
-            match assay_auth::gate::require_admin_or_jwt(request.headers(), auth, &keys).await {
-                Ok(None) => assay_vault::ctx::VaultCaller::Admin,
-                Ok(Some(sub)) => assay_vault::ctx::VaultCaller::User(sub),
-                Err(r) => return *r,
-            }
-        }
-        None => match assay_auth::gate::require_admin_bearer(request.headers(), &keys) {
-            Ok(()) => assay_vault::ctx::VaultCaller::Admin,
-            Err(r) => return *r,
-        },
+    let caller = match resource_caller(
+        request.headers(),
+        request.extensions(),
+        state.auth.as_ref(),
+        &keys,
+    )
+    .await
+    {
+        Ok(caller) => caller,
+        Err(r) => return *r,
     };
     request.extensions_mut().insert(caller);
     next.run(request).await
@@ -436,6 +469,88 @@ pub fn build_workflow_ctx_with_bus<S: WorkflowStore + 'static>(
         .with_binary_version(env!("CARGO_PKG_VERSION"))
         .with_event_bus(WorkflowEventBus::new(bus));
     Arc::new(ctx)
+}
+
+#[cfg(test)]
+mod embedded_verifier_tests {
+    use super::*;
+    use crate::state::AdminApiKeys;
+    use assay_vault::ctx::VaultCaller;
+    use axum::http::Extensions;
+
+    struct Verifier;
+
+    #[async_trait::async_trait]
+    impl BearerVerifier for Verifier {
+        async fn verify(&self, headers: &HeaderMap) -> Result<String, Box<Response>> {
+            match headers[header::AUTHORIZATION].to_str() {
+                Ok("Bearer valid") => Ok("user-1".to_string()),
+                Ok("Bearer blank") => Ok(" ".to_string()),
+                _ => Err(Box::new(StatusCode::FORBIDDEN.into_response())),
+            }
+        }
+    }
+
+    #[cfg(feature = "backend-sqlite")]
+    #[tokio::test]
+    async fn an_extension_cannot_override_the_builtin_verifier() {
+        use assay_auth::store::{SqliteSessionStore, SqliteUserStore};
+        let pool = sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap();
+        let auth = assay_auth::AuthCtx::new(
+            Arc::new(SqliteUserStore::new(pool.clone())),
+            Arc::new(SqliteSessionStore::new(pool)),
+        );
+        let keys = AdminApiKeys::empty();
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer valid".parse().unwrap());
+        let mut ext = Extensions::new();
+        ext.insert(Arc::new(Verifier) as Arc<dyn BearerVerifier>);
+        let denied = resource_caller(&headers, &ext, Some(&auth), &keys)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn only_an_installed_verifier_can_supply_a_user() {
+        let keys = AdminApiKeys::from_keys(["operator"]);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-subject", "untrusted".parse().unwrap());
+        headers.insert(header::AUTHORIZATION, "Bearer valid".parse().unwrap());
+        let mut ext = Extensions::new();
+        let denied = resource_caller(&headers, &ext, None, &keys)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+        ext.insert(Arc::new(Verifier) as Arc<dyn BearerVerifier>);
+        let caller = resource_caller(&headers, &ext, None, &keys).await.unwrap();
+        assert_eq!(caller.user_id(), Some("user-1"));
+        headers.insert(header::AUTHORIZATION, "Bearer operator".parse().unwrap());
+        let admin = resource_caller(&headers, &ext, None, &keys).await.unwrap();
+        assert!(matches!(admin, VaultCaller::Admin));
+
+        headers.insert(header::AUTHORIZATION, "Bearer invalid".parse().unwrap());
+        let invalid = resource_caller(&headers, &ext, None, &keys)
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.status(), StatusCode::FORBIDDEN);
+        headers.insert(header::AUTHORIZATION, "Bearer blank".parse().unwrap());
+        let blank = resource_caller(&headers, &ext, None, &keys)
+            .await
+            .unwrap_err();
+        assert_eq!(blank.status(), StatusCode::UNAUTHORIZED);
+        headers.insert(header::AUTHORIZATION, "Basic valid".parse().unwrap());
+        let other = resource_caller(&headers, &ext, None, &keys)
+            .await
+            .unwrap_err();
+        assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+        headers.remove(header::AUTHORIZATION);
+        let missing = resource_caller(&headers, &ext, None, &keys)
+            .await
+            .unwrap_err();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+    }
 }
 
 #[cfg(test)]

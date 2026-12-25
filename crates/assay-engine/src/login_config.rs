@@ -24,13 +24,9 @@ impl AuthLoginConfig {
     }
 
     #[cfg(feature = "auth-session")]
-    pub fn to_guard(
-        &self,
-        mcp_header: Option<&str>,
-    ) -> assay_auth::session::login_guard::LoginGuard {
+    pub fn to_guard(&self) -> assay_auth::session::login_guard::LoginGuard {
         if self.client_ip_header.is_none() {
             tracing::warn!(
-                mcp_client_ip_header = mcp_header,
                 "auth.login.client_ip_header is unset: login limits key on the socket peer, \
                  so behind a proxy with a public address every caller shares one count"
             );

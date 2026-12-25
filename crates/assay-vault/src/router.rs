@@ -138,7 +138,7 @@ pub(crate) fn kv_tenant_of(
 
 /// Map a [`crate::error::VaultError`] to an HTTP response. Centralised
 /// so KV and transit handlers stay terse.
-pub(crate) fn vault_err_to_response(e: crate::error::VaultError) -> Response {
+pub fn vault_err_to_response(e: crate::error::VaultError) -> Response {
     use crate::error::VaultError as E;
     let (status, code) = match &e {
         E::NotFound => (StatusCode::NOT_FOUND, "not_found"),

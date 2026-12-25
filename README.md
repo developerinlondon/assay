@@ -301,8 +301,12 @@ The plugin (`plugin/`) declares the MCP server as `assay mcp-serve`, so the `ass
 
 ## Auth + IdP quick-start
 
-Once `assay-engine` is running with the auth module enabled, every IdP capability is reachable over
-HTTP and from Lua via the `assay.auth` stdlib module:
+**Upgrading to assay-engine 0.11.0?** Check the [auth schema version](docs/engine-store-migration.md#auth-compatibility)
+before starting the new binary. Applications now own organisation membership, agent identity
+and their OAuth approval flows. They define namespaces and write relation tuples for Assay
+to check. Standard OIDC consent and sign-in stay in `assay-auth`.
+
+With auth enabled, use HTTP or the `assay.engine.auth` Lua client to reach the identity provider.
 
 ```bash
 # engine.toml — minimum viable v0.2.0 with auth on (0.3.1 adds env-var
@@ -373,7 +377,7 @@ env from a Secret:
 spec:
   containers:
     - name: engine
-      image: ghcr.io/developerinlondon/assay-engine:0.3.1
+      image: ghcr.io/developerinlondon/assay-engine:0.11.0
       args: ["serve", "--config", "/etc/assay/engine.toml"]
       env:
         - name: DATABASE_URL
@@ -394,8 +398,7 @@ spec:
 ```
 
 ```lua
--- Use the assay-auth stdlib module from the assay (Lua) runtime
-local auth = require("assay.auth")
+local auth = require("assay.engine.auth")
 local c = auth.client({ engine_url = "http://localhost:3000" })
 
 local sess = c:login("alice@example.com", "hunter2")

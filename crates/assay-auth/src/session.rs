@@ -18,8 +18,6 @@
 
 pub mod client_ip;
 pub mod login_guard;
-#[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
-pub(crate) mod reauth;
 pub mod recent;
 
 use std::sync::Arc;
@@ -28,8 +26,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cookie::{Cookie, SameSite, time::Duration as CookieDuration};
 use rand::RngCore;
 use url::Url;
-
-use sha2::Digest;
 
 use crate::error::Result;
 use crate::store::{Session, SessionStore, User};
@@ -261,7 +257,6 @@ where
         .route("/whoami", get(whoami_get))
         .route("/profile", put(profile_update))
         .route("/password", put(password_set))
-        .route("/signup/start", post(signup_start))
         .route("/passkey/register/start", post(passkey_register_start))
         .route("/passkey/register/finish", post(passkey_register_finish))
         .route("/passkey/auth/start", post(passkey_auth_start))
@@ -296,14 +291,7 @@ async fn login_post(
         Err(e) => return server_error(&format!("password login: {e:#}")),
     };
     ctx.login_guard.record_success(&keys);
-    mint_session_response(
-        &ctx,
-        &user.id,
-        user.email.clone(),
-        Some(epoch),
-        (crate::console::devices::METHOD_PASSWORD, &headers),
-    )
-    .await
+    mint_session_response(&ctx, &user.id, user.email.clone(), Some(epoch)).await
 }
 
 /// `Some` refusal when `keys` has failed too often; a slowed caller waits here.
@@ -349,156 +337,6 @@ fn too_many_attempts(wait: Duration) -> Response {
     response
 }
 
-/// Hash a plaintext sign-up invite code the way the store persists it
-/// (SHA-256 hex). Shared with the admin mint endpoint so both sides
-/// hash identically.
-pub(crate) fn invite_code_hash(code: &str) -> String {
-    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(code.as_bytes()))
-}
-
-pub(crate) const MAX_ORG_NAME_CHARS: usize = 100;
-
-pub(crate) fn default_org_name(display_name: &str) -> String {
-    format!("{display_name}\u{2019}s Org")
-}
-
-#[derive(Deserialize)]
-struct SignupStartBody {
-    invite_code: String,
-    display_name: String,
-    /// Name of the Org created with the account; defaults to "<name>'s Org".
-    org_name: Option<String>,
-    email: Option<String>,
-    password: Option<String>,
-}
-
-/// Self-service sign-up, step 1: redeem an invite code, create a
-/// passkey-only user, and mint the session the passkey registration
-/// ceremony then runs under. The invite is consumed here (single-use);
-/// an abandoned sign-up leaves a passkey-less user row an operator can
-/// delete — mint a fresh invite to retry.
-async fn signup_start(
-    State(ctx): State<AuthCtx>,
-    headers: HeaderMap,
-    Json(body): Json<SignupStartBody>,
-) -> Response {
-    let display = body.display_name.trim();
-    let code = body.invite_code.trim();
-    if display.is_empty() || code.is_empty() {
-        return bad_request("display_name and invite_code are required");
-    }
-    let org_name = body
-        .org_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map_or_else(|| default_org_name(display), str::to_string);
-    if org_name.chars().count() > MAX_ORG_NAME_CHARS {
-        return bad_request("the Org name is too long");
-    }
-    #[cfg(not(feature = "auth-password"))]
-    if body.password.is_some() {
-        return svc_unavailable("auth-password feature not compiled in");
-    }
-    let password_hash = match body.password.as_deref() {
-        Some(password) => {
-            let email = body.email.as_deref().map(str::trim).unwrap_or("");
-            if email.is_empty() || !email.contains('@') {
-                return bad_request("a valid email is required to sign up with a password");
-            }
-            if password.len() < 10 {
-                return bad_request("password must be at least 10 characters");
-            }
-            #[cfg(feature = "auth-password")]
-            {
-                match crate::password::PasswordHasher::default().hash(password) {
-                    Ok(hash) => Some(hash),
-                    Err(e) => return server_error(&format!("hash password: {e}")),
-                }
-            }
-            #[cfg(not(feature = "auth-password"))]
-            {
-                None
-            }
-        }
-        None => None,
-    };
-    let email = match body.password.as_deref() {
-        Some(_) => body.email.as_deref().map(str::trim).map(str::to_string),
-        None => body.email.clone(),
-    };
-    let email_taken = match email.as_deref() {
-        Some(email) => matches!(ctx.users.get_user_by_email(email).await, Ok(Some(_))),
-        None => false,
-    };
-    if email_taken {
-        return bad_request("email already registered");
-    }
-    let mut id_buf = [0u8; 12];
-    rand::rng().fill_bytes(&mut id_buf);
-    let user = User {
-        id: format!("usr_{}", data_encoding::BASE64URL_NOPAD.encode(&id_buf)),
-        email: email.clone(),
-        email_verified: false,
-        display_name: Some(display.to_string()),
-        created_at: now_secs(),
-        did_slug: None,
-    };
-    if let Err(e) = ctx.users.create_user(&user).await {
-        return server_error(&format!("create user: {e}"));
-    }
-    let code_hash = invite_code_hash(code);
-    match ctx
-        .users
-        .redeem_signup_invite(&code_hash, &user.id, now_secs())
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => {
-            let _ = ctx.users.delete_user(&user.id).await;
-            let invite = ctx.users.get_signup_invite(&code_hash).await.ok().flatten();
-            return unauthorized(crate::signup::rejection_message(
-                invite.as_ref(),
-                now_secs(),
-            ));
-        }
-        Err(e) => {
-            let _ = ctx.users.delete_user(&user.id).await;
-            return server_error(&format!("redeem invite: {e}"));
-        }
-    }
-    // A new account starts at epoch 0; a takeover racing the sign-up moves
-    // it, and then neither the password nor the session lands.
-    if let Some(hash) = password_hash {
-        match ctx
-            .users
-            .set_password_hash_at_epoch(&user.id, &hash, 0)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => return account_changed(),
-            Err(e) => {
-                let _ = ctx.users.delete_user(&user.id).await;
-                return server_error(&format!("set password: {e}"));
-            }
-        }
-    }
-    if !ctx.organisation_only()
-        && let Err(e) = ctx.users.set_tenant_name(&user.id, &org_name).await
-    {
-        tracing::error!(error = %e, user_id = %user.id, "signup: store Org name failed");
-    }
-    crate::signup::provision_new_org(&ctx, &user.id).await;
-    mint_session_response(
-        &ctx,
-        &user.id,
-        user.email.clone(),
-        Some(0),
-        (crate::console::devices::METHOD_INVITE, &headers),
-    )
-    .await
-}
-
 /// Mint an authenticated session for `user_id`, set the session + CSRF
 /// cookies, and return the `200 OK` body. Shared by every successful
 /// authentication path (password + passkey) so they log the user in
@@ -510,7 +348,6 @@ async fn mint_session_response(
     user_id: &str,
     email: Option<String>,
     epoch: Option<i64>,
-    (method, headers): (&str, &HeaderMap),
 ) -> Response {
     let mgr = SessionManager::with_default_duration(ctx.sessions.clone());
     let created = match epoch {
@@ -522,7 +359,6 @@ async fn mint_session_response(
         Ok(None) => return unauthorized("invalid credentials"),
         Err(e) => return server_error(&format!("create session: {e}")),
     };
-    crate::console::devices::record_sign_in(ctx, &session.id, user_id, method, headers).await;
     let public_url = ctx
         .oidc_provider
         .as_ref()
@@ -621,20 +457,6 @@ fn reject_foreign_user_id(claimed: Option<&str>, user: &crate::store::User) -> O
 }
 
 async fn whoami_get(State(ctx): State<AuthCtx>, headers: HeaderMap) -> Response {
-    #[cfg(feature = "auth-jwt")]
-    if parse_cookie(&headers, SESSION_COOKIE).is_none()
-        && let Some(found) = crate::agent_lifecycle::bearer_identity(&ctx, &headers).await
-    {
-        use crate::agent_lifecycle::BearerIdentity;
-        return match found {
-            Ok(BearerIdentity::Agent(identity)) => (StatusCode::OK, Json(identity)).into_response(),
-            Ok(BearerIdentity::User(id)) => match ctx.users.get_user_by_id(&id).await {
-                Ok(Some(user)) => whoami_response(&ctx, &user).await,
-                _ => unauthorized("user unknown"),
-            },
-            Err(resp) => *resp,
-        };
-    }
     let user = match session_user(&ctx, &headers).await {
         Ok(u) => u,
         Err(resp) => return resp,
@@ -653,28 +475,13 @@ async fn whoami_response(ctx: &AuthCtx, user: &User) -> Response {
         .await
         .map(|v| v.len())
         .unwrap_or(0);
-    let photo = match ctx.console.as_ref() {
-        Some(store) => store
-            .user_photo(&user.id)
-            .await
-            .ok()
-            .flatten()
-            .map(|(t, b)| format!("data:{t};base64,{}", data_encoding::BASE64.encode(&b))),
-        None => None,
-    };
     (
         StatusCode::OK,
         Json(json!({
             "user_id": user.id,
-            "photo": photo,
             "email": user.email,
             "email_verified": user.email_verified,
             "display_name": user.display_name,
-            "did": user.did(),
-            "org_id": (!ctx.organisation_only()).then_some(&user.id),
-            "org_name": if ctx.organisation_only() { None } else {
-                ctx.users.get_tenant_name(&user.id).await.ok().flatten()
-            },
             "has_password": has_password,
             "passkey_count": passkey_count,
         })),
@@ -700,27 +507,10 @@ async fn profile_update(
     if name.is_empty() || name.chars().count() > 100 {
         return bad_request("display_name must be 1-100 characters");
     }
-    let renamed = user.display_name.as_deref() != Some(name);
     user.display_name = Some(name.to_string());
     if let Err(e) = ctx.users.update_user(&user).await {
         return server_error(&format!("update profile: {e}"));
     }
-    #[cfg(all(feature = "auth-oidc-provider", feature = "auth-zanzibar"))]
-    if renamed {
-        crate::console::routes::audit::record(
-            &ctx,
-            crate::console::routes::audit::Event::new(
-                &user.id,
-                "account",
-                "account.renamed",
-                &format!("user:{}", user.id),
-            )
-            .detail(json!({ "changed": ["display_name"] })),
-        )
-        .await;
-    }
-    #[cfg(not(all(feature = "auth-oidc-provider", feature = "auth-zanzibar")))]
-    let _ = renamed;
     whoami_response(&ctx, &user).await
 }
 
@@ -974,14 +764,13 @@ struct PasskeyAuthFinishBody {
 
 async fn passkey_auth_finish(
     State(ctx): State<AuthCtx>,
-    headers: HeaderMap,
     Json(body): Json<PasskeyAuthFinishBody>,
 ) -> Response {
     let (user_id, epoch) = match verify_assertion(&ctx, &body.nonce, body.response).await {
         Ok(verified) => verified,
         Err(resp) => return resp,
     };
-    mint_passkey_session(&ctx, &headers, &user_id, epoch).await
+    mint_passkey_session(&ctx, &user_id, epoch).await
 }
 
 /// The user a passkey assertion proves, and their `auth_epoch` as read
@@ -1051,7 +840,6 @@ async fn passkey_login_start(
 
 async fn passkey_login_finish(
     State(ctx): State<AuthCtx>,
-    headers: HeaderMap,
     Json(body): Json<PasskeyAuthFinishBody>,
 ) -> Response {
     let Some(mgr) = ctx.passkeys.as_ref() else {
@@ -1098,7 +886,7 @@ async fn passkey_login_finish(
     if let Err(resp) = confirm_passkey(&ctx, &user_id, &result).await {
         return resp;
     }
-    mint_passkey_session(&ctx, &headers, &user_id, epoch).await
+    mint_passkey_session(&ctx, &user_id, epoch).await
 }
 
 /// Everything after a verified assertion bar the session: resolve the
@@ -1156,24 +944,12 @@ async fn confirm_passkey(
 
 /// Mint a real authenticated session — identical to the password login
 /// path. This is what actually logs the user in.
-async fn mint_passkey_session(
-    ctx: &AuthCtx,
-    headers: &HeaderMap,
-    user_id: &str,
-    epoch: i64,
-) -> Response {
+async fn mint_passkey_session(ctx: &AuthCtx, user_id: &str, epoch: i64) -> Response {
     let email = match ctx.users.get_user_by_id(user_id).await {
         Ok(Some(u)) => u.email,
         _ => None,
     };
-    mint_session_response(
-        ctx,
-        user_id,
-        email,
-        Some(epoch),
-        (crate::console::devices::METHOD_PASSKEY, headers),
-    )
-    .await
+    mint_session_response(ctx, user_id, email, Some(epoch)).await
 }
 
 fn parse_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -1448,7 +1224,7 @@ mod tests {
     use crate::ctx::AuthCtx;
     use crate::passkey::{PasskeyConfig, PasskeyManager};
     use crate::store::UserStore;
-    use crate::store::types::{PasskeyCred, SignupInvite, User};
+    use crate::store::types::{PasskeyCred, User};
 
     /// Minimal in-memory user store for the handler tests. Keyed by
     /// user_id; carries passkeys + a tiny user table.
@@ -1456,18 +1232,13 @@ mod tests {
     struct MemUserStore {
         users: Mutex<HashMap<String, User>>,
         passkeys: Mutex<HashMap<String, Vec<PasskeyCred>>>,
-        invites: Mutex<HashMap<String, SignupInvite>>,
-        tenant_names: Mutex<HashMap<String, String>>,
         passwords: Mutex<HashMap<String, String>>,
     }
 
     #[async_trait::async_trait]
     impl UserStore for MemUserStore {
         async fn create_user(&self, user: &User) -> anyhow::Result<()> {
-            let mut stored = user.clone();
-            if stored.did_slug.is_none() {
-                stored.did_slug = Some(stored.did_slug());
-            }
+            let stored = user.clone();
             self.users.lock().unwrap().insert(stored.id.clone(), stored);
             Ok(())
         }
@@ -1527,16 +1298,6 @@ mod tests {
         }
         async fn delete_user(&self, id: &str) -> anyhow::Result<bool> {
             Ok(self.users.lock().unwrap().remove(id).is_some())
-        }
-        async fn get_tenant_name(&self, user_id: &str) -> anyhow::Result<Option<String>> {
-            Ok(self.tenant_names.lock().unwrap().get(user_id).cloned())
-        }
-        async fn set_tenant_name(&self, user_id: &str, name: &str) -> anyhow::Result<()> {
-            self.tenant_names
-                .lock()
-                .unwrap()
-                .insert(user_id.to_string(), name.to_string());
-            Ok(())
         }
         async fn set_password_hash(&self, user_id: &str, hash: &str) -> anyhow::Result<()> {
             self.passwords
@@ -1617,116 +1378,6 @@ mod tests {
             _user_id: &str,
         ) -> anyhow::Result<Vec<(String, String)>> {
             Ok(vec![])
-        }
-        async fn create_signup_invite(&self, invite: &SignupInvite) -> anyhow::Result<()> {
-            self.invites
-                .lock()
-                .unwrap()
-                .insert(invite.code_hash.clone(), invite.clone());
-            Ok(())
-        }
-        async fn redeem_signup_invite(
-            &self,
-            code_hash: &str,
-            user_id: &str,
-            now: f64,
-        ) -> anyhow::Result<bool> {
-            let mut guard = self.invites.lock().unwrap();
-            match guard.get_mut(code_hash) {
-                Some(inv)
-                    if inv.used_at.is_none()
-                        && inv.revoked_at.is_none()
-                        && inv.expires_at.is_none_or(|exp| exp > now) =>
-                {
-                    inv.used_by_user_id = Some(user_id.to_string());
-                    inv.used_at = Some(now);
-                    Ok(true)
-                }
-                _ => Ok(false),
-            }
-        }
-        async fn list_signup_invites(&self) -> anyhow::Result<Vec<SignupInvite>> {
-            let mut rows: Vec<SignupInvite> =
-                self.invites.lock().unwrap().values().cloned().collect();
-            rows.sort_by(|a, b| b.created_at.partial_cmp(&a.created_at).unwrap());
-            Ok(rows)
-        }
-        async fn create_signup_invite_within_quota(
-            &self,
-            invite: &SignupInvite,
-            limit: i64,
-        ) -> anyhow::Result<bool> {
-            let mut guard = self.invites.lock().unwrap();
-            let live = guard
-                .values()
-                .filter(|i| {
-                    i.created_by_tenant == invite.created_by_tenant
-                        && i.revoked_at.is_none()
-                        && (i.used_at.is_some()
-                            || i.expires_at.is_none_or(|exp| exp > invite.created_at))
-                })
-                .count();
-            if i64::try_from(live).unwrap_or(i64::MAX) >= limit {
-                return Ok(false);
-            }
-            guard.insert(invite.code_hash.clone(), invite.clone());
-            Ok(true)
-        }
-        async fn get_signup_invite(&self, code_hash: &str) -> anyhow::Result<Option<SignupInvite>> {
-            Ok(self.invites.lock().unwrap().get(code_hash).cloned())
-        }
-        async fn list_signup_invites_for_tenant(
-            &self,
-            tenant_id: &str,
-        ) -> anyhow::Result<Vec<SignupInvite>> {
-            let mut rows: Vec<SignupInvite> = self
-                .invites
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|i| i.created_by_tenant.as_deref() == Some(tenant_id))
-                .cloned()
-                .collect();
-            rows.sort_by(|a, b| b.created_at.partial_cmp(&a.created_at).unwrap());
-            Ok(rows)
-        }
-        async fn revoke_signup_invite(
-            &self,
-            tenant_id: &str,
-            code_hash: &str,
-            now: f64,
-        ) -> anyhow::Result<bool> {
-            let mut guard = self.invites.lock().unwrap();
-            match guard.get_mut(code_hash) {
-                Some(i)
-                    if i.created_by_tenant.as_deref() == Some(tenant_id)
-                        && i.used_at.is_none()
-                        && i.revoked_at.is_none() =>
-                {
-                    i.revoked_at = Some(now);
-                    Ok(true)
-                }
-                _ => Ok(false),
-            }
-        }
-        async fn mark_signup_invite_sent(
-            &self,
-            tenant_id: &str,
-            code_hash: &str,
-            email: &str,
-        ) -> anyhow::Result<bool> {
-            let mut guard = self.invites.lock().unwrap();
-            match guard.get_mut(code_hash) {
-                Some(i)
-                    if i.created_by_tenant.as_deref() == Some(tenant_id)
-                        && i.used_at.is_none()
-                        && i.revoked_at.is_none() =>
-                {
-                    i.sent_to_email = Some(email.to_string());
-                    Ok(true)
-                }
-                _ => Ok(false),
-            }
         }
     }
 
@@ -1809,63 +1460,6 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// Sign-up: a valid invite redeems once, mints a session for the
-    /// new passkey-only user, and a second redemption of the same code
-    /// fails without creating another user.
-    #[tokio::test]
-    async fn signup_start_redeems_invite_once() {
-        let users = Arc::new(MemUserStore::default());
-        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
-        let ctx = AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions);
-        let code = "test-invite-code-1234";
-        users
-            .create_signup_invite(&SignupInvite {
-                code_hash: invite_code_hash(code),
-                created_at: now_secs(),
-                expires_at: None,
-                used_by_user_id: None,
-                used_at: None,
-                created_by_tenant: None,
-                sent_to_email: None,
-                revoked_at: None,
-            })
-            .await
-            .unwrap();
-
-        let body = || {
-            Json(SignupStartBody {
-                invite_code: code.to_string(),
-                display_name: "Deepbrain".to_string(),
-                org_name: None,
-                email: None,
-                password: None,
-            })
-        };
-        let resp = signup_start(State(ctx.clone()), HeaderMap::new(), body()).await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(users.users.lock().unwrap().len(), 1);
-
-        let resp2 = signup_start(State(ctx), HeaderMap::new(), body()).await;
-        assert_eq!(resp2.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(users.users.lock().unwrap().len(), 1);
-    }
-
-    async fn seed_signup_invite(users: &MemUserStore, code: &str) {
-        users
-            .create_signup_invite(&SignupInvite {
-                code_hash: invite_code_hash(code),
-                created_at: now_secs(),
-                expires_at: None,
-                used_by_user_id: None,
-                used_at: None,
-                created_by_tenant: None,
-                sent_to_email: None,
-                revoked_at: None,
-            })
-            .await
-            .unwrap();
-    }
-
     /// Strangers can push an email past the slowdown ceiling and hold every
     /// pause permit; the owner's correct password must still sign in.
     #[cfg(feature = "auth-password")]
@@ -1881,21 +1475,20 @@ mod tests {
         );
         let ctx =
             AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions).with_login_guard(guard);
-        let code = "pw-invite-code-9998";
-        seed_signup_invite(&users, code).await;
-        let resp = signup_start(
-            State(ctx.clone()),
-            HeaderMap::new(),
-            Json(SignupStartBody {
-                invite_code: code.to_string(),
-                display_name: "Owner".to_string(),
-                org_name: None,
+        users
+            .create_user(&User {
+                id: "owner".to_string(),
                 email: Some("owner@example.com".to_string()),
-                password: Some("correct horse battery".to_string()),
-            }),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
+                email_verified: true,
+                display_name: Some("Owner".to_string()),
+                created_at: now_secs(),
+            })
+            .await
+            .unwrap();
+        let hash = crate::password::PasswordHasher::default()
+            .hash("correct horse battery")
+            .unwrap();
+        users.set_password_hash("owner", &hash).await.unwrap();
         let keys = login_guard::LoginKeys::new("owner@example.com", None);
         for _ in 0..login_guard::EMAIL_FAILURE_CEILING {
             ctx.login_guard.record_failure(&keys);
@@ -1912,110 +1505,6 @@ mod tests {
         )
         .await;
         assert_eq!(login.status(), StatusCode::OK);
-    }
-
-    #[cfg(feature = "auth-password")]
-    #[tokio::test]
-    async fn signup_with_password_allows_password_login() {
-        let users = Arc::new(MemUserStore::default());
-        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
-        let ctx = AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions);
-        let code = "pw-invite-code-9999";
-        seed_signup_invite(&users, code).await;
-
-        let resp = signup_start(
-            State(ctx.clone()),
-            HeaderMap::new(),
-            Json(SignupStartBody {
-                invite_code: code.to_string(),
-                display_name: "Owner".to_string(),
-                org_name: None,
-                email: Some("owner@example.com".to_string()),
-                password: Some("correct horse battery".to_string()),
-            }),
-        )
-        .await;
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(users.users.lock().unwrap().len(), 1);
-
-        let login = login_post(
-            State(ctx.clone()),
-            client_ip::PeerIp(None),
-            HeaderMap::new(),
-            Json(LoginBody {
-                email: "owner@example.com".to_string(),
-                password: "correct horse battery".to_string(),
-            }),
-        )
-        .await;
-        assert_eq!(login.status(), StatusCode::OK);
-
-        let bad = login_post(
-            State(ctx),
-            client_ip::PeerIp(None),
-            HeaderMap::new(),
-            Json(LoginBody {
-                email: "owner@example.com".to_string(),
-                password: "wrong password wrong".to_string(),
-            }),
-        )
-        .await;
-        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[cfg(feature = "auth-password")]
-    #[tokio::test]
-    async fn signup_password_requires_email_and_length_without_burning_invite() {
-        let users = Arc::new(MemUserStore::default());
-        let sessions: Arc<dyn SessionStore> = Arc::new(MemSessionStore::new());
-        let ctx = AuthCtx::new(users.clone() as Arc<dyn UserStore>, sessions);
-        let code = "pw-invite-code-8888";
-        seed_signup_invite(&users, code).await;
-
-        let no_email = signup_start(
-            State(ctx.clone()),
-            HeaderMap::new(),
-            Json(SignupStartBody {
-                invite_code: code.to_string(),
-                display_name: "Owner".to_string(),
-                org_name: None,
-                email: None,
-                password: Some("correct horse battery".to_string()),
-            }),
-        )
-        .await;
-        assert_eq!(no_email.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(users.users.lock().unwrap().len(), 0);
-
-        let short = signup_start(
-            State(ctx.clone()),
-            HeaderMap::new(),
-            Json(SignupStartBody {
-                invite_code: code.to_string(),
-                display_name: "Owner".to_string(),
-                org_name: None,
-                email: Some("owner@example.com".to_string()),
-                password: Some("short".to_string()),
-            }),
-        )
-        .await;
-        assert_eq!(short.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(users.users.lock().unwrap().len(), 0);
-
-        let valid = signup_start(
-            State(ctx),
-            HeaderMap::new(),
-            Json(SignupStartBody {
-                invite_code: code.to_string(),
-                display_name: "Owner".to_string(),
-                org_name: None,
-                email: Some("owner@example.com".to_string()),
-                password: Some("correct horse battery".to_string()),
-            }),
-        )
-        .await;
-        assert_eq!(valid.status(), StatusCode::OK);
-        assert_eq!(users.users.lock().unwrap().len(), 1);
     }
 
     /// Defect (b): the sign counter round-trips through the store. The
@@ -2091,7 +1580,6 @@ mod tests {
                 email_verified: true,
                 display_name: None,
                 created_at: now_secs(),
-                did_slug: None,
             })
             .await
             .unwrap();
@@ -2102,7 +1590,6 @@ mod tests {
             "user_real",
             Some("real@example.com".to_string()),
             None,
-            ("password", &HeaderMap::new()),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::OK);
@@ -2149,7 +1636,6 @@ mod tests {
                     email_verified: true,
                     display_name: None,
                     created_at: now_secs(),
-                    did_slug: None,
                 })
                 .await
                 .unwrap();
@@ -2274,19 +1760,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whoami_includes_did_tenant_and_auth_methods() {
+    async fn whoami_includes_user_and_auth_methods() {
         let (_, ctx, sid) = registration_fixture().await;
         let (status, body) = call(ctx, "GET", "/whoami", Some(&sid), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["user_id"], json!("user_a"));
-        assert_eq!(body["org_id"], json!("user_a"));
-        assert_eq!(body["did"], json!("did:web:identity.example.test:user_a:a"));
         assert_eq!(body["has_password"], json!(false));
         assert_eq!(body["passkey_count"], json!(0));
     }
 
     #[tokio::test]
-    async fn profile_update_changes_name_keeps_did() {
+    async fn profile_update_changes_name() {
         let (users, ctx, sid) = registration_fixture().await;
         let (status, body) = call(
             ctx.clone(),
@@ -2298,7 +1782,6 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["display_name"], json!("Alice A"));
-        assert_eq!(body["did"], json!("did:web:identity.example.test:user_a:a"));
         let stored = users.get_user_by_id("user_a").await.unwrap().unwrap();
         assert_eq!(stored.display_name.as_deref(), Some("Alice A"));
 
@@ -2321,25 +1804,6 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn human_did_resolves_only_for_matching_slug() {
-        let (users, _, _) = registration_fixture().await;
-        let doc = crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "a")
-            .await
-            .expect("human DID resolves");
-        assert_eq!(doc["id"], json!("did:web:identity.example.test:user_a:a"));
-        assert!(
-            crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_a", "alice",)
-                .await
-                .is_none()
-        );
-        assert!(
-            crate::agent_identity::resolve_human_did_document(users.as_ref(), "user_missing", "a",)
-                .await
-                .is_none()
-        );
     }
 
     #[tokio::test]

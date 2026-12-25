@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::biscuit::BiscuitConfig;
-use crate::store::{AgentIdentityStore, SessionStore, UserStore};
+use crate::store::{SessionStore, UserStore};
 
 #[cfg(feature = "auth-recovery")]
 use crate::recovery::PasswordRecovery;
@@ -27,47 +27,9 @@ use crate::passkey::PasskeyManager;
 #[cfg(feature = "auth-zanzibar")]
 use crate::zanzibar::ZanzibarStore;
 
-/// Data another module stores about an agent.
-#[async_trait::async_trait]
-pub trait DataHook: Send + Sync {
-    /// The agent with `did` in `tenant_id` was removed: drop what is kept
-    /// for it.
-    async fn agent_removed(&self, tenant_id: &str, did: &str) -> anyhow::Result<()>;
-
-    /// The account `user_id`, whose DID was `did`, was purged: drop what is
-    /// kept for it. Runs again if the purge is retried.
-    async fn account_purged(&self, user_id: &str, did: &str) -> anyhow::Result<()>;
-}
-
-#[derive(Clone, Default)]
-pub struct DataHooks(Arc<std::sync::RwLock<Vec<Arc<dyn DataHook>>>>);
-
-impl DataHooks {
-    pub fn register(&self, hook: Arc<dyn DataHook>) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).push(hook);
-    }
-
-    pub async fn agent_removed(&self, tenant_id: &str, did: &str) -> anyhow::Result<()> {
-        let hooks = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();
-        for h in hooks {
-            h.agent_removed(tenant_id, did).await?;
-        }
-        Ok(())
-    }
-
-    pub async fn account_purged(&self, user_id: &str, did: &str) -> anyhow::Result<()> {
-        let hooks = self.0.read().unwrap_or_else(|e| e.into_inner()).clone();
-        for h in hooks {
-            h.account_purged(user_id, did).await?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct AuthCtx {
-    organisation_only: bool,
     /// Authoritative user record store. Carries password hashes,
     /// upstream-provider links, and passkeys.
     pub users: Arc<dyn UserStore>,
@@ -76,29 +38,6 @@ pub struct AuthCtx {
     /// Failed password logins, per account and per client address.
     #[cfg(feature = "auth-session")]
     pub login_guard: Arc<crate::session::login_guard::LoginGuard>,
-    /// Agent identity store (blueprints/instances). Optional.
-    pub agent_identity: Option<Arc<dyn AgentIdentityStore>>,
-    /// Tenant console state: groups, grant requests, personal access
-    /// tokens, tenant audit, agent last-seen. Optional; console routes
-    /// answer 503 without it.
-    pub console: Option<Arc<dyn crate::console::ConsoleStore>>,
-    /// Email sender for member notifications; `None` sends nothing.
-    pub notifier: Option<Arc<dyn crate::console::notify::Notifier>>,
-    /// URL guard and sealing key for the audit export sink.
-    pub outbound: Option<Arc<crate::outbound::Outbound>>,
-    /// Modules holding per-agent or per-account data (messages) register
-    /// here; removal and erasure call every hook. Shared by every clone.
-    pub data_hooks: DataHooks,
-    /// Optional vault-backed profile reader for recovery bundles.
-    /// Wired by the engine when the vault module is present.
-    pub recovery_profile: Option<Arc<dyn crate::store::RecoveryProfileReader>>,
-    /// Mails sign-up invite codes. Optional; the send route answers 503
-    /// without it.
-    pub invite_mailer: Option<Arc<dyn crate::signup::InviteMailer>>,
-    /// Page an invite email links to, `?code=` appended.
-    pub signup_url: Option<String>,
-    /// Services every new Org is subscribed to at sign-up.
-    pub signup_services: Vec<crate::signup::SignupService>,
     #[cfg(feature = "auth-recovery")]
     pub recovery: Option<PasswordRecovery>,
     /// Biscuit capability-token issuer + verifier. Foundational
@@ -173,16 +112,6 @@ impl AuthCtx {
             sessions,
             #[cfg(feature = "auth-session")]
             login_guard: Arc::default(),
-            agent_identity: None,
-            console: None,
-            notifier: None,
-            outbound: None,
-            data_hooks: DataHooks::default(),
-            recovery_profile: None,
-            invite_mailer: None,
-            signup_url: None,
-            organisation_only: false,
-            signup_services: Vec::new(),
             #[cfg(feature = "auth-recovery")]
             recovery: None,
             biscuit: BiscuitConfig::generate_ephemeral(),
@@ -285,50 +214,6 @@ impl AuthCtx {
     #[cfg(feature = "auth-oidc-provider")]
     pub fn with_oidc_provider(mut self, oidc_provider: OidcProviderConfig) -> Self {
         self.oidc_provider = Some(oidc_provider);
-        self
-    }
-
-    pub fn with_agent_identity(mut self, store: Arc<dyn AgentIdentityStore>) -> Self {
-        self.agent_identity = Some(store);
-        self
-    }
-
-    /// Require explicit organisations for workspace operations and consent.
-    pub fn with_organisation_only(mut self, enabled: bool) -> Self {
-        self.organisation_only = enabled;
-        self
-    }
-
-    pub fn organisation_only(&self) -> bool {
-        self.organisation_only
-    }
-
-    pub(crate) fn permits_org(&self, id: &str) -> bool {
-        !self.organisation_only || id.starts_with(crate::console::orgs::ORG_PREFIX)
-    }
-
-    pub fn with_console(mut self, store: Arc<dyn crate::console::ConsoleStore>) -> Self {
-        self.console = Some(store);
-        self
-    }
-
-    pub fn with_signup(
-        mut self,
-        mailer: Option<Arc<dyn crate::signup::InviteMailer>>,
-        signup_url: String,
-        services: Vec<crate::signup::SignupService>,
-    ) -> Self {
-        self.invite_mailer = mailer;
-        self.signup_url = Some(signup_url);
-        self.signup_services = services;
-        self
-    }
-
-    pub fn with_recovery_profile(
-        mut self,
-        reader: Arc<dyn crate::store::RecoveryProfileReader>,
-    ) -> Self {
-        self.recovery_profile = Some(reader);
         self
     }
 }
