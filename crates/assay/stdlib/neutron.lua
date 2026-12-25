@@ -270,7 +270,7 @@ function M.client(url, opts)
     error("neutron: unsupported method " .. tostring(method))
   end
 
-  local function seg(v) return urlmod.encode(tostring(v)) end
+  local function seg(v) return urlmod.segment(v) end
 
   local function qs(path_str, query)
     if not query then return path_str end
@@ -328,11 +328,11 @@ function M.client(url, opts)
   end
 
   function c.agents:update(id, config)
-    return request("PUT", "/api/admin/agents/" .. id, config)
+    return request("PUT", "/api/admin/agents/" .. seg(id), config)
   end
 
   function c.agents:delete(id)
-    return request("DELETE", "/api/admin/agents/" .. id)
+    return request("DELETE", "/api/admin/agents/" .. seg(id))
   end
 
   function c.agents:core()
@@ -353,15 +353,15 @@ function M.client(url, opts)
 
   --- opts: { value?, note?, agents? } — omit value to keep the stored one.
   function c.secrets:set(name, opts_)
-    return request("PUT", "/api/admin/secrets/" .. name, opts_ or {}).secrets
+    return request("PUT", "/api/admin/secrets/" .. seg(name), opts_ or {}).secrets
   end
 
   function c.secrets:value(name)
-    return request("GET", "/api/admin/secrets/" .. name .. "/value").value
+    return request("GET", "/api/admin/secrets/" .. seg(name) .. "/value").value
   end
 
   function c.secrets:delete(name)
-    return request("DELETE", "/api/admin/secrets/" .. name).secrets
+    return request("DELETE", "/api/admin/secrets/" .. seg(name)).secrets
   end
 
   -- ===== Connections (git-host bot identities) =====
@@ -375,11 +375,11 @@ function M.client(url, opts)
   --- opts: { kind (gitlab|github, required), base_url?, token?, agents? } —
   --- agents scopes the connection to specific agents (their bot identity).
   function c.connections:set(name, opts_)
-    return request("PUT", "/api/admin/connections/" .. name, opts_).connections
+    return request("PUT", "/api/admin/connections/" .. seg(name), opts_).connections
   end
 
   function c.connections:delete(name)
-    return request("DELETE", "/api/admin/connections/" .. name).connections
+    return request("DELETE", "/api/admin/connections/" .. seg(name)).connections
   end
 
   -- ===== Resources (workspaces + guides) =====
@@ -398,11 +398,11 @@ function M.client(url, opts)
   end
 
   function c.resources:update(id, body)
-    return request("PUT", "/api/admin/resources/" .. id, body)
+    return request("PUT", "/api/admin/resources/" .. seg(id), body)
   end
 
   function c.resources:delete(id)
-    return request("DELETE", "/api/admin/resources/" .. id)
+    return request("DELETE", "/api/admin/resources/" .. seg(id))
   end
 
   -- ===== Roles =====
@@ -418,11 +418,11 @@ function M.client(url, opts)
   end
 
   function c.roles:member(id, email, action)
-    return request("PUT", "/api/admin/roles/" .. id .. "/members", { email = email, action = action })
+    return request("PUT", "/api/admin/roles/" .. seg(id) .. "/members", { email = email, action = action })
   end
 
   function c.roles:delete(id)
-    return request("DELETE", "/api/admin/roles/" .. id)
+    return request("DELETE", "/api/admin/roles/" .. seg(id))
   end
 
   -- ===== API tokens =====
@@ -438,7 +438,7 @@ function M.client(url, opts)
   end
 
   function c.tokens:revoke(name)
-    return request("DELETE", "/api/admin/tokens/" .. name).tokens
+    return request("DELETE", "/api/admin/tokens/" .. seg(name)).tokens
   end
 
   -- ===== Instance settings / channels / users / usage =====
@@ -474,8 +474,8 @@ function M.client(url, opts)
   --- opts: { from?, to? } (ISO timestamps)
   function c.usage:get(opts_)
     local q = {}
-    if opts_ and opts_.from then q[#q + 1] = "from=" .. opts_.from end
-    if opts_ and opts_.to then q[#q + 1] = "to=" .. opts_.to end
+    if opts_ and opts_.from then q[#q + 1] = "from=" .. urlmod.encode(opts_.from) end
+    if opts_ and opts_.to then q[#q + 1] = "to=" .. urlmod.encode(opts_.to) end
     local suffix = #q > 0 and ("?" .. table.concat(q, "&")) or ""
     return request("GET", "/api/admin/usage" .. suffix)
   end

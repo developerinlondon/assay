@@ -16,6 +16,8 @@ These can affect existing callers.
   again. assay's own clients send no `Referer`.
 - Path arguments are validated: ids must be whole positive numbers, and `""`, `"."` and `".."` are
   refused. GitHub owner and repository names are limited to letters, digits, `.`, `_` and `-`.
+- Neutron ids are encoded as one path segment, `""`, `"."` and `".."` are refused, and usage
+  timestamps are encoded.
 - Query values are encoded. GitLab, ClickUp, Plane and Datadog calls refuse option keys they do not
   document. A policy with `modules.allow` also needs `assay.url` for the modules that now use it.
 - Result limits, `max_keys` and Jev `attempts` (at most 10) are range checked.

@@ -7,6 +7,7 @@ mod errors;
 mod github;
 mod gitlab;
 mod isolation;
+mod neutron;
 mod replies;
 mod saas;
 mod storage;
