@@ -4,6 +4,7 @@
 mod common;
 
 mod github;
+mod gitlab;
 
 use common::run_lua;
 use wiremock::matchers::any;

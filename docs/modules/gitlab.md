@@ -14,6 +14,16 @@ local gitlab = require("assay.gitlab")
 local c = gitlab.client("https://gitlab.example.com", { token = "glpat-xxxx" })
 ```
 
+### Arguments and replies
+
+- Numeric ids (`iid`, pipeline, job, hook, environment, deploy token and registry repository ids)
+  must be whole positive numbers.
+- Project and group paths, SHAs, branch, tag and file names are each encoded as one path segment;
+  `""`, `"."` and `".."` are refused.
+- Each call that takes options accepts only that call's documented GitLab parameters and fails on
+  any other key, naming it.
+- `runners_token` is removed from every reply.
+
 ### c.projects
 
 - `c.projects:list(opts?)` -> `[project]` — List projects. Options: `search`, `order_by`, `sort`,
