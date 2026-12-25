@@ -1055,3 +1055,28 @@ async fn a_write_blocked_by_read_only_mode_was_not_sent() {
     }
     assert!(sent(&server).await.is_empty());
 }
+
+#[tokio::test]
+async fn status_rows_read_the_link_id_and_error_under_the_vendors_names() {
+    let server = MockServer::start().await;
+    let rows = vec![
+        json!({ "platform": "x", "success": true, "post_url": "https://example.com/p",
+                "platform_post_id": "123" }),
+        json!({ "platform": "linkedin", "success": false, "error_message": "expired" }),
+        json!({ "platform": "tiktok", "success": true, "url": "https://example.com/own",
+                "post_url": "https://example.com/other", "post_id": "own",
+                "platform_post_id": "other", "error": "own", "error_message": "other" }),
+    ];
+    let body = status_body("completed", 3, rows);
+    mount(&server, "GET", "/api/uploadposts/status", reply(200, body)).await;
+    ok(
+        &server,
+        r#"local p = c:status("req-1").platforms
+        check(p[1].url == "https://example.com/p" and p[1].post_id == "123", p[1].url)
+        check(p[1].error == nil)
+        check(p[2].error == "expired" and p[2].url == nil and p[2].post_id == nil)
+        check(p[3].url == "https://example.com/own" and p[3].post_id == "own")
+        check(p[3].error == "own")"#,
+    )
+    .await;
+}
