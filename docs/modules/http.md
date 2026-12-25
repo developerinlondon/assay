@@ -12,9 +12,8 @@ followed only when every caller header is one of `Accept`, `Accept-Language`, `C
 `User-Agent`, the URL has no username or password, and no request body would be sent again.
 Otherwise the call fails. To follow such a redirect, create a client with
 `http.client({ follow_redirects = false })`, read `headers.location`, and request it without them.
-An embedder that passes its own client to `create_vm` must build it with
-`.redirect(assay::lua::builtins::http::redirect_policy())` for this rule to cover `http.*` and
-`http.download`.
+An embedder that passes its own client to `create_vm` must build it from
+`assay::lua::builtins::http::client_builder()` for this rule to cover `http.*` and `http.download`.
 
 - `http.get(url, opts?)` → `{status, body, headers}` — GET request
 - `http.post(url, body, opts?)` → `{status, body, headers}` — POST request (auto-JSON if table body)

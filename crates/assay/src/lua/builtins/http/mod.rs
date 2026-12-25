@@ -4,7 +4,7 @@ use rand::RngExt;
 mod redirect;
 #[cfg(feature = "server")]
 mod server;
-pub use redirect::policy as redirect_policy;
+pub use redirect::{client_builder, policy as redirect_policy};
 #[cfg(feature = "server")]
 pub use server::LuaAxumRouter;
 
@@ -15,7 +15,7 @@ impl UserData for HttpClient {}
 /// dispatches a call made on one of those client handles.
 fn register_client_handles(lua: &Lua, http_table: &Table) -> mlua::Result<()> {
     let client_fn = lua.create_async_function(|lua, opts: Option<Table>| async move {
-        let mut builder = reqwest::Client::builder().referer(false);
+        let mut builder = client_builder();
 
         let timeout_secs: f64 = opts
             .as_ref()
@@ -27,11 +27,9 @@ fn register_client_handles(lua: &Lua, http_table: &Table) -> mlua::Result<()> {
             .as_ref()
             .and_then(|t| t.get::<bool>("follow_redirects").ok())
             .unwrap_or(true);
-        builder = builder.redirect(if follow_redirects {
-            redirect_policy()
-        } else {
-            reqwest::redirect::Policy::none()
-        });
+        if !follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
 
         if let Some(ref opts_table) = opts {
             if let Ok(ca_path) = opts_table.get::<String>("ca_cert_file") {

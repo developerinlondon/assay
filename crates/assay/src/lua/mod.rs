@@ -179,16 +179,22 @@ fn resolve_policy(
     }
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 #[allow(dead_code)]
 pub fn create_vm(client: reqwest::Client) -> Result<Lua> {
     create_vm_configured(client, None, readonly_from_env())
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 #[allow(dead_code)]
 pub fn create_vm_with_lib_path(client: reqwest::Client, lib_path: String) -> Result<Lua> {
     create_vm_configured(client, Some(lib_path), readonly_from_env())
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 #[allow(dead_code)]
 pub fn create_vm_with_paths(
     client: reqwest::Client,
@@ -197,6 +203,8 @@ pub fn create_vm_with_paths(
     create_vm_configured(client, global_modules_path, readonly_from_env())
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 pub fn create_vm_configured(
     client: reqwest::Client,
     global_modules_path: Option<String>,
@@ -217,12 +225,17 @@ pub fn create_vm_configured(
     )
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 pub fn create_vm_with_options(client: reqwest::Client, options: VmOptions) -> Result<Lua> {
     create_vm_with_policy(client, options, None)
 }
 
 /// Same as `create_vm_with_options`, with an explicit policy for embedders
 /// that resolve one themselves instead of through `ASSAY_POLICY_FILE`.
+///
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 pub fn create_vm_with_policy(
     client: reqwest::Client,
     options: VmOptions,

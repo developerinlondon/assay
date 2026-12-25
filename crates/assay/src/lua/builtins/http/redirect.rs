@@ -56,6 +56,14 @@ pub fn policy() -> Policy {
     })
 }
 
+/// A client builder with the redirect rule applied and no `Referer`. An
+/// embedder builds the client it gives `create_vm*` from this: the rule for
+/// `http.*` and `http.download` lives in that client, and one built any other
+/// way does not have it.
+pub fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().redirect(policy()).referer(false)
+}
+
 /// Run `send` with `guard` judging each redirect it follows.
 pub(crate) async fn guarded<F: std::future::Future>(guard: Guard, send: F) -> F::Output {
     GUARD.scope(guard, send).await

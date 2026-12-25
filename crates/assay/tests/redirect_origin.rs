@@ -9,10 +9,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const KEY: &str = "dummy-key-123";
 
 fn vm() -> mlua::Lua {
-    let client = reqwest::Client::builder()
+    let client = assay::lua::builtins::http::client_builder()
         .timeout(Duration::from_secs(10))
-        .redirect(assay::lua::builtins::http::redirect_policy())
-        .referer(false)
         .build()
         .unwrap();
     assay::lua::create_vm(client).unwrap()
