@@ -15,13 +15,47 @@
 --- @quickref c.runs:list(repo, opts?) -> {workflow_runs} | List workflow runs
 --- @quickref c.runs:get(repo, run_id) -> run | Get workflow run details
 --- @quickref c:graphql(query, variables?) -> data | Execute GraphQL query
+--- @quickref c:latest_release(owner, repo) -> release | Get latest release with the client's token
 --- @quickref github.latest_release(owner, repo, opts?) -> release | Get latest release
 --- @quickref github.find_asset(release, name_pattern) -> asset | Match asset by Lua pattern
 --- @quickref github.fetch_asset_text(asset) -> string | Download asset body
 --- @quickref github.fetch_asset_bytes(asset) -> string | Download asset body (alias)
 --- @quickref github.release_checksum(release, opts) -> hex | Look up sibling .sha256 digest
 
+local url = require("assay.url")
+
 local M = {}
+
+local function scrub(value)
+  if type(value) ~= "table" then return value end
+  value.temp_clone_token = nil
+  for _, child in pairs(value) do scrub(child) end
+  return value
+end
+
+local function parse_reply(body)
+  return scrub(json.parse(body))
+end
+
+local function repo_path(owner, name)
+  for _, part in ipairs({ owner, name }) do
+    if type(part) ~= "string" or not part:match("^[%w._-]+$") or part == "." or part == ".." then
+      error("github: invalid repo owner or name: " .. tostring(part))
+    end
+  end
+  return "/repos/" .. owner .. "/" .. name
+end
+
+local function query(params)
+  local qs = url.encode_form(params)
+  return qs == "" and "" or "?" .. qs
+end
+
+local function pick(source, keys)
+  local out = {}
+  for _, key in ipairs(keys) do out[key] = source[key] end
+  return out
+end
 
 function M.client(opts)
   opts = opts or {}
@@ -41,12 +75,12 @@ function M.client(opts)
     return h
   end
 
-  local function parse_repo(repo)
-    local owner, name = repo:match("^([^/]+)/(.+)$")
+  local function repository(repo)
+    local owner, name = tostring(repo):match("^([^/]+)/(.+)$")
     if not owner then
-      error("github: invalid repo format, expected 'owner/repo': " .. repo)
+      error("github: invalid repo format, expected 'owner/repo': " .. tostring(repo))
     end
-    return owner, name
+    return repo_path(owner, name)
   end
 
   local function api_get(path_str)
@@ -55,7 +89,7 @@ function M.client(opts)
     if resp.status ~= 200 then
       error("github: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. resp.body)
     end
-    return json.parse(resp.body)
+    return parse_reply(resp.body)
   end
 
   local function api_post(path_str, payload)
@@ -63,7 +97,7 @@ function M.client(opts)
     if resp.status ~= 200 and resp.status ~= 201 then
       error("github: POST " .. path_str .. " HTTP " .. resp.status .. ": " .. resp.body)
     end
-    return json.parse(resp.body)
+    return parse_reply(resp.body)
   end
 
   local function api_put(path_str, payload)
@@ -72,7 +106,7 @@ function M.client(opts)
       error("github: PUT " .. path_str .. " HTTP " .. resp.status .. ": " .. resp.body)
     end
     if resp.body and resp.body ~= "" then
-      return json.parse(resp.body)
+      return parse_reply(resp.body)
     end
     return true
   end
@@ -86,36 +120,21 @@ function M.client(opts)
   c.pulls = {}
 
   function c.pulls:get(repo, number)
-    local owner, name = parse_repo(repo)
-    return api_get("/repos/" .. owner .. "/" .. name .. "/pulls/" .. number)
+    return api_get(repository(repo) .. "/pulls/" .. url.id(number))
   end
 
   function c.pulls:list(repo, pr_opts)
-    pr_opts = pr_opts or {}
-    local owner, name = parse_repo(repo)
-    local params = {}
-    if pr_opts.state then params[#params + 1] = "state=" .. pr_opts.state end
-    if pr_opts.sort then params[#params + 1] = "sort=" .. pr_opts.sort end
-    if pr_opts.direction then params[#params + 1] = "direction=" .. pr_opts.direction end
-    if pr_opts.per_page then params[#params + 1] = "per_page=" .. pr_opts.per_page end
-    local qs = ""
-    if #params > 0 then qs = "?" .. table.concat(params, "&") end
-    return api_get("/repos/" .. owner .. "/" .. name .. "/pulls" .. qs)
+    local params = pick(pr_opts or {}, { "state", "sort", "direction", "per_page" })
+    return api_get(repository(repo) .. "/pulls" .. query(params))
   end
 
   function c.pulls:reviews(repo, number)
-    local owner, name = parse_repo(repo)
-    return api_get("/repos/" .. owner .. "/" .. name .. "/pulls/" .. number .. "/reviews")
+    return api_get(repository(repo) .. "/pulls/" .. url.id(number) .. "/reviews")
   end
 
   function c.pulls:merge(repo, number, merge_opts)
-    merge_opts = merge_opts or {}
-    local owner, name = parse_repo(repo)
-    local payload = {}
-    if merge_opts.merge_method then payload.merge_method = merge_opts.merge_method end
-    if merge_opts.commit_title then payload.commit_title = merge_opts.commit_title end
-    if merge_opts.commit_message then payload.commit_message = merge_opts.commit_message end
-    return api_put("/repos/" .. owner .. "/" .. name .. "/pulls/" .. number .. "/merge", payload)
+    local payload = pick(merge_opts or {}, { "merge_method", "commit_title", "commit_message" })
+    return api_put(repository(repo) .. "/pulls/" .. url.id(number) .. "/merge", payload)
   end
 
   -- ===== Issues =====
@@ -123,40 +142,23 @@ function M.client(opts)
   c.issues = {}
 
   function c.issues:list(repo, issue_opts)
-    issue_opts = issue_opts or {}
-    local owner, name = parse_repo(repo)
-    local params = {}
-    if issue_opts.state then params[#params + 1] = "state=" .. issue_opts.state end
-    if issue_opts.labels then params[#params + 1] = "labels=" .. issue_opts.labels end
-    if issue_opts.sort then params[#params + 1] = "sort=" .. issue_opts.sort end
-    if issue_opts.direction then params[#params + 1] = "direction=" .. issue_opts.direction end
-    if issue_opts.per_page then params[#params + 1] = "per_page=" .. issue_opts.per_page end
-    local qs = ""
-    if #params > 0 then qs = "?" .. table.concat(params, "&") end
-    return api_get("/repos/" .. owner .. "/" .. name .. "/issues" .. qs)
+    local params = pick(issue_opts or {}, { "state", "labels", "sort", "direction", "per_page" })
+    return api_get(repository(repo) .. "/issues" .. query(params))
   end
 
   function c.issues:get(repo, number)
-    local owner, name = parse_repo(repo)
-    return api_get("/repos/" .. owner .. "/" .. name .. "/issues/" .. number)
+    return api_get(repository(repo) .. "/issues/" .. url.id(number))
   end
 
   function c.issues:create(repo, title, body, create_opts)
-    create_opts = create_opts or {}
-    local owner, name = parse_repo(repo)
-    local payload = {
-      title = title,
-      body = body,
-    }
-    if create_opts.labels then payload.labels = create_opts.labels end
-    if create_opts.assignees then payload.assignees = create_opts.assignees end
-    if create_opts.milestone then payload.milestone = create_opts.milestone end
-    return api_post("/repos/" .. owner .. "/" .. name .. "/issues", payload)
+    local payload = pick(create_opts or {}, { "labels", "assignees", "milestone" })
+    payload.title = title
+    payload.body = body
+    return api_post(repository(repo) .. "/issues", payload)
   end
 
   function c.issues:create_note(repo, number, body)
-    local owner, name = parse_repo(repo)
-    return api_post("/repos/" .. owner .. "/" .. name .. "/issues/" .. number .. "/comments", {
+    return api_post(repository(repo) .. "/issues/" .. url.id(number) .. "/comments", {
       body = body,
     })
   end
@@ -166,8 +168,7 @@ function M.client(opts)
   c.repos = {}
 
   function c.repos:get(repo)
-    local owner, name = parse_repo(repo)
-    return api_get("/repos/" .. owner .. "/" .. name)
+    return api_get(repository(repo))
   end
 
   -- ===== Workflow Runs =====
@@ -175,20 +176,23 @@ function M.client(opts)
   c.runs = {}
 
   function c.runs:list(repo, runs_opts)
-    runs_opts = runs_opts or {}
-    local owner, name = parse_repo(repo)
-    local params = {}
-    if runs_opts.status then params[#params + 1] = "status=" .. runs_opts.status end
-    if runs_opts.branch then params[#params + 1] = "branch=" .. runs_opts.branch end
-    if runs_opts.per_page then params[#params + 1] = "per_page=" .. runs_opts.per_page end
-    local qs = ""
-    if #params > 0 then qs = "?" .. table.concat(params, "&") end
-    return api_get("/repos/" .. owner .. "/" .. name .. "/actions/runs" .. qs)
+    local params = pick(runs_opts or {}, { "status", "branch", "per_page" })
+    return api_get(repository(repo) .. "/actions/runs" .. query(params))
   end
 
   function c.runs:get(repo, run_id)
-    local owner, name = parse_repo(repo)
-    return api_get("/repos/" .. owner .. "/" .. name .. "/actions/runs/" .. run_id)
+    return api_get(repository(repo) .. "/actions/runs/" .. url.id(run_id))
+  end
+
+  -- ===== Releases =====
+
+  -- Uses this client's token and address; see `M.latest_release` for the form
+  -- that takes its own.
+  function c:latest_release(owner, repo, extra)
+    if extra ~= nil then
+      error("github: c:latest_release takes no options")
+    end
+    return M.latest_release(owner, repo, { token = token, base_url = base_url })
   end
 
   -- ===== GraphQL (top-level, not resource-scoped) =====
@@ -231,12 +235,12 @@ end
 function M.latest_release(owner, repo, opts)
   opts = opts or {}
   local base_url = release_base_url(opts)
-  local url = base_url .. "/repos/" .. owner .. "/" .. repo .. "/releases/latest"
-  local resp = http.get(url, { headers = release_headers(release_token(opts)) })
+  local address = base_url .. repo_path(owner, repo) .. "/releases/latest"
+  local resp = http.get(address, { headers = release_headers(release_token(opts)) })
   if resp.status ~= 200 then
-    error("github.latest_release: GET " .. url .. " HTTP " .. resp.status .. ": " .. resp.body)
+    error("github.latest_release: GET " .. address .. " HTTP " .. resp.status .. ": " .. resp.body)
   end
-  local rel = json.parse(resp.body)
+  local rel = parse_reply(resp.body)
   if rel.tag_name then
     rel.version = (rel.tag_name:gsub("^v", ""))
   end
