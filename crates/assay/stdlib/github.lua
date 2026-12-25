@@ -83,7 +83,7 @@ function M.client(opts)
     local resp = http.get(base_url .. path_str, { headers = headers() })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("github: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("github: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "temp_clone_token"))
     end
     return parse_reply(resp.body)
   end
@@ -91,7 +91,7 @@ function M.client(opts)
   local function api_post(path_str, payload)
     local resp = http.post(base_url .. path_str, payload, { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 201 then
-      error("github: POST " .. path_str .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("github: POST " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "temp_clone_token"))
     end
     return parse_reply(resp.body)
   end
@@ -99,7 +99,7 @@ function M.client(opts)
   local function api_put(path_str, payload)
     local resp = http.put(base_url .. path_str, payload or {}, { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("github: PUT " .. path_str .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("github: PUT " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "temp_clone_token"))
     end
     if resp.body and resp.body ~= "" then
       return parse_reply(resp.body)
@@ -238,7 +238,7 @@ function M.latest_release(owner, repo, opts)
   local address = base_url .. repo_path(owner, repo) .. "/releases/latest"
   local resp = http.get(address, { headers = release_headers(release_token(opts)) })
   if resp.status ~= 200 then
-    error("github.latest_release: GET " .. address .. " HTTP " .. resp.status .. ": " .. resp.body)
+    error("github.latest_release: GET " .. address .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "temp_clone_token"))
   end
   local rel = parse_reply(resp.body)
   if rel.tag_name then

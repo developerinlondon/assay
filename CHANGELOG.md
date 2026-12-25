@@ -22,8 +22,12 @@ These can affect existing callers.
 - Replies no longer carry `temp_clone_token`, `runners_token`, `sharing.token`, `editor_token`, or
   the vendor row on Salesforge mailbox listings.
 - Datadog repeats a write only after a 429; a server error is retried for reads only.
-- A Plane comment given as a string is escaped, and `access = "EXTERNAL"` needs
+- A Plane comment given as a string is escaped, and any `access` other than `"INTERNAL"` needs
   `{ external = true }`.
+- AWS errors report only the error code and message, with the client's credentials masked. GitHub,
+  GitLab and ClickUp error bodies lose the same fields as their replies.
+- A list given as a GitLab query option is sent as `key[]`; any other table is refused, as is a
+  table value in `url.encode_form`.
 
 ### Added
 

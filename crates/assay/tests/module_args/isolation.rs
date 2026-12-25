@@ -164,3 +164,30 @@ async fn cluster_and_key_file_sources_are_refused() {
         assert!(err.contains("host credentials are off"), "{call}: {err}");
     }
 }
+
+#[tokio::test]
+async fn the_isolation_flag_cannot_be_assigned() {
+    let script = r#"
+        assert.eq(pcall(function() env.isolated = false end), false)
+        assert.eq(pcall(setmetatable, env, {}), false)
+        assert.eq(env.isolated, true)
+    "#;
+    eval(&isolated(&[]), script).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_isolated_vm_cannot_change_the_process_environment() {
+    let script = r#"assert.eq(pcall(env.set, "ASSAY_ISOLATION_WRITTEN", "x"), false)"#;
+    eval(&isolated(&[]), script).await.unwrap();
+    assert!(std::env::var("ASSAY_ISOLATION_WRITTEN").is_err());
+}
+
+#[tokio::test]
+async fn neutronid_takes_no_address_from_an_unlisted_name() {
+    let server = crate::answering(serde_json::json!([])).await;
+    // No other test of this binary reads this name.
+    unsafe { std::env::set_var("ASSAY_ENGINE_URL", server.uri()) };
+    let script = r#"pcall(function() neutronid.client():list_blueprints() end)"#;
+    eval(&isolated(&[]), script).await.unwrap();
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

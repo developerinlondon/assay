@@ -9,6 +9,7 @@
 --- @quickref url.id(v) -> string | Format a numeric id; refuses all but whole positive numbers
 --- @quickref url.path(s) -> string | Encode a "/"-separated path; refuses "." and ".." parts
 --- @quickref url.strip(value, names) -> value | Remove keys at every depth; "a.b" removes b inside a
+--- @quickref url.strip_body(body, names) -> string | strip for a reply held as text
 --- @quickref url.only_keys(t, words, label) -> t | Refuse option keys outside a space-separated list
 
 local M = {}
@@ -85,6 +86,13 @@ function M.strip(value, names)
   return value
 end
 
+-- `strip` for a reply that may not be JSON, such as an error body.
+function M.strip_body(body, names)
+  local ok, doc = pcall(json.parse, body or "")
+  if not ok or type(doc) ~= "table" then return body or "" end
+  return json.encode(M.strip(doc, names))
+end
+
 -- `key[]` and `not[key]` spell an array and a negated filter of `key`.
 function M.only_keys(given, words, label)
   if given == nil then return nil end
@@ -101,6 +109,7 @@ function M.only_keys(given, words, label)
 end
 
 local function stringify(v)
+  if type(v) == "table" then error("url.encode_form: a value is a table") end
   if type(v) == "boolean" then
     return v and "true" or "false"
   end

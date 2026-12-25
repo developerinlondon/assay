@@ -302,7 +302,7 @@ function M.client(opts)
   function c.comments:create(project_id, item_id, body, comment_opts)
     local payload = type(body) == "table" and body
       or { comment_html = "<p>" .. tostring(body):gsub("[&<>\"']", HTML_ESCAPES) .. "</p>" }
-    if tostring(payload.access):upper() == "EXTERNAL"
+    if payload.access ~= nil and payload.access ~= "INTERNAL"
       and not (comment_opts and comment_opts.external == true) then
       error("plane: an external comment needs opts.external = true")
     end

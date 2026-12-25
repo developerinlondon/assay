@@ -123,7 +123,7 @@ function M.client(opts)
       { headers = headers() })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("clickup: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("clickup: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "sharing.token editor_token"))
     end
     return decode(resp)
   end
@@ -133,7 +133,7 @@ function M.client(opts)
       { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 201 and resp.status ~= 204 then
       error("clickup: " .. method .. " " .. path_str .. " HTTP " .. resp.status .. ": " ..
-        (resp.body or ""))
+        url.strip_body(resp.body, "sharing.token editor_token"))
     end
     return decode(resp)
   end
@@ -150,7 +150,7 @@ function M.client(opts)
     local resp = http.delete(base_url .. version .. path_str .. build_query(query_params),
       { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("clickup: DELETE " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("clickup: DELETE " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "sharing.token editor_token"))
     end
     return true
   end

@@ -3,6 +3,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod errors;
 mod github;
 mod gitlab;
 mod isolation;

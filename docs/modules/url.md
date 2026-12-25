@@ -45,3 +45,5 @@ local resp = http.post(token_url, body, {
 `url.path(s)` encodes a `/`-separated path part by part; `url.only_keys(t, words, label)` refuses
 option keys outside a list; `url.strip(value, names)` removes keys at every depth, where `a.b`
 removes `b` inside `a`.
+
+`url.strip_body(body, names)` does the same for a reply held as text.

@@ -75,7 +75,7 @@ function M.client(opts)
   function c:list_buckets()
     local resp = get("/", nil)
     if resp.status ~= 200 then
-      error("aws.s3: GET / HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.s3: GET / HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     local out = {}
     for block in resp.body:gmatch("<Bucket>(.-)</Bucket>") do
@@ -106,7 +106,7 @@ function M.client(opts)
 
     local resp = get("/" .. bucket_name(bucket), query)
     if resp.status ~= 200 then
-      error("aws.s3: GET /" .. bucket .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.s3: GET /" .. bucket .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     local objects = {}
     for block in resp.body:gmatch("<Contents>(.-)</Contents>") do
@@ -131,7 +131,7 @@ function M.client(opts)
       "/" .. bucket .. "/" .. urls.path(key))
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("aws.s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     return { status = resp.status, headers = resp.headers }
   end

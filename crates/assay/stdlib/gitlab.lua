@@ -155,7 +155,16 @@ function M.client(url, opts)
     if not params then return "" end
     local parts = {}
     for k, v in pairs(params) do
-      if v ~= nil then
+      if type(v) == "table" then
+        -- A list is `key[]=`; anything else has no query form.
+        if #v == 0 and next(v) ~= nil then
+          error("gitlab: option '" .. tostring(k) .. "' cannot be a table; spell it not[key]")
+        end
+        local name = urls.encode((tostring(k):gsub("%[%]$", "")) .. "[]")
+        for _, item in ipairs(v) do
+          parts[#parts + 1] = name .. "=" .. urls.encode(item)
+        end
+      elseif v ~= nil then
         parts[#parts + 1] = urls.encode(k) .. "=" .. urls.encode(v)
       end
     end
@@ -168,7 +177,7 @@ function M.client(url, opts)
       { headers = headers() })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("gitlab: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("gitlab: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. urls.strip_body(resp.body, "runners_token"))
     end
     return parse_reply(resp.body)
   end
@@ -180,7 +189,7 @@ function M.client(url, opts)
       { headers = h })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("gitlab: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("gitlab: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. urls.strip_body(resp.body, "runners_token"))
     end
     return resp.body
   end
@@ -188,7 +197,7 @@ function M.client(url, opts)
   local function api_post(path_str, payload)
     local resp = http.post(base_url .. "/api/v4" .. path_str, payload or {}, { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 201 then
-      error("gitlab: POST " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("gitlab: POST " .. path_str .. " HTTP " .. resp.status .. ": " .. urls.strip_body(resp.body, "runners_token"))
     end
     return parse_reply(resp.body)
   end
@@ -196,7 +205,7 @@ function M.client(url, opts)
   local function api_put(path_str, payload)
     local resp = http.put(base_url .. "/api/v4" .. path_str, payload or {}, { headers = headers() })
     if resp.status ~= 200 then
-      error("gitlab: PUT " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("gitlab: PUT " .. path_str .. " HTTP " .. resp.status .. ": " .. urls.strip_body(resp.body, "runners_token"))
     end
     return parse_reply(resp.body)
   end
@@ -204,7 +213,7 @@ function M.client(url, opts)
   local function api_delete(path_str)
     local resp = http.delete(base_url .. "/api/v4" .. path_str, { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("gitlab: DELETE " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("gitlab: DELETE " .. path_str .. " HTTP " .. resp.status .. ": " .. urls.strip_body(resp.body, "runners_token"))
     end
     if resp.body and resp.body ~= "" then
       local ok, parsed = pcall(parse_reply, resp.body)
@@ -266,7 +275,7 @@ function M.client(url, opts)
       body = json.encode(file_opts),
     })
     if resp.status ~= 204 then
-      error("gitlab: DELETE file " .. file_path .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("gitlab: DELETE file " .. file_path .. " HTTP " .. resp.status .. ": " .. urls.strip_body(resp.body, "runners_token"))
     end
     return nil
   end

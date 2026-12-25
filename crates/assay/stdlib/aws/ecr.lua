@@ -78,16 +78,17 @@ function M.client(opts)
     end
     if response.status ~= 200 then
       error("ECR GetAuthorizationToken: status=" .. tostring(response.status)
-        .. " body=" .. tostring(response.body))
+        .. " " .. sigv4.error_summary(response.body,
+        { access_key = access_key, secret_key = secret_key, session_token = session_token }))
     end
 
     local ok, data = pcall(json.parse, response.body)
     if not ok or type(data) ~= "table" then
-      error("ECR GetAuthorizationToken: malformed JSON response: " .. tostring(response.body))
+      error("ECR GetAuthorizationToken: malformed JSON response")
     end
     local auth_list = data.authorizationData
     if not auth_list or #auth_list == 0 then
-      error("ECR GetAuthorizationToken: response missing authorizationData: " .. response.body)
+      error("ECR GetAuthorizationToken: response missing authorizationData")
     end
 
     local auth = auth_list[1]

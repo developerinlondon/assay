@@ -262,4 +262,33 @@ function M.presign(opts)
   return "https://" .. host .. path .. "?" .. canonical_query .. "&X-Amz-Signature=" .. signature
 end
 
+--- An error reply reduced to its code and message, with the caller's own
+--- credentials masked: AWS can repeat a session token in other fields.
+--- @param body string XML or JSON error reply
+--- @param creds table { access_key?, secret_key?, session_token? }
+function M.error_summary(body, creds)
+  body = tostring(body or "")
+  local code = body:match("<Code>(.-)</Code>")
+  local message = body:match("<Message>(.-)</Message>")
+  if not code and not message then
+    local ok, doc = pcall(json.parse, body)
+    if ok and type(doc) == "table" then
+      local err = type(doc.Error) == "table" and doc.Error or doc
+      code = err.Code or err.__type
+      message = err.Message or err.message
+    end
+  end
+  local parts = {}
+  if code then parts[#parts + 1] = tostring(code) end
+  if message then parts[#parts + 1] = tostring(message) end
+  local text = #parts > 0 and table.concat(parts, ": ") or "no error code in the reply"
+  for _, field in ipairs({ "access_key", "secret_key", "session_token" }) do
+    local secret = creds and creds[field]
+    if secret and secret ~= "" then
+      text = text:gsub((secret:gsub("%p", "%%%0")), "[redacted]")
+    end
+  end
+  return text
+end
+
 return M

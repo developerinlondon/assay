@@ -106,7 +106,8 @@ function M.assume_role_with_web_identity(role_arn, token, opts)
     },
   })
   if resp.status ~= 200 then
-    error("aws.sts.assume_role_with_web_identity: HTTP " .. resp.status .. ": " .. resp.body)
+    error("aws.sts.assume_role_with_web_identity: HTTP " .. resp.status .. ": "
+      .. sigv4.error_summary(resp.body, { session_token = token }))
   end
   return parse_credentials(resp.body, "AssumeRoleWithWebIdentity")
 end
@@ -148,7 +149,8 @@ function M.assume_role(role_arn, opts)
   headers["accept"] = "application/json"
   local resp = http.post(url, body, { headers = headers })
   if resp.status ~= 200 then
-    error("aws.sts.assume_role: HTTP " .. resp.status .. " assuming " .. role_arn .. ": " .. resp.body)
+    error("aws.sts.assume_role: HTTP " .. resp.status .. " assuming " .. role_arn .. ": "
+      .. sigv4.error_summary(resp.body, base))
   end
   return parse_credentials(resp.body, "AssumeRole")
 end

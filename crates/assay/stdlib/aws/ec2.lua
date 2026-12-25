@@ -127,7 +127,7 @@ function M.client(opts)
     })
     local resp = http.get(url .. "/?" .. query, { headers = signed })
     if resp.status ~= 200 then
-      error("aws.ec2: GET " .. (params.Action or "") .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.ec2: GET " .. (params.Action or "") .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     return resp.body
   end

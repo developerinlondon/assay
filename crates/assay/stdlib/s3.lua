@@ -14,6 +14,8 @@
 --- @quickref c.objects:copy(src_bucket, src_key, dst_bucket, dst_key) -> true | Copy object between buckets
 
 local urls = require("assay.url")
+local sigv4 = require("assay.aws.sigv4")
+local sigv4 = require("assay.aws.sigv4")
 
 local M = {}
 
@@ -286,7 +288,7 @@ function M.client(opts)
     local u = make_url(bucket)
     local resp = http.put(u, body, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: PUT /" .. bucket .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: PUT /" .. bucket .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -296,7 +298,7 @@ function M.client(opts)
     local u = make_url(bucket)
     local resp = http.delete(u, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: DELETE /" .. bucket .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: DELETE /" .. bucket .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -306,7 +308,7 @@ function M.client(opts)
     local u = make_url()
     local resp = http.get(u, { headers = hdrs })
     if resp.status ~= 200 then
-      error("s3: GET / HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: GET / HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     local result = {}
     for block in resp.body:gmatch("<Bucket>(.-)</Bucket>") do
@@ -343,7 +345,7 @@ function M.client(opts)
     local u = make_url(bucket, key)
     local resp = http.put(u, body, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: PUT /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: PUT /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -354,7 +356,7 @@ function M.client(opts)
     local resp = http.get(u, { headers = hdrs })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("s3: GET /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: GET /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return resp.body
   end
@@ -364,7 +366,7 @@ function M.client(opts)
     local u = make_url(bucket, key)
     local resp = http.delete(u, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: DELETE /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: DELETE /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -388,7 +390,7 @@ function M.client(opts)
     local u = make_url(bucket) .. "?" .. query
     local resp = http.get(u, { headers = hdrs })
     if resp.status ~= 200 then
-      error("s3: GET /" .. bucket .. "?list-type=2 HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: GET /" .. bucket .. "?list-type=2 HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     local objects = {}
     for block in resp.body:gmatch("<Contents>(.-)</Contents>") do
@@ -416,7 +418,7 @@ function M.client(opts)
     local resp = http.get(u, { headers = hdrs })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return { status = resp.status, headers = resp.headers }
   end
@@ -430,7 +432,7 @@ function M.client(opts)
     local resp = http.put(u, "", { headers = hdrs })
     if resp.status ~= 200 then
       error("s3: COPY " .. copy_source .. " -> /" .. dst_bucket .. "/" .. dst_key
-        .. " HTTP " .. resp.status .. ": " .. resp.body)
+        .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
