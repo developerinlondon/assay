@@ -2,6 +2,19 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.25.2 — 2026-12-25
+
+### Added
+
+- **`assay.uploadpost`**, a client for the Upload-Post social publishing API: profiles and the
+  account-connection link, video, photo and text posts from media URLs, scheduling and queueing,
+  upload status with a bounded `await`, history, scheduled-post edit and cancel, analytics,
+  comments, best times, and the Facebook page, LinkedIn page and Pinterest board lookups. A publish
+  is sent once and never retried, the per-platform results are reported separately, and a partly
+  failed upload is never reported as succeeded. Document upload is multipart only and is not
+  covered. No redirect is followed, and an error carries `outcome` (`not_sent`, `refused` or
+  `unknown`) and the HTTP status.
+
 ## assay-engine 0.11.0, assay-auth 0.14.0, assay-dashboard 0.7.0 and assay-vault 0.8.0 — 2026-12-25
 
 These are breaking minor releases. Applications now define their own organisations, agents,
