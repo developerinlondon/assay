@@ -258,6 +258,21 @@ fn register_download(lua: &Lua, client: reqwest::Client, http_table: &Table) -> 
     Ok(())
 }
 
+/// Without the server feature the functions stay, so a script learns why
+/// rather than calling a nil.
+#[cfg(not(feature = "server"))]
+fn register_serve_unavailable(lua: &Lua, http_table: &Table) -> mlua::Result<()> {
+    for name in ["serve", "serve_with_extra"] {
+        let stub = lua.create_function(move |_, _: mlua::MultiValue| -> mlua::Result<()> {
+            Err(mlua::Error::runtime(format!(
+                "http.{name}: this build of assay has no HTTP server (cargo feature `server`)"
+            )))
+        })?;
+        http_table.set(name, stub)?;
+    }
+    Ok(())
+}
+
 pub fn register_http(lua: &Lua, client: reqwest::Client) -> mlua::Result<()> {
     let http_table = lua.create_table()?;
 
@@ -277,6 +292,8 @@ pub fn register_http(lua: &Lua, client: reqwest::Client) -> mlua::Result<()> {
 
     #[cfg(feature = "server")]
     server::register_serve(lua, &http_table)?;
+    #[cfg(not(feature = "server"))]
+    register_serve_unavailable(lua, &http_table)?;
 
     // http.download(url, path, opts?) -> bytes_written
     // Streams the response body to disk via a temp file, then atomic-renames into place.

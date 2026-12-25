@@ -10,6 +10,11 @@ All notable changes to Assay are documented here.
   `require` takes, so an embedding program can read or hash it. Unknown names, names containing a
   path separator and modules that exist only on disk return `None`.
 
+### Fixed
+
+- The library builds without default features. The WebSocket client works there; `http.serve` and
+  `http.serve_with_extra` raise an error naming the `server` feature, and `db` is not registered.
+
 ## assay-lua 0.25.2 — 2026-12-25
 
 ### Added

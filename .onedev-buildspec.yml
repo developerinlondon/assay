@@ -66,6 +66,24 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
+        name: build without default features
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            sh scripts/ci-rust.sh has assay-lua || { echo 'assay-lua not affected: skipped'; exit 0; }
+            # The default build never compiles this configuration, so an
+            # ungated use of an optional dependency only shows here.
+            cargo test --locked -p assay-lua --no-default-features --lib \
+              --test no_default_features --test stdlib_source --test http \
+              --test lua_execution --test readonly_mode --test sandbox_loaders
+        envVars:
+          - name: CARGO_INCREMENTAL
+            value: "0"
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
         name: engine server profile build
         runInContainer: true
         image: rust:1.97.1
