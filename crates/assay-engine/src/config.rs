@@ -174,6 +174,9 @@ impl AuthConfig {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[non_exhaustive]
 pub struct AuthConfig {
+    /// Require organisation membership and exclude personal workspaces.
+    #[serde(default)]
+    pub organisation_only: bool,
     /// Public hostname serving DID documents. Defaults to the configured auth origin's host.
     pub did_host: Option<String>,
     /// Source for the pre-v33 schema conversion only. Leave unset for current or new stores.

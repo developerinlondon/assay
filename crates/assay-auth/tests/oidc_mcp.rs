@@ -4,6 +4,8 @@
 #![cfg(all(feature = "backend-sqlite", feature = "auth-oidc-provider"))]
 
 mod common;
+#[path = "oidc_mcp/organisations.rs"]
+mod organisations;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -98,6 +100,7 @@ fn challenge() -> String {
 
 #[derive(Default)]
 struct Opts {
+    organisation_only: bool,
     plain_http: bool,
     max_registrations: Option<i64>,
     failing_refresh_revoke: bool,
@@ -179,6 +182,12 @@ async fn harness_opts(mcp_on: bool, docs: HashMap<String, Value>, opts: Opts) ->
         .with_jwt(jwt)
         .with_agent_identity(Arc::new(SqliteAgentIdentityStore::new(pool.clone())))
         .with_oidc_provider(provider);
+    let ctx = if opts.organisation_only {
+        ctx.with_organisation_only(true)
+            .with_console(assay_auth::console::SqliteConsoleStore::new(pool.clone()).into_dyn())
+    } else {
+        ctx
+    };
     let user_id = "usr_owner01".to_string();
     users
         .create_user(&User {

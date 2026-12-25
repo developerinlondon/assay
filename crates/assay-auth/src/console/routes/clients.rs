@@ -227,7 +227,10 @@ pub async fn decide_pending(
                 .ok_or_else(|| fail(StatusCode::UNAUTHORIZED, "no active session"))?;
             let decided = crate::oidc_provider::mcp::device::decide_grant(
                 &ctx,
-                &owner.user_id,
+                (
+                    &owner.user_id,
+                    ctx.organisation_only().then_some(owner.tenant_id.as_str()),
+                ),
                 epoch,
                 &grant,
                 &grant.user_code,

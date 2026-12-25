@@ -51,6 +51,30 @@ async fn rig(pg: bool) -> Option<Rig> {
     Some(Rig { l, spec })
 }
 
+#[tokio::test]
+async fn organisation_only_sign_in_requires_a_choice_even_after_granting_one_org() {
+    let mut r = rig(false).await.unwrap();
+    r.spec = Router::new()
+        .merge(assay_auth::oidc_provider::spec_router::<TestState>())
+        .with_state(TestState {
+            auth: r.l.ctx.clone().with_organisation_only(true),
+        });
+    assert_eq!(
+        authorize(&r, OWNER, "", true).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let first = create(&r.l, OWNER, "Acme").await;
+    sign_in_as(&r, OWNER, &first, "").await;
+    create(&r.l, OWNER, "Beta").await;
+    let page = authorize(&r, OWNER, "", true).await;
+    assert_eq!(page.status, StatusCode::OK);
+    let body: Value = serde_json::from_str(&page.body).unwrap();
+    assert!(body["default_org"].is_null());
+    assert_eq!(body["orgs"].as_array().unwrap().len(), 2);
+    let forged = decide(&r, OWNER, &page, Some(OWNER), "allow").await;
+    assert_eq!(forged.status, StatusCode::FORBIDDEN);
+}
+
 async fn send(r: &Rig, mut req: Request<Body>) -> Page {
     req.extensions_mut()
         .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));

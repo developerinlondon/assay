@@ -4,6 +4,7 @@
 
 mod flow;
 mod page;
+pub(crate) use page::option;
 pub(crate) mod services;
 pub(crate) mod store;
 
@@ -60,6 +61,9 @@ pub(crate) async fn membership(
         .console
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("console store not configured"))?;
+    if !ctx.permits_org(org) {
+        return Ok(None);
+    }
     let Some(role) = effective_role(store.as_ref(), org, user).await? else {
         return Ok(None);
     };
@@ -84,7 +88,7 @@ pub(crate) async fn membership(
     }))
 }
 
-/// Every Org `user` may sign in as: the personal one first.
+/// Every Org the user may sign in as, subject to the deployment policy.
 pub(crate) async fn user_orgs(ctx: &AuthCtx, user: &str) -> anyhow::Result<Vec<OrgChoice>> {
     let store = ctx
         .console

@@ -50,7 +50,7 @@ fn hidden(v: &View<'_>) -> String {
     )
 }
 
-fn option(o: &OrgChoice, checked: bool) -> String {
+pub(crate) fn option(o: &OrgChoice, checked: bool) -> String {
     format!(
         r#"<label class="opt"><input type="radio" name="org" value="{id}"{state}>{pic}<span><span class="nm">{name}</span><code class="did" title="{did}">{short}</code></span><span class="spill">{role}</span></label>"#,
         id = esc(&o.id),

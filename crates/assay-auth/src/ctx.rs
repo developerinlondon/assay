@@ -67,6 +67,7 @@ impl DataHooks {
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct AuthCtx {
+    organisation_only: bool,
     /// Authoritative user record store. Carries password hashes,
     /// upstream-provider links, and passkeys.
     pub users: Arc<dyn UserStore>,
@@ -180,6 +181,7 @@ impl AuthCtx {
             recovery_profile: None,
             invite_mailer: None,
             signup_url: None,
+            organisation_only: false,
             signup_services: Vec::new(),
             #[cfg(feature = "auth-recovery")]
             recovery: None,
@@ -289,6 +291,20 @@ impl AuthCtx {
     pub fn with_agent_identity(mut self, store: Arc<dyn AgentIdentityStore>) -> Self {
         self.agent_identity = Some(store);
         self
+    }
+
+    /// Require explicit organisations for workspace operations and consent.
+    pub fn with_organisation_only(mut self, enabled: bool) -> Self {
+        self.organisation_only = enabled;
+        self
+    }
+
+    pub fn organisation_only(&self) -> bool {
+        self.organisation_only
+    }
+
+    pub(crate) fn permits_org(&self, id: &str) -> bool {
+        !self.organisation_only || id.starts_with(crate::console::orgs::ORG_PREFIX)
     }
 
     pub fn with_console(mut self, store: Arc<dyn crate::console::ConsoleStore>) -> Self {

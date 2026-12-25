@@ -10,6 +10,8 @@ use super::grant::{
 };
 use super::store::{KIND_CIMD, KIND_DCR};
 use super::{McpProvider, audit, cimd, now_secs};
+use crate::console::orgs::OrgStore;
+use crate::console::tenancy::{TENANT_HEADER, managed_tenant};
 use crate::ctx::AuthCtx;
 use crate::oidc_provider::types::OidcClient;
 use crate::store::{AgentIdentityStore, CUSTODY_ENGINE};
@@ -110,11 +112,16 @@ pub async fn connect_agent(
     }
 }
 
-/// The tenant an approval acts in: the signed-in user's own, where the
-/// user must still hold admin or owner, its account must not be scheduled
-/// for deletion and the tenant must not be suspended. A browser approval
-/// carries no tenant selection.
+/// A request without an explicit organisation cannot approve in organisation-only mode.
 pub async fn approval_tenant(ctx: &AuthCtx, user: &str) -> Result<String, String> {
+    selected_tenant(ctx, user, None).await
+}
+
+pub(super) async fn selected_tenant(
+    ctx: &AuthCtx,
+    user: &str,
+    selected: Option<&str>,
+) -> Result<String, String> {
     if let Some(console) = ctx.console.as_deref()
         && !matches!(console.account_state(user).await, Ok(None))
     {
@@ -122,7 +129,17 @@ pub async fn approval_tenant(ctx: &AuthCtx, user: &str) -> Result<String, String
             "This account is scheduled for deletion; cancel that to use it again.".to_string(),
         );
     }
-    crate::console::tenancy::managed_tenant(ctx.console.as_deref(), &HeaderMap::new(), user)
+    let mut headers = HeaderMap::new();
+    if ctx.organisation_only() {
+        let invalid = "Choose an organisation where you are an owner or admin.";
+        let id = selected.filter(|id| ctx.permits_org(id)).ok_or(invalid)?;
+        let store = ctx.console.as_deref().ok_or(invalid)?;
+        if !matches!(store.get_org(id).await, Ok(Some(_))) {
+            return Err(invalid.into());
+        }
+        headers.insert(TENANT_HEADER, id.parse().map_err(|_| invalid)?);
+    }
+    managed_tenant(ctx.console.as_deref(), &headers, user)
         .await
         .map_err(|_| {
             "Your role in this tenant cannot connect agents. Ask an owner or admin.".to_string()
@@ -132,6 +149,9 @@ pub async fn approval_tenant(ctx: &AuthCtx, user: &str) -> Result<String, String
 /// A custody transfer takes a key-held agent from its machine, so it needs
 /// the owner role, checked at approval and again when the code is redeemed.
 pub async fn may_transfer(ctx: &AuthCtx, tenant: &str, user: &str) -> bool {
+    if !ctx.permits_org(tenant) {
+        return false;
+    }
     let Some(store) = ctx.console.as_deref() else {
         return tenant == user;
     };
@@ -156,8 +176,17 @@ pub async fn offered_agents(
     let Ok(tenant) = approval_tenant(ctx, user).await else {
         return Vec::new();
     };
-    let owner = may_transfer(ctx, &tenant, user).await;
-    connectable_instances(store, &tenant)
+    agents_in(ctx, store, user, &tenant).await
+}
+
+pub(super) async fn agents_in(
+    ctx: &AuthCtx,
+    store: &dyn AgentIdentityStore,
+    user: &str,
+    tenant: &str,
+) -> Vec<ConnectableAgent> {
+    let owner = may_transfer(ctx, tenant, user).await;
+    connectable_instances(store, tenant)
         .await
         .into_iter()
         .filter(|a| owner || a.instance.custody == CUSTODY_ENGINE)

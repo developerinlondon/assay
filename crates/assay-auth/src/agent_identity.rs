@@ -110,6 +110,9 @@ async fn tenant_and_user(
                 &caller.user_id,
             )
             .await?;
+            if !ctx.permits_org(&tenant) {
+                return Err(err(StatusCode::FORBIDDEN, "Select an organisation."));
+            }
             Ok((tenant, caller.user_id))
         }
         CallerSource::AdminApiKey => Err(err(

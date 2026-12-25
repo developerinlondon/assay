@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use subtle::ConstantTimeEq;
 
 use super::grant::{AgentChoice, BindError, ConnectableAgent, resolve_scopes};
+use super::organisations;
 use super::pages::{Icon, document_at, icon, identicon, short_did};
 use super::{audit, lookup_client, mcp};
 use crate::ctx::AuthCtx;
@@ -336,6 +337,20 @@ fn picker(view: &ConsentView<'_>) -> String {
 }
 
 pub fn render(view: &ConsentView<'_>) -> String {
+    render_approval(view, "")
+}
+
+pub(super) fn render_approval(view: &ConsentView<'_>, organisation: &str) -> String {
+    let body = format!("{organisation}{}{}", permissions(view.scopes), picker(view));
+    render_step(view, &body, "allow", "Approve and connect")
+}
+
+pub(super) fn render_step(
+    view: &ConsentView<'_>,
+    content: &str,
+    decision: &str,
+    label: &str,
+) -> String {
     let hidden = view
         .hidden
         .iter()
@@ -351,17 +366,19 @@ pub fn render(view: &ConsentView<'_>) -> String {
     let body = format!(
         r#"<div class="card">{header}{code}{facts}
 <form method="post" action="{action}" autocomplete="off"><input type="hidden" name="csrf_token" value="{csrf}">{hidden}
-{perms}{picker}
-<div class="actions"><div class="btns"><button class="btn btn-p" type="submit" name="decision" value="allow">{check}Approve and connect</button><button class="btn" type="submit" name="decision" value="deny">Deny</button></div>
+{content}
+<div class="actions"><div class="btns"><button class="btn btn-p" type="submit" name="decision" value="{decision}">{check}{label}</button><button class="btn" type="submit" name="decision" value="deny">Deny</button></div>
 <p class="after">{info}<span><b>You can disconnect this any time</b> by revoking the agent in your NeutronID console.</span></p></div></form></div>
 <p class="issuer">Issued by {issuer}</p>"#,
         header = header(view),
         facts = facts(view),
         action = esc(view.form_action),
         csrf = esc(view.csrf_token),
-        perms = permissions(view.scopes),
-        picker = picker(view),
-        check = icon(Icon::Check),
+        check = icon(if decision == "allow" {
+            Icon::Check
+        } else {
+            Icon::Arrow
+        }),
         info = icon(Icon::Info),
         issuer = esc(view.issuer),
     );
@@ -480,13 +497,13 @@ fn clear_resume(provider: &OidcProviderConfig, mut r: Response) -> Response {
     r
 }
 
-/// The signed-resume fallback field, scanned directly from the body
+/// Additional single-value fields, scanned directly from the body
 /// so AgentConsentForm's public shape is unchanged. A repeated field
 /// is refused, like every other consent field.
-fn form_resume(body: &[u8]) -> Result<Option<String>, &'static str> {
+pub(super) fn form_field(body: &[u8], name: &str) -> Result<Option<String>, &'static str> {
     let mut found: Option<String> = None;
     for (k, v) in url::form_urlencoded::parse(body) {
-        if k.as_ref() == "resume" {
+        if k.as_ref() == name {
             if found.is_some() {
                 return Err("a form field was sent twice");
             }
@@ -494,6 +511,35 @@ fn form_resume(body: &[u8]) -> Result<Option<String>, &'static str> {
         }
     }
     Ok(found)
+}
+
+fn bound_resume(
+    provider: &OidcProviderConfig,
+    session: &Session,
+    headers: &HeaderMap,
+    body: &[u8],
+    binding: &str,
+) -> Result<String, &'static str> {
+    // The signed field lets browsers that dropped the cookie finish.
+    // If both are present they must agree and match the rendered form.
+    let cookie = parse_cookie(headers, resume_cookie(provider).0);
+    let signed = form_field(body, "resume")?
+        .as_deref()
+        .and_then(|t| verify_signed_resume(&session.csrf_token, t));
+    let unbound = || {
+        audit("oauth.mcp.consent_unbound", &[("user", &session.user_id)]);
+        "This approval no longer matches the request it showed. Start again from the app."
+    };
+    let resume = match (cookie, signed) {
+        (Some(c), Some(f)) if c != f => return Err(unbound()),
+        (Some(c), _) => c,
+        (None, Some(f)) => f,
+        (None, None) => return Err("consent flow has no resume state"),
+    };
+    if !binding_matches(&resume, binding) {
+        return Err(unbound());
+    }
+    Ok(resume)
 }
 
 /// `POST {issuer}/authorize/agent`.
@@ -509,47 +555,17 @@ pub async fn agent_consent_post(
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (Some(mcp), Some(store)) = (mcp(provider), ctx.agent_identity.as_ref()) else {
+    let (Some(mcp), Some(_)) = (mcp(provider), ctx.agent_identity.as_ref()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let (session, epoch) = match session_with_csrf(&ctx, &headers, &form.csrf_token).await {
         Ok(s) => s,
         Err(r) => return r,
     };
-    // Resume payload: the cookie when present, otherwise the
-    // HMAC-signed form field — for browsers that drop the cookie
-    // between render and POST. Both present but disagreeing is refused;
-    // the binding check below then ties the payload to this form.
-    let cookie_resume = parse_cookie(&headers, resume_cookie(provider).0);
-    let presented_resume = match form_resume(&body) {
+    let resume = match bound_resume(provider, &session, &headers, &body, &form.request_binding) {
         Ok(v) => v,
         Err(e) => return error_html(StatusCode::BAD_REQUEST, e),
     };
-    let signed = presented_resume
-        .as_deref()
-        .and_then(|t| verify_signed_resume(&session.csrf_token, t));
-    let resume = match (cookie_resume, signed) {
-        (Some(c), Some(f)) if c == f => c,
-        (Some(c), None) => c,
-        (Some(_), Some(_)) => {
-            audit("oauth.mcp.consent_unbound", &[("user", &session.user_id)]);
-            return error_html(
-                StatusCode::BAD_REQUEST,
-                "This approval no longer matches the request it showed. Start again from the app.",
-            );
-        }
-        (None, Some(f)) => f,
-        (None, None) => {
-            return error_html(StatusCode::BAD_REQUEST, "consent flow has no resume state");
-        }
-    };
-    if !binding_matches(&resume, &form.request_binding) {
-        audit("oauth.mcp.consent_unbound", &[("user", &session.user_id)]);
-        return error_html(
-            StatusCode::BAD_REQUEST,
-            "This approval no longer matches the request it showed. Start again from the app.",
-        );
-    }
     let Some(req) = decode_resume(&resume) else {
         return error_html(
             StatusCode::BAD_REQUEST,
@@ -570,7 +586,26 @@ pub async fn agent_consent_post(
             "the authorization request is not valid",
         );
     }
-    let issuer = provider.issuer.as_str();
+    let org = match organisations::submitted(&ctx, &body, &form.decision, &form.request_binding) {
+        Ok(o) => o,
+        Err(msg) => return error_html(StatusCode::BAD_REQUEST, msg),
+    };
+    let scopes = match resolve_scopes(&req.scope, mcp) {
+        Ok(s) => s,
+        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
+    };
+    if form.decision == organisations::CHOOSE && org.is_some() {
+        return render_selected(
+            &ctx,
+            &client,
+            &req,
+            &session,
+            &scopes,
+            &resume,
+            (org.as_deref(), None),
+        )
+        .await;
+    }
     if form.decision != "allow" {
         audit(
             "oauth.mcp.consent_denied",
@@ -584,24 +619,48 @@ pub async fn agent_consent_post(
         );
         return clear_resume(
             provider,
-            Redirect::to(&authz::append_iss(&url, issuer)).into_response(),
+            Redirect::to(&authz::append_iss(&url, &provider.issuer)).into_response(),
         );
     }
-    let scopes = match resolve_scopes(&req.scope, mcp) {
-        Ok(s) => s,
-        Err(e) => return error_html(StatusCode::BAD_REQUEST, &e),
+    approve(
+        &ctx,
+        &session,
+        epoch,
+        (&client, &req, &resume),
+        scopes,
+        org.as_deref(),
+        form.choice(),
+    )
+    .await
+}
+
+async fn approve(
+    ctx: &AuthCtx,
+    session: &Session,
+    epoch: i64,
+    (client, req, resume): (&OidcClient, &authz::AuthorizeRequest, &str),
+    scopes: Vec<String>,
+    org: Option<&str>,
+    choice: AgentChoice,
+) -> Response {
+    let (Some(provider), Some(store)) = (ctx.oidc_provider.as_ref(), ctx.agent_identity.as_ref())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
     };
-    let tenant = match super::connections::approval_tenant(&ctx, &session.user_id).await {
+    let Some(mcp) = mcp(provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tenant = match super::connections::selected_tenant(ctx, &session.user_id, org).await {
         Ok(t) => t,
         Err(msg) => return error_html(StatusCode::FORBIDDEN, &msg),
     };
     if matches!(
-        form.choice(),
+        choice,
         AgentChoice::Existing {
             transfer_custody: true,
             ..
         }
-    ) && !super::connections::may_transfer(&ctx, &tenant, &session.user_id).await
+    ) && !super::connections::may_transfer(ctx, &tenant, &session.user_id).await
     {
         return error_html(
             StatusCode::FORBIDDEN,
@@ -614,8 +673,8 @@ pub async fn agent_consent_post(
         &tenant,
         &session.user_id,
         epoch,
-        &client,
-        form.choice(),
+        client,
+        choice,
         &mcp.config.scopes,
         true,
     )
@@ -623,14 +682,14 @@ pub async fn agent_consent_post(
     {
         Ok(b) => b,
         Err(BindError::Unconfirmed { instance_id }) => {
-            let mut r = render_for_authorize(
-                &ctx,
-                &client,
-                &req,
-                &session,
+            let mut r = render_selected(
+                ctx,
+                client,
+                req,
+                session,
                 &scopes,
-                &resume,
-                Some(&instance_id),
+                resume,
+                (org, Some(&instance_id)),
             )
             .await;
             *r.status_mut() = StatusCode::BAD_REQUEST;
@@ -639,7 +698,7 @@ pub async fn agent_consent_post(
         Err(e) => return error_html(StatusCode::BAD_REQUEST, &e.to_string()),
     };
     let instance = binding.instance;
-    let mut code = authz::build_code(&instance.did, &req, scopes);
+    let mut code = authz::build_code(&instance.did, req, scopes);
     if binding.pending_transfer {
         code.custody_transfer = Some(CustodyTransfer {
             instance_id: instance.id.clone(),
@@ -665,7 +724,7 @@ pub async fn agent_consent_post(
     let url = authz::redirect_with_code(&req.redirect_uri, &code.code, req.state.as_deref());
     clear_resume(
         provider,
-        Redirect::to(&authz::append_iss(&url, issuer)).into_response(),
+        Redirect::to(&authz::append_iss(&url, &provider.issuer)).into_response(),
     )
 }
 
@@ -679,7 +738,28 @@ pub async fn render_for_authorize(
     resume: &str,
     unconfirmed_transfer: Option<&str>,
 ) -> Response {
-    let (Some(provider), Some(store)) = (ctx.oidc_provider.as_ref(), ctx.agent_identity.as_ref())
+    render_selected(
+        ctx,
+        client,
+        req,
+        session,
+        scopes,
+        resume,
+        (None, unconfirmed_transfer),
+    )
+    .await
+}
+
+async fn render_selected(
+    ctx: &AuthCtx,
+    client: &OidcClient,
+    req: &authz::AuthorizeRequest,
+    session: &Session,
+    scopes: &[String],
+    resume: &str,
+    (org, unconfirmed_transfer): (Option<&str>, Option<&str>),
+) -> Response {
+    let (Some(provider), Some(_)) = (ctx.oidc_provider.as_ref(), ctx.agent_identity.as_ref())
     else {
         return error_html(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -689,12 +769,12 @@ pub async fn render_for_authorize(
     let Some(mcp) = mcp(provider) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let instances = super::connections::offered_agents(ctx, store.as_ref(), &session.user_id).await;
     let action = format!("{}/authorize/agent", provider.issuer);
     let resource = mcp.resource();
     let owner = owner_label(ctx, &session.user_id).await;
     let signed = signed_resume(&session.csrf_token, resume);
-    let html = render(&ConsentView {
+    let request = request_binding(resume);
+    let view = ConsentView {
         issuer: &provider.issuer,
         form_action: &action,
         client,
@@ -704,15 +784,15 @@ pub async fn render_for_authorize(
         resource_name: mcp.config.resource_name.as_deref(),
         csrf_token: &session.csrf_token,
         hidden: &[
-            ("request_binding", &request_binding(resume)),
+            ("request_binding", request.as_str()),
             ("resume", signed.as_str()),
         ],
-        instances: &instances,
+        instances: &[],
         user_code: None,
         owner: owner.as_deref(),
         unconfirmed_transfer,
-    });
-    page(html)
+    };
+    organisations::present(ctx, &session.user_id, org, &request, view).await
 }
 
 #[cfg(test)]

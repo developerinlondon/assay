@@ -95,6 +95,9 @@ pub fn rejection_message(invite: Option<&SignupInvite>, now: f64) -> &'static st
 /// consumer grant. Safe to repeat. A failure is logged and does not undo the
 /// sign-up: the account exists, and re-running this repairs it.
 pub async fn provision_new_org(ctx: &AuthCtx, user_id: &str) {
+    if ctx.organisation_only() {
+        return;
+    }
     for service in &ctx.signup_services {
         if let Err(e) = provision_service(ctx, user_id, service).await {
             tracing::error!(

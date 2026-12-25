@@ -985,7 +985,9 @@ fn with_signup(
             slug: s.slug.clone(),
         })
         .collect();
-    Ok(ctx.with_signup(mailer, url, services))
+    Ok(ctx
+        .with_organisation_only(cfg.auth.organisation_only)
+        .with_signup(mailer, url, services))
 }
 
 struct RecoveryOptions {

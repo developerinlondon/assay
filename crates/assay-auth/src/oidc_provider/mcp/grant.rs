@@ -411,6 +411,9 @@ fn random_jti() -> String {
 /// `false` while the tenant is scheduled for deletion, being purged or
 /// deleted, and when its state cannot be read.
 async fn tenant_open(ctx: &AuthCtx, tenant: &str) -> bool {
+    if !ctx.permits_org(tenant) {
+        return false;
+    }
     match ctx.console.as_deref() {
         None => true,
         Some(store) => matches!(

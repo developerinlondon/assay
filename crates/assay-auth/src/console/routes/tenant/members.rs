@@ -318,6 +318,9 @@ async fn accept_inner(
         .map_err(|e| internal("redeem invite", e))?
         .ok_or_else(invalid)?;
     let tenant = invite.tenant_id.clone();
+    if !ctx.permits_org(&tenant) {
+        return Err(invalid());
+    }
     let granted = Role::parse(&invite.role).ok_or_else(invalid)?;
     let creator = effective_role(store.as_ref(), &tenant, &invite.created_by)
         .await

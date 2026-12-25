@@ -414,6 +414,9 @@ pub(crate) async fn org_caller(
     ctx: &AuthCtx,
     keys: &AdminApiKeys,
 ) -> Result<Caller, Box<Response>> {
+    if ctx.organisation_only() && agent_of(headers, ctx).await?.is_none() {
+        return caller(headers, ctx, keys, Access::Account).await;
+    }
     caller(headers, ctx, keys, Access::Member).await
 }
 
@@ -448,6 +451,9 @@ async fn role_in(
     ask: &Ask,
     access: Access,
 ) -> Result<Option<Role>, Box<Response>> {
+    if !ctx.permits_org(tenant) {
+        return Err(fail(StatusCode::FORBIDDEN, "Select an organisation."));
+    }
     gate::decide(ctx, principal, tenant, ask).await?;
     let store = console_store(ctx)?;
     let blocked = lifecycle_block(store.as_ref(), tenant)

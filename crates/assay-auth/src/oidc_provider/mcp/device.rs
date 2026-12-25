@@ -10,8 +10,9 @@ use axum::{Form, Json};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::consent::{AgentConsentForm, ConsentView, owner_label, page, render, session_with_csrf};
-use super::grant::{ConnectableAgent, issue_tokens, resolve_scopes, token_error};
+use super::consent::{AgentConsentForm, ConsentView, owner_label, page, session_with_csrf};
+use super::grant::{issue_tokens, resolve_scopes, token_error};
+use super::organisations;
 use super::pages::{Icon, Tone, document_at, icon, status_card};
 use super::store::{DEVICE_APPROVED, DEVICE_CONSUMED, DEVICE_DENIED, DEVICE_PENDING, DeviceGrant};
 use super::{
@@ -243,7 +244,7 @@ pub async fn device_get(
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let (Some(mcp), Some(store)) = (
+    let (Some(mcp), Some(_)) = (
         mcp(provider).filter(|m| m.config.device_enabled),
         ctx.agent_identity.as_ref(),
     ) else {
@@ -269,59 +270,51 @@ pub async fn device_get(
         .store
         .claim_device(&code, &session.user_id, now_secs())
         .await;
+    device_consent(&ctx, mcp, &session, owner.as_deref(), &grant, &code, None).await
+}
+
+async fn device_consent(
+    ctx: &AuthCtx,
+    mcp: &McpProvider,
+    session: &crate::store::Session,
+    owner: Option<&str>,
+    grant: &DeviceGrant,
+    code: &str,
+    org: Option<&str>,
+) -> Response {
+    let Some(provider) = ctx.oidc_provider.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let issuer = provider.issuer.as_str();
     let client = match lookup_client(provider, &grant.client_id).await {
         Ok(Some(c)) => c,
         _ => {
             return entry_page(
                 issuer,
-                owner.as_deref(),
+                owner,
                 Some("The device's client is no longer registered."),
             );
         }
     };
-    let instances =
-        super::connections::offered_agents(&ctx, store.as_ref(), &session.user_id).await;
-    page(device_consent(
-        issuer,
-        mcp,
-        &DeviceConsent {
-            client: &client,
-            grant: &grant,
-            code: &code,
-            session: &session,
-            owner: owner.as_deref(),
-            instances: &instances,
-        },
-    ))
-}
-
-struct DeviceConsent<'a> {
-    client: &'a OidcClient,
-    grant: &'a DeviceGrant,
-    code: &'a str,
-    session: &'a crate::store::Session,
-    owner: Option<&'a str>,
-    instances: &'a [ConnectableAgent],
-}
-
-fn device_consent(issuer: &str, mcp: &McpProvider, d: &DeviceConsent<'_>) -> String {
     let action = format!("{issuer}/device");
     let resource = mcp.resource();
-    render(&ConsentView {
+    let display = display_user_code(code);
+    let view = ConsentView {
         issuer,
         form_action: &action,
-        client: d.client,
+        client: &client,
         redirect_uri: None,
-        scopes: &d.grant.scopes,
+        scopes: &grant.scopes,
         resource: &resource,
         resource_name: mcp.config.resource_name.as_deref(),
-        csrf_token: &d.session.csrf_token,
-        hidden: &[("user_code", d.code)],
-        user_code: Some(&display_user_code(d.code)),
-        instances: d.instances,
-        owner: d.owner,
+        csrf_token: &session.csrf_token,
+        hidden: &[("user_code", code)],
+        user_code: Some(&display),
+        instances: &[],
+        owner,
         unconfirmed_transfer: None,
-    })
+    };
+    organisations::present(ctx, &session.user_id, org, code, view).await
 }
 
 fn done_page(issuer: &str, owner: Option<&str>, approved: bool) -> Response {
@@ -376,9 +369,25 @@ pub async fn device_post(
         Err(msg) => return error_html(StatusCode::BAD_REQUEST, msg),
     };
     let owner = owner_label(&ctx, &session.user_id).await;
+    let org = match organisations::submitted(&ctx, &body, &consent.decision, &code) {
+        Ok(o) => o,
+        Err(msg) => return error_html(StatusCode::BAD_REQUEST, msg),
+    };
+    if consent.decision == organisations::CHOOSE && org.is_some() {
+        return device_consent(
+            &ctx,
+            mcp,
+            &session,
+            owner.as_deref(),
+            &grant,
+            &code,
+            org.as_deref(),
+        )
+        .await;
+    }
     match decide_grant(
         &ctx,
-        &session.user_id,
+        (&session.user_id, org.as_deref()),
         epoch,
         &grant,
         &code,
@@ -403,7 +412,7 @@ pub(crate) enum Decided {
 /// (stamped or existing, per `choice`) and approve it.
 pub(crate) async fn decide_grant(
     ctx: &AuthCtx,
-    user_id: &str,
+    (user_id, org): (&str, Option<&str>),
     epoch: i64,
     grant: &DeviceGrant,
     code: &str,
@@ -434,7 +443,7 @@ pub(crate) async fn decide_grant(
         Ok(Some(c)) => c,
         _ => return Err(bad(StatusCode::BAD_REQUEST, "unknown client")),
     };
-    let tenant = super::connections::approval_tenant(ctx, user_id)
+    let tenant = super::connections::selected_tenant(ctx, user_id, org)
         .await
         .map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
     let instance = super::connections::connect_agent(

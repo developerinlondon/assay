@@ -20,6 +20,9 @@ pub async fn get_name(
     flatten(
         async {
             let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
+            if ctx.organisation_only() {
+                return Err(fail(StatusCode::NOT_FOUND, "Select an organisation."));
+            }
             let name = ctx
                 .users
                 .get_tenant_name(&owner.user_id)
@@ -45,6 +48,9 @@ pub async fn set_name(
     flatten(
         async {
             let owner = caller(&headers, &ctx, &keys, Access::Account).await?;
+            if ctx.organisation_only() {
+                return Err(fail(StatusCode::NOT_FOUND, "Select an organisation."));
+            }
             crate::authz::gate::require(&ctx, &owner, "org.rename").await?;
             let name = body.name.trim();
             if name.is_empty() || name.chars().count() > MAX_ORG_NAME_CHARS {

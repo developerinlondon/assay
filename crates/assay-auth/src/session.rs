@@ -483,7 +483,9 @@ async fn signup_start(
             }
         }
     }
-    if let Err(e) = ctx.users.set_tenant_name(&user.id, &org_name).await {
+    if !ctx.organisation_only()
+        && let Err(e) = ctx.users.set_tenant_name(&user.id, &org_name).await
+    {
         tracing::error!(error = %e, user_id = %user.id, "signup: store Org name failed");
     }
     crate::signup::provision_new_org(&ctx, &user.id).await;
@@ -669,8 +671,10 @@ async fn whoami_response(ctx: &AuthCtx, user: &User) -> Response {
             "email_verified": user.email_verified,
             "display_name": user.display_name,
             "did": user.did(),
-            "org_id": user.id,
-            "org_name": ctx.users.get_tenant_name(&user.id).await.ok().flatten(),
+            "org_id": (!ctx.organisation_only()).then_some(&user.id),
+            "org_name": if ctx.organisation_only() { None } else {
+                ctx.users.get_tenant_name(&user.id).await.ok().flatten()
+            },
             "has_password": has_password,
             "passkey_count": passkey_count,
         })),

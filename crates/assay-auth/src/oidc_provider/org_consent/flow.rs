@@ -45,6 +45,11 @@ pub(crate) async fn authorize(
     let Some(provider) = ctx.oidc_provider.as_ref() else {
         return server_error_html("oidc_provider is not enabled");
     };
+    let orgs = match user_orgs(ctx, user_id).await {
+        Ok(o) => o,
+        Err(e) => return server_error_html(&format!("list orgs: {e}")),
+    };
+    let choose = ctx.organisation_only() && orgs.len() != 1;
     let remembered = match provider
         .consents
         .latest_org(user_id, &client.client_id)
@@ -53,7 +58,8 @@ pub(crate) async fn authorize(
         Ok(Some(org)) => membership(ctx, user_id, &org).await.ok().flatten(),
         _ => None,
     };
-    if !asks_to_choose(req.prompt.as_deref())
+    if !choose
+        && !asks_to_choose(req.prompt.as_deref())
         && let Some(org) = &remembered
         && let Ok(Some(grant)) = provider
             .consents
@@ -70,14 +76,14 @@ pub(crate) async fn authorize(
             Err(page) => return page,
         }
     }
-    let orgs = match user_orgs(ctx, user_id).await {
-        Ok(o) => o,
-        Err(e) => return server_error_html(&format!("list orgs: {e}")),
-    };
     let resume = encode_resume(&req);
-    let default_org = remembered
-        .map(|o| o.id)
-        .or_else(|| orgs.first().map(|o| o.id.clone()));
+    let default_org = if choose {
+        None
+    } else {
+        remembered
+            .map(|o| o.id)
+            .or_else(|| orgs.first().map(|o| o.id.clone()))
+    };
     let owner = crate::oidc_provider::mcp::consent::owner_label(ctx, user_id).await;
     let signed = signed_resume(csrf_token, &resume);
     let view = View {

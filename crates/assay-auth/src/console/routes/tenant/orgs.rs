@@ -96,6 +96,9 @@ pub(crate) async fn org_label(
     store: &dyn ConsoleStore,
     tenant: &str,
 ) -> Fallible<Option<Value>> {
+    if !ctx.permits_org(tenant) {
+        return Ok(None);
+    }
     let org = store
         .get_org(tenant)
         .await
@@ -173,7 +176,7 @@ async fn caller_in(
     id: &str,
 ) -> Fallible<(Caller, Arc<dyn ConsoleStore>)> {
     let store = console_store(ctx)?;
-    if is_deleted(store.as_ref(), id).await? {
+    if !ctx.permits_org(id) || is_deleted(store.as_ref(), id).await? {
         return Err(fail(StatusCode::NOT_FOUND, "no such Org"));
     }
     Ok((caller(headers, ctx, keys, Access::Member).await?, store))
@@ -217,7 +220,7 @@ pub async fn create(
     )
 }
 
-/// Every Org the caller holds a grant in, its own personal tenant included.
+/// Every permitted Org the caller holds a grant in.
 pub async fn list(
     State(ctx): State<AuthCtx>,
     State(keys): State<AdminApiKeys>,
@@ -240,6 +243,9 @@ pub async fn list(
             let current = selected_tenant(&headers, &me.user_id);
             let mut out = Vec::with_capacity(tenants.len());
             for tenant in tenants {
+                if !ctx.permits_org(&tenant) {
+                    continue;
+                }
                 let grants = gate::grants_of(store.as_ref(), &me.user_id, &tenant).await?;
                 let hidden =
                     authz_check(&grants, &me.user_id, "", &tenant, None) == Verdict::Hidden;

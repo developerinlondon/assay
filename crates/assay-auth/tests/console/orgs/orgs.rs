@@ -74,6 +74,38 @@ fn find<'a>(list: &'a [Value], id: &str) -> &'a Value {
     list.iter().find(|o| o["id"] == id).expect("org listed")
 }
 
+#[tokio::test]
+async fn organisation_only_accounts_can_create_but_never_select_a_personal_workspace() {
+    let l = crate::harness::console_lab_configured(
+        |store| store,
+        |ctx| ctx.with_organisation_only(true),
+    )
+    .await;
+    assert!(orgs(&l, OWNER, None).await.is_empty());
+    let account = l
+        .call("GET", "/api/whoami", Auth::Session(OWNER), None)
+        .await;
+    assert_eq!(account.status, StatusCode::OK);
+    assert_eq!(account.body["user_id"], OWNER);
+    assert!(account.body["org_id"].is_null());
+    assert!(account.body["org_name"].is_null());
+    let id = create(&l, OWNER, "Acme").await;
+    let list = orgs(&l, OWNER, Some(OWNER)).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"], id);
+    assert_eq!(list[0]["is_current"], false);
+    assert_eq!(
+        blueprint(&l, OWNER, OWNER).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let members = as_in(&l, OWNER, OWNER, "GET", "/api/members", None).await;
+    assert_eq!(members.status, StatusCode::FORBIDDEN);
+    assert_eq!(blueprint(&l, OWNER, &id).await.status, StatusCode::CREATED);
+    assert_eq!(orgs(&l, OWNER, Some(&id)).await[0]["is_current"], true);
+    join_org(&l, OWNER, &id, STRANGER, "member").await;
+    assert_eq!(orgs(&l, STRANGER, None).await[0]["id"], id);
+}
+
 async fn creator_owns_each_of_several_orgs(pg: bool) {
     let Some(l) = with_third_on(pg).await else {
         return;
