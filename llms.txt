@@ -56,6 +56,7 @@
 - [assay.apify](https://assay.rs/modules/apify.html): Apify actor runs behind a mandatory spend cap — start, wait, read the dataset and its cost; typed Instagram profile/comment/hashtag, LinkedIn and website contact-details readers
 - [assay.neutron](https://assay.rs/modules/neutron.html): Neutron self-hosted agent platform — the admin API, the CRM (campaigns, people, inbox, held sends, fleet, deals, claims) and the work tracker; one client per instance
 - [assay.bettercontact](https://assay.rs/modules/bettercontact.html): BetterContact waterfall enrichment — async submit/poll, verified emails and phones, budget-gated
+- [assay.uploadpost](https://assay.rs/modules/uploadpost.html): Upload-Post social publishing — video, photo and text posts from media URLs, scheduling, per-platform status, analytics, comments
 - [assay.brreg](https://assay.rs/modules/brreg.html): Norway's Enhetsregisteret — keyless company search, website reverse-lookup, live employee counts
 - [assay.cvr](https://assay.rs/modules/cvr.html): Denmark's CVR via cvrapi.dk — keyless lookup by name, VAT or phone
 - [assay.contactout](https://assay.rs/modules/contactout.html): ContactOut lead data — LinkedIn enrichment, email-to-profile, work-email lookup, budget-gated

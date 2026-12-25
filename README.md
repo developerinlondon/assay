@@ -587,6 +587,7 @@ resolves; `AGENTS.md` carries the complete list harvested from the modules thems
 | `assay.lead_provider` | The lead-data contract — uniform records with provenance, and the gate every paid call goes through |
 | `assay.reoon` | Reoon email verification — budget-gated verify_email plus a free balance read |
 | `assay.salesforge` | Salesforge sequencer — workspaces, mailboxes, sequences, contacts, do-not-contact, replies, webhooks, warm-up state and plan costs |
+| `assay.uploadpost` | Upload-Post social publishing — video, photo and text posts from media URLs, scheduling, per-platform status, analytics and comments |
 | **Stdlib** | |
 | `assay.shell` |  |
 <!-- END STDLIB TABLE -->
