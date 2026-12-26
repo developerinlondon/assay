@@ -4,6 +4,14 @@
 # An empty BASE selects the whole workspace.
 set -eu
 export CARGO_INCREMENTAL=0
+# Heavy job containers get per-agent cargo/sccache caches at these paths.
+if [ -d /cargo-home ]; then
+  export CARGO_HOME="${CARGO_HOME:-/cargo-home}"
+fi
+if command -v sccache >/dev/null && [ -d /sccache ]; then
+  export RUSTC_WRAPPER="${RUSTC_WRAPPER:-sccache}"
+  export SCCACHE_DIR="${SCCACHE_DIR:-/sccache}"
+fi
 
 sel_file=.ci-select
 nextest_version=0.9.154
