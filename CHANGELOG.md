@@ -2,6 +2,22 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.25.3 — 2026-12-25
+
+### Added
+
+- `assay::lua::stdlib_source(module)` returns the source of a built-in Lua module by the name
+  `require` takes, so an embedding program can read or hash it. Unknown names, names containing a
+  path separator or an empty segment such as `assay..url`, and modules that exist only on disk
+  return `None`.
+
+### Fixed
+
+- `assay.uploadpost` platform rows give `url`, `post_id` and `error` when the vendor names them
+  `post_url`, `platform_post_id` and `error_message`.
+- The library builds without default features. The WebSocket client works there; `http.serve` and
+  `http.serve_with_extra` raise an error naming the `server` feature, and `db` is not registered.
+
 ## assay-lua 0.25.2 — 2026-12-25
 
 ### Added

@@ -66,6 +66,29 @@ jobs:
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
+        name: build without default features
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            sh scripts/ci-rust.sh has assay-lua || { echo 'assay-lua not affected: skipped'; exit 0; }
+            # The default build never compiles this configuration, so an
+            # ungated use of an optional dependency only shows here.
+            rustup component add clippy
+            cargo clippy --locked -p assay-lua --no-default-features --lib --test stdlib_source -- -D warnings
+            cargo test --locked -p assay-lua --no-default-features --lib \
+              --test no_default_features --test stdlib_source --test http \
+              --test lua_execution --test readonly_mode --test sandbox_loaders
+            for feature in server cli db; do
+              cargo check --locked -p assay-lua --no-default-features --features "$feature" --lib
+            done
+        envVars:
+          - name: CARGO_INCREMENTAL
+            value: "0"
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
         name: engine server profile build
         runInContainer: true
         image: rust:1.97.1
@@ -190,6 +213,29 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             sh scripts/ci-rust.sh test -E 'not test(_pg)'
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: build without default features
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            sh scripts/ci-rust.sh has assay-lua || { echo 'assay-lua not affected: skipped'; exit 0; }
+            # The default build never compiles this configuration, so an
+            # ungated use of an optional dependency only shows here.
+            rustup component add clippy
+            cargo clippy --locked -p assay-lua --no-default-features --lib --test stdlib_source -- -D warnings
+            cargo test --locked -p assay-lua --no-default-features --lib \
+              --test no_default_features --test stdlib_source --test http \
+              --test lua_execution --test readonly_mode --test sandbox_loaders
+            for feature in server cli db; do
+              cargo check --locked -p assay-lua --no-default-features --features "$feature" --lib
+            done
+        envVars:
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep

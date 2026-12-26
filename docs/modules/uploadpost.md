@@ -24,7 +24,7 @@ local receipt = c:publish_video({
 
 if receipt.state == "accepted" then
   local upload = c:await(receipt.request_id)
-  for _, p in ipairs(upload.platforms) do print(p.platform, p.success, p.url or p.message) end
+  for _, p in ipairs(upload.platforms) do print(p.platform, p.success, p.url or p.error or p.message) end
   if not upload.succeeded then error("upload " .. upload.outcome) end
 end
 ```
@@ -135,6 +135,9 @@ some sources (Google Drive links) before it answers, which can exceed that.
 The vendor reports `failed` when a request saw no activity for over an hour or a platform never
 reported, so a post may still be live: check the account before sending it again. A platform that
 never reported is in neither list.
+
+Each row of `platforms` keeps the vendor's fields. `url` falls back to `post_url`, `post_id` to
+`platform_post_id` and `error` to `error_message`.
 
 `completed` means every platform has a final result, not that each one worked: read `succeeded`. A
 skipped platform (no account connected) counts as not successful. A TikTok result with

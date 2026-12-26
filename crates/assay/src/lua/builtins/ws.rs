@@ -1,13 +1,17 @@
 use futures_util::{SinkExt, StreamExt};
-use mlua::{Lua, Table, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{Lua, Table, UserData, Value};
+#[cfg(feature = "server")]
+use mlua::{UserDataFields, UserDataMethods};
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(feature = "server")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_tungstenite::Connector;
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+#[cfg(feature = "server")]
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
 
 type WsSink = Rc<
@@ -38,12 +42,16 @@ impl UserData for WsConn {}
 // distinct from the client `MaybeTlsStream<TcpStream>`. Methods are exposed
 // directly on the userdata (`conn:read()`, etc.) rather than through a `ws`
 // table, since handlers receive the connection by callback.
+#[cfg(feature = "server")]
 pub type ServerWsStream =
     tokio_tungstenite::WebSocketStream<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
+#[cfg(feature = "server")]
 pub type ServerWsSink =
     Rc<tokio::sync::Mutex<futures_util::stream::SplitSink<ServerWsStream, Message>>>;
+#[cfg(feature = "server")]
 pub type ServerWsRead = Rc<tokio::sync::Mutex<futures_util::stream::SplitStream<ServerWsStream>>>;
 
+#[cfg(feature = "server")]
 pub struct WsServerConn {
     sink: ServerWsSink,
     stream: ServerWsRead,
@@ -51,6 +59,7 @@ pub struct WsServerConn {
     closed: Rc<AtomicBool>,
 }
 
+#[cfg(feature = "server")]
 impl WsServerConn {
     pub fn new(stream: ServerWsStream, peer_addr: String) -> Self {
         let (sink, read) = stream.split();
@@ -63,6 +72,7 @@ impl WsServerConn {
     }
 }
 
+#[cfg(feature = "server")]
 impl UserData for WsServerConn {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("peer_addr", |_, c| Ok(c.peer_addr.clone()));
