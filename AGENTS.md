@@ -312,7 +312,8 @@ count, so no other sentence in this file should name one.
 Use cases:
 
 - **Standalone scripting** — system automation, CI/CD tasks, file processing
-- **Embedded runtime** — other Rust services embed assay as a library (`pub mod lua`)
+- **Embedded runtime** — other Rust services embed assay as a library (`pub mod lua`).
+  `assay::lua::stdlib_source("assay.<module>")` returns a built-in module's source, to read or hash
 - **Kubernetes Jobs** — replaces 50–250 MB Python/Node/kubectl containers (~11 MB image)
 - **Infrastructure automation** — GitOps hooks, health checks, service configuration
 

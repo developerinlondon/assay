@@ -275,6 +275,9 @@ local function platform_results(results)
     for k, v in pairs(r) do entry[k] = v end
     entry.platform = entry.platform or name
     entry.success = r.success == true
+    entry.url = entry.url or r.post_url
+    entry.post_id = entry.post_id or r.platform_post_id
+    entry.error = entry.error or r.error_message
     out[#out + 1] = entry
   end
   if #results > 0 then
