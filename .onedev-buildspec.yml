@@ -17,8 +17,8 @@ jobs:
             set -eu
             pr="@pull_request_number@"
             if [ -n "$pr" ]; then
-              git fetch --no-tags origin "+refs/pulls/$pr/base:refs/ci/base" "+refs/pulls/$pr/head:refs/ci/head"
-              sh scripts/check-commit-credits.sh refs/ci/base..refs/ci/head
+              git fetch --no-tags origin main:refs/ci/main "+refs/pulls/$pr/head:refs/ci/head"
+              sh scripts/check-commit-credits.sh "$(git merge-base refs/ci/head refs/ci/main)..refs/ci/head"
             else
               sh scripts/check-commit-credits.sh HEAD~1..HEAD
             fi
@@ -63,6 +63,33 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             sh scripts/ci-rust.sh test -E 'not test(_pg)'
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: build without default features
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            sh scripts/ci-rust.sh has assay-lua || { echo 'assay-lua not affected: skipped'; exit 0; }
+            # The default build never compiles this configuration, so an
+            # ungated use of an optional dependency only shows here.
+            rustup component add clippy
+            cargo clippy --locked -p assay-lua --no-default-features --lib --test stdlib_source -- -D warnings
+            # lua_execution drives the assay binary, which needs the cli feature
+            # the no-default build turns off; build it first, as the ci job's
+            # earlier steps already have.
+            cargo build --locked -p assay-lua --bin assay
+            cargo test --locked -p assay-lua --no-default-features --lib \
+              --test no_default_features --test stdlib_source --test http \
+              --test lua_execution --test readonly_mode --test sandbox_loaders
+            for feature in server cli db; do
+              cargo check --locked -p assay-lua --no-default-features --features "$feature" --lib
+            done
+        envVars:
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -144,8 +171,8 @@ jobs:
             set -eu
             pr="@pull_request_number@"
             if [ -n "$pr" ]; then
-              git fetch --no-tags origin "+refs/pulls/$pr/base:refs/ci/base" "+refs/pulls/$pr/head:refs/ci/head"
-              sh scripts/check-commit-credits.sh refs/ci/base..refs/ci/head
+              git fetch --no-tags origin main:refs/ci/main "+refs/pulls/$pr/head:refs/ci/head"
+              sh scripts/check-commit-credits.sh "$(git merge-base refs/ci/head refs/ci/main)..refs/ci/head"
             else
               sh scripts/check-commit-credits.sh HEAD~1..HEAD
             fi
@@ -190,6 +217,33 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             sh scripts/ci-rust.sh test -E 'not test(_pg)'
+        useTTY: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: build without default features
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            sh scripts/ci-rust.sh has assay-lua || { echo 'assay-lua not affected: skipped'; exit 0; }
+            # The default build never compiles this configuration, so an
+            # ungated use of an optional dependency only shows here.
+            rustup component add clippy
+            cargo clippy --locked -p assay-lua --no-default-features --lib --test stdlib_source -- -D warnings
+            # lua_execution drives the assay binary, which needs the cli feature
+            # the no-default build turns off; build it first, as the ci job's
+            # earlier steps already have.
+            cargo build --locked -p assay-lua --bin assay
+            cargo test --locked -p assay-lua --no-default-features --lib \
+              --test no_default_features --test stdlib_source --test http \
+              --test lua_execution --test readonly_mode --test sandbox_loaders
+            for feature in server cli db; do
+              cargo check --locked -p assay-lua --no-default-features --features "$feature" --lib
+            done
+        envVars:
+          - name: CARGO_INCREMENTAL
+            value: "0"
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
