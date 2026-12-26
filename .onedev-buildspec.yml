@@ -135,6 +135,10 @@ jobs:
             # ungated use of an optional dependency only shows here.
             rustup component add clippy
             cargo clippy --locked -p assay-lua --no-default-features --lib --test stdlib_source -- -D warnings
+            # lua_execution drives the assay binary, which needs the cli feature
+            # the no-default build turns off; build it first, as the ci job's
+            # earlier steps already have.
+            cargo build --locked -p assay-lua --bin assay
             cargo test --locked -p assay-lua --no-default-features --lib \
               --test no_default_features --test stdlib_source --test http \
               --test lua_execution --test readonly_mode --test sandbox_loaders
@@ -314,6 +318,10 @@ jobs:
             # ungated use of an optional dependency only shows here.
             rustup component add clippy
             cargo clippy --locked -p assay-lua --no-default-features --lib --test stdlib_source -- -D warnings
+            # lua_execution drives the assay binary, which needs the cli feature
+            # the no-default build turns off; build it first, as the ci job's
+            # earlier steps already have.
+            cargo build --locked -p assay-lua --bin assay
             cargo test --locked -p assay-lua --no-default-features --lib \
               --test no_default_features --test stdlib_source --test http \
               --test lua_execution --test readonly_mode --test sandbox_loaders
