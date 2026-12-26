@@ -1,13 +1,6 @@
 version: 40
 jobs:
   - name: ci-clippy
-    envVars:
-      - name: CARGO_HOME
-        value: "/opt/onedev-agent/cache/cargo-home"
-      - name: SCCACHE_DIR
-        value: "/var/build/onedev-sccache"
-      - name: RUSTC_WRAPPER
-        value: "sccache"
     steps:
       - !CheckoutStep
         name: checkout
@@ -72,13 +65,6 @@ jobs:
     retryDelay: 30
     timeout: 1800
   - name: ci
-    envVars:
-      - name: CARGO_HOME
-        value: "/opt/onedev-agent/cache/cargo-home"
-      - name: SCCACHE_DIR
-        value: "/var/build/onedev-sccache"
-      - name: RUSTC_WRAPPER
-        value: "sccache"
     steps:
       - !CheckoutStep
         name: checkout
@@ -106,6 +92,35 @@ jobs:
         interpreter: !DefaultInterpreter
           commands: |
             sh scripts/ci-rust.sh test -E 'not test(_pg)'
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger {}
+      - !BranchUpdateTrigger
+        branches: main
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 5400
+  - name: ci-configs
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: select crates
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            pr="@pull_request_number@"
+            base=""
+            if [ -n "$pr" ]; then base=refs/ci/base; fi
+            sh scripts/ci-rust.sh plan "$base" 'docs/*' 'site/*' '*.md' 'openclaw-extension/*'
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -146,6 +161,35 @@ jobs:
         envVars:
           - name: CARGO_INCREMENTAL
             value: "0"
+        useTTY: false
+        condition: SUCCESSFUL
+    triggers:
+      - !PullRequestUpdateTrigger {}
+      - !BranchUpdateTrigger
+        branches: main
+    retryCondition: never
+    maxRetries: 0
+    retryDelay: 30
+    timeout: 1800
+  - name: ci-postgres
+    steps:
+      - !CheckoutStep
+        name: checkout
+        cloneCredential: !DefaultCredential {}
+        withLfs: false
+        withSubmodules: false
+        condition: SUCCESSFUL
+      - !CommandStep
+        name: select crates
+        runInContainer: true
+        image: rust:1.97.1
+        interpreter: !DefaultInterpreter
+          commands: |
+            set -eu
+            pr="@pull_request_number@"
+            base=""
+            if [ -n "$pr" ]; then base=refs/ci/base; fi
+            sh scripts/ci-rust.sh plan "$base" 'docs/*' 'site/*' '*.md' 'openclaw-extension/*'
         useTTY: false
         condition: SUCCESSFUL
       - !CommandStep
@@ -192,7 +236,7 @@ jobs:
     retryCondition: never
     maxRetries: 0
     retryDelay: 30
-    timeout: 5400
+    timeout: 1800
   - name: ci-arm64
     steps:
       - !CheckoutStep
@@ -486,13 +530,6 @@ jobs:
     retryDelay: 30
     timeout: 600
   - name: integration
-    envVars:
-      - name: CARGO_HOME
-        value: "/opt/onedev-agent/cache/cargo-home"
-      - name: SCCACHE_DIR
-        value: "/var/build/onedev-sccache"
-      - name: RUSTC_WRAPPER
-        value: "sccache"
     steps:
       - !CheckoutStep
         name: checkout
