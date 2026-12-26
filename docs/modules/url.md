@@ -18,6 +18,10 @@ local url = require("assay.url")
   stringified via `tostring`; booleans become `"true"` / `"false"`.
 - `url.decode(s)` -> `string` — Inverse of `encode`. Decodes `%XX` to bytes and also turns `+` into
   a space (form-decode convention).
+- `url.segment(v)` -> `string` — Encode a string or number as one path segment. Refuses `nil`, `""`,
+  `"."` and `".."`.
+- `url.id(v)` -> `string` — Format a numeric id. Accepts whole positive numbers and strings of
+  digits; `5.0` becomes `"5"`.
 
 ### Why it exists
 
@@ -37,3 +41,9 @@ local resp = http.post(token_url, body, {
   headers = { ["Content-Type"] = "application/x-www-form-urlencoded" },
 })
 ```
+
+`url.path(s)` encodes a `/`-separated path part by part; `url.only_keys(t, words, label)` refuses
+option keys outside a list; `url.strip(value, names)` removes keys at every depth, where `a.b`
+removes `b` inside `a`.
+
+`url.strip_body(body, names)` does the same for a reply held as text.

@@ -45,6 +45,14 @@ local c = github.client({ token = "...", base_url = "https://api.github.com" })
 
 - `c:graphql(query, variables?)` → `data` — Execute a GraphQL query.
 
+### Arguments and replies
+
+Owner and repository names may hold letters, digits, `.`, `_` and `-`, and may not be `.` or `..`.
+Pull request, issue and run numbers must be whole positive numbers. Query values are encoded.
+`temp_clone_token` is removed from every reply.
+
+`c:latest_release(owner, repo)` uses the client's token and address and takes no options.
+
 ### Releases (module-level)
 
 These are top-level functions on the module — no client needed. Token falls back to `GITHUB_TOKEN` /

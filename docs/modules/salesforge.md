@@ -85,3 +85,7 @@ logged with `log.debug`.
   this workspace, so a retried erase succeeds. Anything else returns the DELETE's own error.
 - 401, 402, 403 and 429 return their error as they are; a refused key says nothing about the
   contact.
+
+### Mailbox rows
+
+Mailbox rows carry only the mapped fields; the vendor's own row is not attached.

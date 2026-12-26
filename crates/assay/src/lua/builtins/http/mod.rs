@@ -4,6 +4,9 @@ use rand::RngExt;
 mod redirect;
 #[cfg(feature = "server")]
 mod server;
+pub use redirect::client_builder;
+// Public for embedders; the binary itself goes through `client_builder`.
+#[allow(unused_imports)]
 pub use redirect::policy as redirect_policy;
 #[cfg(feature = "server")]
 pub use server::LuaAxumRouter;
@@ -15,7 +18,7 @@ impl UserData for HttpClient {}
 /// dispatches a call made on one of those client handles.
 fn register_client_handles(lua: &Lua, http_table: &Table) -> mlua::Result<()> {
     let client_fn = lua.create_async_function(|lua, opts: Option<Table>| async move {
-        let mut builder = reqwest::Client::builder();
+        let mut builder = client_builder();
 
         let timeout_secs: f64 = opts
             .as_ref()
@@ -27,11 +30,9 @@ fn register_client_handles(lua: &Lua, http_table: &Table) -> mlua::Result<()> {
             .as_ref()
             .and_then(|t| t.get::<bool>("follow_redirects").ok())
             .unwrap_or(true);
-        builder = builder.redirect(if follow_redirects {
-            redirect_policy()
-        } else {
-            reqwest::redirect::Policy::none()
-        });
+        if !follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
 
         if let Some(ref opts_table) = opts {
             if let Ok(ca_path) = opts_table.get::<String>("ca_cert_file") {
@@ -160,7 +161,7 @@ fn register_download(lua: &Lua, client: reqwest::Client, http_table: &Table) -> 
             };
 
             // Build request
-            let guard = redirect_guard(&lua, "get", "", opts.as_ref())?;
+            let guard = redirect_guard(&lua, "get", &url, "", opts.as_ref())?;
             let mut req = client.get(&url);
             if let Some(ref t) = opts {
                 if let Ok(h) = t.get::<mlua::Table>("headers") {
@@ -481,6 +482,7 @@ pub(crate) fn caller_header_pairs(
 fn redirect_guard(
     lua: &Lua,
     method_name: &str,
+    url: &str,
     body: &str,
     opts: Option<&Table>,
 ) -> mlua::Result<redirect::Guard> {
@@ -496,6 +498,8 @@ fn redirect_guard(
         method: method_name.to_string(),
         headers,
         body: (!body.is_empty()).then(|| body.to_string()),
+        url_credentials: url::Url::parse(url)
+            .is_ok_and(|u| !u.username().is_empty() || u.password().is_some()),
     })
 }
 
@@ -592,7 +596,7 @@ async fn execute_http_request(
     args: mlua::MultiValue,
 ) -> mlua::Result<Value> {
     let (url, body_str, auto_json, opts) = parse_request_args(method_name, args)?;
-    let guard = redirect_guard(lua, method_name, &body_str, opts.as_ref())?;
+    let guard = redirect_guard(lua, method_name, &url, &body_str, opts.as_ref())?;
     let req = build_request(
         client,
         method_name,

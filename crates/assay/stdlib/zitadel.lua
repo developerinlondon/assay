@@ -28,6 +28,9 @@ function M.client(opts)
   assert.not_nil(url, "zitadel.client: url required")
   assert.not_nil(domain, "zitadel.client: domain required")
 
+  if env.isolated and opts.machine_key_file then
+    error("zitadel: host credentials are off for this VM: machine_key_file is not read")
+  end
   local base_url = url:gsub("/+$", "")
   local host_header = "auth." .. domain
   local access_token = nil

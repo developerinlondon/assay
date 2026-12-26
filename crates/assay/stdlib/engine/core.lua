@@ -34,6 +34,9 @@ function M.client(opts)
     error("assay.engine.core: engine_url required (or set ASSAY_ENGINE_URL)")
   end
   local api_key = opts.api_key or env.get("ASSAY_ADMIN_KEY")
+  if env.isolated and not (api_key or opts.session_cookie) then
+    error("assay.engine.core: a key is required: host credentials are off for this VM")
+  end
 
   local function build_headers(admin)
     local h = { ["Content-Type"] = "application/json" }

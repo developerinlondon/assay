@@ -54,8 +54,14 @@ pub fn install(lua: &Lua, policy: Arc<Policy>) {
     lua.set_app_data(PolicyHandle(policy));
 }
 
+/// The environment names an isolated VM may read.
+pub(crate) struct EnvAllow(pub std::collections::HashSet<String>);
+
 pub fn env_visible(lua: &Lua, key: &str) -> bool {
-    active(lua).is_none_or(|p| p.env_visible(key))
+    let listed = lua
+        .app_data_ref::<EnvAllow>()
+        .is_none_or(|allow| allow.0.contains(key));
+    listed && active(lua).is_none_or(|p| p.env_visible(key))
 }
 
 pub fn guard_require(lua: &Lua, module: &str) -> mlua::Result<()> {

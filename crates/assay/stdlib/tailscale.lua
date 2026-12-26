@@ -128,11 +128,11 @@ function M.client(opts)
     if mint_opts.description then
       payload.description = mint_opts.description
     end
-    return api_post("/api/v2/tailnet/" .. tailnet .. "/keys", payload)
+    return api_post("/api/v2/tailnet/" .. url.segment(tailnet) .. "/keys", payload)
   end
 
   function c:list_devices()
-    local result = api_get("/api/v2/tailnet/" .. tailnet .. "/devices")
+    local result = api_get("/api/v2/tailnet/" .. url.segment(tailnet) .. "/devices")
     if type(result) == "table" and result.devices then
       return result.devices
     end
@@ -165,7 +165,7 @@ function M.client(opts)
     if not id or id == "" then
       error("tailscale.get_device: missing device id")
     end
-    return api_get("/api/v2/device/" .. id)
+    return api_get("/api/v2/device/" .. url.segment(id))
   end
 
   function c:set_key_expiry(id, expiry_opts)
@@ -178,7 +178,7 @@ function M.client(opts)
     if current and current.keyExpiryDisabled == desired then
       return "unchanged"
     end
-    api_post("/api/v2/device/" .. id .. "/key", { keyExpiryDisabled = desired })
+    api_post("/api/v2/device/" .. url.segment(id) .. "/key", { keyExpiryDisabled = desired })
     return "changed"
   end
 
@@ -186,7 +186,7 @@ function M.client(opts)
     if not id or id == "" then
       error("tailscale.authorize_device: missing device id")
     end
-    return api_post("/api/v2/device/" .. id .. "/authorized", { authorized = true })
+    return api_post("/api/v2/device/" .. url.segment(id) .. "/authorized", { authorized = true })
   end
 
   function c:set_device_tags(id, tags)
@@ -196,18 +196,18 @@ function M.client(opts)
     if type(tags) ~= "table" then
       error("tailscale.set_device_tags: tags must be an array of strings")
     end
-    return api_post("/api/v2/device/" .. id .. "/tags", { tags = tags })
+    return api_post("/api/v2/device/" .. url.segment(id) .. "/tags", { tags = tags })
   end
 
   function c:delete_device(id)
     if not id or id == "" then
       error("tailscale.delete_device: missing device id")
     end
-    return api_delete("/api/v2/device/" .. id)
+    return api_delete("/api/v2/device/" .. url.segment(id))
   end
 
   function c:acl_test(acl_opts)
-    return api_post("/api/v2/tailnet/" .. tailnet .. "/acl/preview", acl_opts or {})
+    return api_post("/api/v2/tailnet/" .. url.segment(tailnet) .. "/acl/preview", acl_opts or {})
   end
 
   return c

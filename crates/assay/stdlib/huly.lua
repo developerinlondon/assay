@@ -59,6 +59,9 @@ end
 function M.client(opts)
   opts = opts or {}
   local token = opts.token or env.get("HULY_TOKEN")
+  if env.isolated and not token then
+    error("huly: a key is required: host credentials are off for this VM")
+  end
   local workspace = opts.workspace or env.get("HULY_WORKSPACE")
   local account = opts.account or env.get("HULY_ACCOUNT")
   local base_url = (opts.base_url or env.get("HULY_URL") or "https://huly.app"):gsub("/+$", "")

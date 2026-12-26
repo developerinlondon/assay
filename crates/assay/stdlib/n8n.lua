@@ -65,6 +65,9 @@ function M.client(url, opts)
   opts = opts or {}
   local base_url = url:gsub("/+$", "")
   local api_key = opts.api_key or env.get("N8N_API_KEY")
+  if env.isolated and not api_key then
+    error("n8n: a key is required: host credentials are off for this VM")
+  end
   local api_path = opts.api_path or "/api/v1"
 
   -- Shared HTTP helpers (captured by all sub-object methods as upvalues)

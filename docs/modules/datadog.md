@@ -82,3 +82,11 @@ As of 2026-12-21, Datadog's live API documentation carries no preview banner on 
 (projects, datasets, records, versions, experiments, experiment events, span search). The LLM
 Observability API surface is still evolving upstream, so expect Datadog-side changes. The paths and
 payload shapes here follow the current `v1` documentation.
+
+### Arguments
+
+Ids are encoded as one path segment; `""`, `"."` and `".."` are refused. `opts.query` of
+`experiments:list` accepts only the endpoint's `filter[...]`, `include[...]` and `page[...]`
+parameters.
+
+A 429 is retried for every call; a 5xx only for reads.

@@ -39,7 +39,7 @@ pub fn apply(lua: &Lua) -> mlua::Result<()> {
 /// exactly where an allowlisted VM was handing out every variable it held.
 /// A hidden key reads as absent, matching `env.get`: presence is itself
 /// information.
-fn guard_os_getenv(lua: &Lua) -> mlua::Result<()> {
+pub(crate) fn guard_os_getenv(lua: &Lua) -> mlua::Result<()> {
     for os_table in crate::lua::builtins::gated::tables_for(lua, "os")? {
         let Some(inner) = os_table.get::<Option<mlua::Function>>("getenv")? else {
             continue;

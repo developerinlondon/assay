@@ -29,6 +29,9 @@ local function load_json_file(path)
 end
 
 function M.from_file(credentials_path, token_path, opts)
+  if env.isolated then
+    error("oauth2: host credentials are off for this VM: credential files are not read")
+  end
   opts = opts or {}
 
   local resolved_credentials = expand_path(credentials_path or DEFAULT_CREDENTIALS)

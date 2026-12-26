@@ -13,6 +13,8 @@
 --- @quickref c:verify(email) -> verdict | {email, status, method, mx, checked_at}
 --- @quickref c:probe(email, opts) -> verdict | Adds SMTP evidence; opts.from is required
 
+local url = require("assay.url")
+
 local M = {}
 
 local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
@@ -245,7 +247,7 @@ function M.client(opts)
   local doh_url = (opts.doh_url or "https://cloudflare-dns.com/dns-query"):gsub("/+$", "")
 
   local function resolve(name, rtype)
-    local resp = http.get(doh_url .. "?name=" .. name .. "&type=" .. rtype,
+    local resp = http.get(doh_url .. "?name=" .. url.encode(name) .. "&type=" .. rtype,
       { headers = { Accept = "application/dns-json" } })
     if resp.status ~= 200 then
       error("email_verify: DoH " .. rtype .. " " .. name .. " HTTP " .. resp.status)

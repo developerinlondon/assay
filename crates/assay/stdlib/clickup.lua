@@ -39,7 +39,38 @@
 --- @quickref M.ensure_task(c, list_id, spec, opts?) -> task | Create a task unless the name already exists
 --- @quickref M.resolve_team(c, name?) -> team | The only workspace, or the one matching a name
 
+local url = require("assay.url")
+
 local M = {}
+
+-- The query options each call accepts.
+local OPTIONS = {
+  ["archived"] = "archived",
+  ["tasks:page"] =
+    "archived include_timl watchers custom_field order_by page reverse subtasks statuses "
+    .. "include_closed assignees tags due_date_gt due_date_lt date_created_gt date_created_lt "
+    .. "date_updated_gt date_updated_lt date_done_gt date_done_lt custom_fields "
+    .. "include_markdown_description custom_items",
+  ["tasks:get"] =
+    "custom_task_ids team_id include_subtasks include_markdown_description custom_fields",
+  ["tasks:filtered"] =
+    "space_ids project_ids list_ids parent order_by page reverse subtasks statuses "
+    .. "include_closed assignees tags due_date_gt due_date_lt date_created_gt date_created_lt "
+    .. "date_updated_gt date_updated_lt date_done_gt date_done_lt custom_fields "
+    .. "include_markdown_description custom_items",
+  ["comments:list"] = "custom_task_ids team_id start start_id",
+  ["goals:list"] = "include_completed",
+  ["fields:set"] = "custom_task_ids team_id",
+  ["time:entries"] =
+    "start_date end_date assignee include_task_tags include_location_names "
+    .. "include_approval_history include_approval_details space_id folder_id list_id task_id "
+    .. "custom_task_ids team_id is_billable",
+  ["time:running"] = "assignee",
+  ["docs:search"] =
+    "id creator deleted archived parent_id parent_type page_id limit cursor next_cursor "
+    .. "created_before created_after",
+  ["docs:pages"] = "max_page_depth content_format",
+}
 
 local V2 = "/v2"
 local V3 = "/v3"
@@ -47,6 +78,9 @@ local V3 = "/v3"
 function M.client(opts)
   opts = opts or {}
   local token = opts.token or env.get("CLICKUP_TOKEN")
+  if env.isolated and not token then
+    error("clickup: a key is required: host credentials are off for this VM")
+  end
   local base_url = (opts.base_url or "https://api.clickup.com/api"):gsub("/+$", "")
 
   -- Shared HTTP helpers (captured by all sub-object methods as upvalues)
@@ -59,12 +93,6 @@ function M.client(opts)
     return h
   end
 
-  local function urlencode(str)
-    return tostring(str):gsub("([^%w%-%.%_%~])", function(ch)
-      return string.format("%%%02X", string.byte(ch))
-    end)
-  end
-
   -- List-valued filters (statuses, assignees, tags) repeat as `key[]=v`.
   local function build_query(params)
     if not params then return "" end
@@ -72,10 +100,10 @@ function M.client(opts)
     for k, v in pairs(params) do
       if type(v) == "table" then
         for _, item in ipairs(v) do
-          parts[#parts + 1] = urlencode(k) .. "%5B%5D=" .. urlencode(item)
+          parts[#parts + 1] = url.encode(k) .. "%5B%5D=" .. url.encode(item)
         end
       elseif v ~= nil then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(v)
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(v)
       end
     end
     table.sort(parts)
@@ -85,7 +113,7 @@ function M.client(opts)
   local function decode(resp)
     if resp.body and resp.body ~= "" then
       local ok, parsed = pcall(json.parse, resp.body)
-      if ok then return parsed end
+      if ok then return url.strip(parsed, "sharing.token editor_token") end
     end
     return nil
   end
@@ -95,7 +123,7 @@ function M.client(opts)
       { headers = headers() })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("clickup: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("clickup: GET " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "sharing.token editor_token"))
     end
     return decode(resp)
   end
@@ -105,7 +133,7 @@ function M.client(opts)
       { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 201 and resp.status ~= 204 then
       error("clickup: " .. method .. " " .. path_str .. " HTTP " .. resp.status .. ": " ..
-        (resp.body or ""))
+        url.strip_body(resp.body, "sharing.token editor_token"))
     end
     return decode(resp)
   end
@@ -122,7 +150,7 @@ function M.client(opts)
     local resp = http.delete(base_url .. version .. path_str .. build_query(query_params),
       { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("clickup: DELETE " .. path_str .. " HTTP " .. resp.status .. ": " .. (resp.body or ""))
+      error("clickup: DELETE " .. path_str .. " HTTP " .. resp.status .. ": " .. url.strip_body(resp.body, "sharing.token editor_token"))
     end
     return true
   end
@@ -156,19 +184,19 @@ function M.client(opts)
   c.spaces = {}
 
   function c.spaces:list(team_id, query_opts)
-    return items(api_get(V2, "/team/" .. urlencode(team_id) .. "/space", query_opts), "spaces")
+    return items(api_get(V2, "/team/" .. url.segment(team_id) .. "/space", url.only_keys(query_opts, OPTIONS["archived"], "clickup: spaces:list")), "spaces")
   end
 
   function c.spaces:get(space_id)
-    return api_get(V2, "/space/" .. urlencode(space_id))
+    return api_get(V2, "/space/" .. url.segment(space_id))
   end
 
   function c.spaces:create(team_id, space)
-    return api_post(V2, "/team/" .. urlencode(team_id) .. "/space", space)
+    return api_post(V2, "/team/" .. url.segment(team_id) .. "/space", space)
   end
 
   function c.spaces:tags(space_id)
-    return items(api_get(V2, "/space/" .. urlencode(space_id) .. "/tag"), "tags")
+    return items(api_get(V2, "/space/" .. url.segment(space_id) .. "/tag"), "tags")
   end
 
   -- ===== Folders =====
@@ -176,19 +204,19 @@ function M.client(opts)
   c.folders = {}
 
   function c.folders:list(space_id, query_opts)
-    return items(api_get(V2, "/space/" .. urlencode(space_id) .. "/folder", query_opts), "folders")
+    return items(api_get(V2, "/space/" .. url.segment(space_id) .. "/folder", url.only_keys(query_opts, OPTIONS["archived"], "clickup: folders:list")), "folders")
   end
 
   function c.folders:get(folder_id)
-    return api_get(V2, "/folder/" .. urlencode(folder_id))
+    return api_get(V2, "/folder/" .. url.segment(folder_id))
   end
 
   function c.folders:create(space_id, folder)
-    return api_post(V2, "/space/" .. urlencode(space_id) .. "/folder", folder)
+    return api_post(V2, "/space/" .. url.segment(space_id) .. "/folder", folder)
   end
 
   function c.folders:delete(folder_id)
-    return api_delete(V2, "/folder/" .. urlencode(folder_id))
+    return api_delete(V2, "/folder/" .. url.segment(folder_id))
   end
 
   -- ===== Lists =====
@@ -196,35 +224,35 @@ function M.client(opts)
   c.lists = {}
 
   function c.lists:list(folder_id, query_opts)
-    return items(api_get(V2, "/folder/" .. urlencode(folder_id) .. "/list", query_opts), "lists")
+    return items(api_get(V2, "/folder/" .. url.segment(folder_id) .. "/list", url.only_keys(query_opts, OPTIONS["archived"], "clickup: lists:list")), "lists")
   end
 
   function c.lists:folderless(space_id, query_opts)
-    return items(api_get(V2, "/space/" .. urlencode(space_id) .. "/list", query_opts), "lists")
+    return items(api_get(V2, "/space/" .. url.segment(space_id) .. "/list", url.only_keys(query_opts, OPTIONS["archived"], "clickup: lists:folderless")), "lists")
   end
 
   function c.lists:get(list_id)
-    return api_get(V2, "/list/" .. urlencode(list_id))
+    return api_get(V2, "/list/" .. url.segment(list_id))
   end
 
   function c.lists:create(folder_id, list)
-    return api_post(V2, "/folder/" .. urlencode(folder_id) .. "/list", list)
+    return api_post(V2, "/folder/" .. url.segment(folder_id) .. "/list", list)
   end
 
   function c.lists:create_folderless(space_id, list)
-    return api_post(V2, "/space/" .. urlencode(space_id) .. "/list", list)
+    return api_post(V2, "/space/" .. url.segment(space_id) .. "/list", list)
   end
 
   function c.lists:update(list_id, patch)
-    return api_put(V2, "/list/" .. urlencode(list_id), patch)
+    return api_put(V2, "/list/" .. url.segment(list_id), patch)
   end
 
   function c.lists:delete(list_id)
-    return api_delete(V2, "/list/" .. urlencode(list_id))
+    return api_delete(V2, "/list/" .. url.segment(list_id))
   end
 
   function c.lists:members(list_id)
-    return items(api_get(V2, "/list/" .. urlencode(list_id) .. "/member"), "members")
+    return items(api_get(V2, "/list/" .. url.segment(list_id) .. "/member"), "members")
   end
 
   -- ===== Tasks =====
@@ -232,7 +260,7 @@ function M.client(opts)
   c.tasks = {}
 
   function c.tasks:page(list_id, query_opts)
-    return api_get(V2, "/list/" .. urlencode(list_id) .. "/task", query_opts)
+    return api_get(V2, "/list/" .. url.segment(list_id) .. "/task", url.only_keys(query_opts, OPTIONS["tasks:page"], "clickup: tasks:page"))
       or { tasks = {}, last_page = true }
   end
 
@@ -241,28 +269,28 @@ function M.client(opts)
   end
 
   function c.tasks:get(task_id, query_opts)
-    return api_get(V2, "/task/" .. urlencode(task_id), query_opts)
+    return api_get(V2, "/task/" .. url.segment(task_id), url.only_keys(query_opts, OPTIONS["tasks:get"], "clickup: tasks:get"))
   end
 
   function c.tasks:create(list_id, task)
-    return api_post(V2, "/list/" .. urlencode(list_id) .. "/task", task)
+    return api_post(V2, "/list/" .. url.segment(list_id) .. "/task", task)
   end
 
   function c.tasks:update(task_id, patch)
-    return api_put(V2, "/task/" .. urlencode(task_id), patch)
+    return api_put(V2, "/task/" .. url.segment(task_id), patch)
   end
 
   function c.tasks:delete(task_id)
-    return api_delete(V2, "/task/" .. urlencode(task_id))
+    return api_delete(V2, "/task/" .. url.segment(task_id))
   end
 
   function c.tasks:filtered(team_id, query_opts)
-    return api_get(V2, "/team/" .. urlencode(team_id) .. "/task", query_opts)
+    return api_get(V2, "/team/" .. url.segment(team_id) .. "/task", url.only_keys(query_opts, OPTIONS["tasks:filtered"], "clickup: tasks:filtered"))
       or { tasks = {}, last_page = true }
   end
 
   function c.tasks:members(task_id)
-    return items(api_get(V2, "/task/" .. urlencode(task_id) .. "/member"), "members")
+    return items(api_get(V2, "/task/" .. url.segment(task_id) .. "/member"), "members")
   end
 
   -- ===== Comments =====
@@ -270,21 +298,21 @@ function M.client(opts)
   c.comments = {}
 
   function c.comments:list(task_id, query_opts)
-    return items(api_get(V2, "/task/" .. urlencode(task_id) .. "/comment", query_opts), "comments")
+    return items(api_get(V2, "/task/" .. url.segment(task_id) .. "/comment", url.only_keys(query_opts, OPTIONS["comments:list"], "clickup: comments:list")), "comments")
   end
 
   function c.comments:create(task_id, body, extra)
     local payload = M.comment_payload(body)
     for key, value in pairs(extra or {}) do payload[key] = value end
-    return api_post(V2, "/task/" .. urlencode(task_id) .. "/comment", payload)
+    return api_post(V2, "/task/" .. url.segment(task_id) .. "/comment", payload)
   end
 
   function c.comments:update(comment_id, patch)
-    return api_put(V2, "/comment/" .. urlencode(comment_id), M.comment_payload(patch))
+    return api_put(V2, "/comment/" .. url.segment(comment_id), M.comment_payload(patch))
   end
 
   function c.comments:delete(comment_id)
-    return api_delete(V2, "/comment/" .. urlencode(comment_id))
+    return api_delete(V2, "/comment/" .. url.segment(comment_id))
   end
 
   -- ===== Goals =====
@@ -292,23 +320,23 @@ function M.client(opts)
   c.goals = {}
 
   function c.goals:list(team_id, query_opts)
-    return items(api_get(V2, "/team/" .. urlencode(team_id) .. "/goal", query_opts), "goals")
+    return items(api_get(V2, "/team/" .. url.segment(team_id) .. "/goal", url.only_keys(query_opts, OPTIONS["goals:list"], "clickup: goals:list")), "goals")
   end
 
   function c.goals:get(goal_id)
-    return one(api_get(V2, "/goal/" .. urlencode(goal_id)), "goal")
+    return one(api_get(V2, "/goal/" .. url.segment(goal_id)), "goal")
   end
 
   function c.goals:create(team_id, goal)
-    return one(api_post(V2, "/team/" .. urlencode(team_id) .. "/goal", goal), "goal")
+    return one(api_post(V2, "/team/" .. url.segment(team_id) .. "/goal", goal), "goal")
   end
 
   function c.goals:update(goal_id, patch)
-    return one(api_put(V2, "/goal/" .. urlencode(goal_id), patch), "goal")
+    return one(api_put(V2, "/goal/" .. url.segment(goal_id), patch), "goal")
   end
 
   function c.goals:delete(goal_id)
-    return api_delete(V2, "/goal/" .. urlencode(goal_id))
+    return api_delete(V2, "/goal/" .. url.segment(goal_id))
   end
 
   -- ===== Custom fields =====
@@ -316,25 +344,25 @@ function M.client(opts)
   c.fields = {}
 
   function c.fields:list(list_id)
-    return items(api_get(V2, "/list/" .. urlencode(list_id) .. "/field"), "fields")
+    return items(api_get(V2, "/list/" .. url.segment(list_id) .. "/field"), "fields")
   end
 
   function c.fields:space(space_id)
-    return items(api_get(V2, "/space/" .. urlencode(space_id) .. "/field"), "fields")
+    return items(api_get(V2, "/space/" .. url.segment(space_id) .. "/field"), "fields")
   end
 
   function c.fields:team(team_id)
-    return items(api_get(V2, "/team/" .. urlencode(team_id) .. "/field"), "fields")
+    return items(api_get(V2, "/team/" .. url.segment(team_id) .. "/field"), "fields")
   end
 
   function c.fields:set(task_id, field_id, value, query_opts)
-    api_put(V2, "/task/" .. urlencode(task_id) .. "/field/" .. urlencode(field_id),
-      { value = value }, query_opts)
+    api_put(V2, "/task/" .. url.segment(task_id) .. "/field/" .. url.segment(field_id),
+      { value = value }, url.only_keys(query_opts, OPTIONS["fields:set"], "clickup: fields:set"))
     return true
   end
 
   function c.fields:remove(task_id, field_id)
-    return api_delete(V2, "/task/" .. urlencode(task_id) .. "/field/" .. urlencode(field_id))
+    return api_delete(V2, "/task/" .. url.segment(task_id) .. "/field/" .. url.segment(field_id))
   end
 
   -- ===== Time tracking =====
@@ -342,21 +370,21 @@ function M.client(opts)
   c.time = {}
 
   function c.time:entries(team_id, query_opts)
-    return items(api_get(V2, "/team/" .. urlencode(team_id) .. "/time_entries", query_opts), "data")
+    return items(api_get(V2, "/team/" .. url.segment(team_id) .. "/time_entries", url.only_keys(query_opts, OPTIONS["time:entries"], "clickup: time:entries")), "data")
   end
 
   function c.time:running(team_id, query_opts)
-    local envelope = api_get(V2, "/team/" .. urlencode(team_id) .. "/time_entries/running",
-      query_opts)
+    local envelope = api_get(V2, "/team/" .. url.segment(team_id) .. "/time_entries/running",
+      url.only_keys(query_opts, OPTIONS["time:running"], "clickup: time:running"))
     return envelope and envelope.data or nil
   end
 
   function c.time:create(team_id, entry)
-    return api_post(V2, "/team/" .. urlencode(team_id) .. "/time_entries", entry)
+    return api_post(V2, "/team/" .. url.segment(team_id) .. "/time_entries", entry)
   end
 
   function c.time:stop(team_id)
-    return api_post(V2, "/team/" .. urlencode(team_id) .. "/time_entries/stop", {})
+    return api_post(V2, "/team/" .. url.segment(team_id) .. "/time_entries/stop", {})
   end
 
   -- ===== Docs (API v3) =====
@@ -366,31 +394,31 @@ function M.client(opts)
   c.docs = {}
 
   function c.docs:search(workspace_id, query_opts)
-    return api_get(V3, "/workspaces/" .. urlencode(workspace_id) .. "/docs", query_opts)
+    return api_get(V3, "/workspaces/" .. url.segment(workspace_id) .. "/docs", url.only_keys(query_opts, OPTIONS["docs:search"], "clickup: docs:search"))
       or { docs = {} }
   end
 
   function c.docs:get(workspace_id, doc_id)
-    return api_get(V3, "/workspaces/" .. urlencode(workspace_id) .. "/docs/" .. urlencode(doc_id))
+    return api_get(V3, "/workspaces/" .. url.segment(workspace_id) .. "/docs/" .. url.segment(doc_id))
   end
 
   function c.docs:create(workspace_id, doc)
-    return api_post(V3, "/workspaces/" .. urlencode(workspace_id) .. "/docs", doc)
+    return api_post(V3, "/workspaces/" .. url.segment(workspace_id) .. "/docs", doc)
   end
 
   function c.docs:pages(workspace_id, doc_id, query_opts)
-    return api_get(V3, "/workspaces/" .. urlencode(workspace_id) .. "/docs/" ..
-      urlencode(doc_id) .. "/pages", query_opts) or {}
+    return api_get(V3, "/workspaces/" .. url.segment(workspace_id) .. "/docs/" ..
+      url.segment(doc_id) .. "/pages", url.only_keys(query_opts, OPTIONS["docs:pages"], "clickup: docs:pages")) or {}
   end
 
   function c.docs:create_page(workspace_id, doc_id, page)
-    return api_post(V3, "/workspaces/" .. urlencode(workspace_id) .. "/docs/" ..
-      urlencode(doc_id) .. "/pages", page)
+    return api_post(V3, "/workspaces/" .. url.segment(workspace_id) .. "/docs/" ..
+      url.segment(doc_id) .. "/pages", page)
   end
 
   function c.docs:edit_page(workspace_id, doc_id, page_id, patch)
-    local path_str = "/workspaces/" .. urlencode(workspace_id) .. "/docs/" ..
-      urlencode(doc_id) .. "/pages/" .. urlencode(page_id)
+    local path_str = "/workspaces/" .. url.segment(workspace_id) .. "/docs/" ..
+      url.segment(doc_id) .. "/pages/" .. url.segment(page_id)
     return api_send("PATCH", http.patch, V3, path_str, patch)
   end
 

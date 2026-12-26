@@ -53,6 +53,13 @@ local function normalize(e, from)
   })
 end
 
+-- The vendor serves no result beyond the 10000th.
+local function page_size(limit)
+  local size = url.id(limit)
+  if tonumber(size) > 10000 then error("brreg: limit must be from 1 to 10000") end
+  return size
+end
+
 function M.client(opts)
   opts = opts or {}
   local base_url = (opts.base_url or "https://data.brreg.no/enhetsregisteret/api"):gsub("/+$", "")
@@ -85,13 +92,13 @@ function M.client(opts)
   function c:search(name, o)
     o = o or {}
     local body, from = api_get("/enheter?navn=" .. url.encode(trim(name))
-      .. "&size=" .. tostring(o.limit or 10))
+      .. "&size=" .. page_size(o.limit or 10))
     return collect(body, from, "enheter")
   end
 
   function c:get(orgnr)
     local id = trim(orgnr):gsub("%s", "")
-    local body, from = api_get("/enheter/" .. url.encode(id))
+    local body, from = api_get("/enheter/" .. url.segment(id))
     if not body or not body.organisasjonsnummer then return nil end
     return normalize(body, from)
   end

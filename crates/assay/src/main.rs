@@ -26,9 +26,8 @@ const TOOL_STDOUT_CAP_BYTES: usize = 512 * 1024;
 const APPROVAL_REQUEST_PREFIX: &str = "__assay_approval_request__:";
 
 pub fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lua::builtins::http::client_builder()
         .timeout(Duration::from_secs(30))
-        .redirect(lua::builtins::http::redirect_policy())
         .build()
         .expect("building HTTP client")
 }

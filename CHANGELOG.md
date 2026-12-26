@@ -2,6 +2,43 @@
 
 All notable changes to Assay are documented here.
 
+## assay-lua 0.25.4 — 2026-12-25
+
+Stdlib clients can be given arguments from less trusted sources: an argument does not change which
+endpoint or host a request reaches.
+
+### Changed
+
+These can affect existing callers.
+
+- A redirect to another origin is refused when the request carries a header other than `Accept`,
+  `Accept-Language`, `Content-Type` or `User-Agent`, URL credentials, or a body that would be sent
+  again. assay's own clients send no `Referer`.
+- Path arguments are validated: ids must be whole positive numbers, and `""`, `"."` and `".."` are
+  refused. GitHub owner and repository names are limited to letters, digits, `.`, `_` and `-`.
+- Neutron ids are encoded as one path segment, `""`, `"."` and `".."` are refused, and usage
+  timestamps are encoded.
+- Query values are encoded. GitLab, ClickUp, Plane and Datadog calls refuse option keys they do not
+  document. A policy with `modules.allow` also needs `assay.url` for the modules that now use it.
+  `assay.s3` also needs `assay.aws.sigv4`.
+- Result limits, `max_keys` and Jev `attempts` (at most 10) are range checked.
+- Replies no longer carry `temp_clone_token`, `runners_token`, `sharing.token`, `editor_token`, or
+  the vendor row on Salesforge mailbox listings.
+- Datadog repeats a write only after a 429; a server error is retried for reads only.
+- A Plane comment given as a string is escaped, and any `access` other than `"INTERNAL"` needs
+  `{ external = true }`.
+- AWS errors report only the error code and message, with the client's credentials masked. GitHub,
+  GitLab and ClickUp error bodies lose the same fields as their replies.
+- A list given as a GitLab query option is sent as `key[]`; any other table is refused, as is a
+  table value in `url.encode_form`.
+
+### Added
+
+- `lua::create_isolated_vm`, a VM that cannot borrow the host's credentials.
+- `http::client_builder()`, the client an embedder passes to `create_vm`.
+- `url.segment`, `url.id`, `url.path`, `url.only_keys` and `url.strip`.
+- `c:latest_release` on a GitHub client, and `limit` on EDGAR `tickers` and `find`.
+
 ## assay-lua 0.25.3 — 2026-12-25
 
 ### Added

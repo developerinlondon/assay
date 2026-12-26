@@ -238,8 +238,6 @@ answers only for the names you expect.
 
 ## What it does not do
 
-- It does not revalidate redirects. Set `follow_redirects = false` on the client for now if that
-  matters.
 - It does not restrict filesystem reads, and neither does read-only mode: `fs.read` and
   `io.open(path, "r")` both work under it. Removing **both** `fs` and `io` under `globals.block` is
   the blunt instrument available today — they are two separate libraries, assay's and Lua's, and

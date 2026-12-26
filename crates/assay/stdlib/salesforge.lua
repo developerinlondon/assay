@@ -141,7 +141,6 @@ function M.map_box(raw)
     mailbox_provider = raw.mailboxProvider,
     -- Listed by the sequencer at all means the sequencer holds it.
     connected = true,
-    raw = raw,
   }
 end
 
@@ -172,7 +171,6 @@ function M.map_internal_box(raw)
     provider = "salesforge",
     provider_ref = raw.id,
     warmup = warmup,
-    raw = raw,
   }
 end
 
@@ -183,10 +181,9 @@ local TRANSPORT_KEYS = { smtp = true, imap = true, password = true, appPassword 
 
 --- A vendor row with anything that could carry a credential removed.
 ---
---- `raw` exists so a caller can read metadata this module does not map, and it
---- is handed back whole. On the connect path that whole is a response to a body
---- containing the mailbox password, so the transport blocks come off it here
---- rather than being trusted not to appear.
+--- The connect call's answer is a reply to a body containing the mailbox
+--- password, so the transport blocks come off it rather than being trusted not
+--- to appear.
 function M.without_transport(raw)
   if type(raw) ~= "table" then return raw end
   local out = {}
