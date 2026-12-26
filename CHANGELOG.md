@@ -20,6 +20,7 @@ These can affect existing callers.
   timestamps are encoded.
 - Query values are encoded. GitLab, ClickUp, Plane and Datadog calls refuse option keys they do not
   document. A policy with `modules.allow` also needs `assay.url` for the modules that now use it.
+  `assay.s3` also needs `assay.aws.sigv4`.
 - Result limits, `max_keys` and Jev `attempts` (at most 10) are range checked.
 - Replies no longer carry `temp_clone_token`, `runners_token`, `sharing.token`, `editor_token`, or
   the vendor row on Salesforge mailbox listings.

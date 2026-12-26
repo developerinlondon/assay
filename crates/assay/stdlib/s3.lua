@@ -15,7 +15,6 @@
 
 local urls = require("assay.url")
 local sigv4 = require("assay.aws.sigv4")
-local sigv4 = require("assay.aws.sigv4")
 
 local M = {}
 

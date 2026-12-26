@@ -162,6 +162,9 @@ function M.client(url, opts)
         end
         local name = urls.encode((tostring(k):gsub("%[%]$", "")) .. "[]")
         for _, item in ipairs(v) do
+          if type(item) == "table" then
+            error("gitlab: option '" .. tostring(k) .. "' holds a table")
+          end
           parts[#parts + 1] = name .. "=" .. urls.encode(item)
         end
       elseif v ~= nil then

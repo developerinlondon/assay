@@ -156,6 +156,7 @@ async fn table_query_values_are_written_as_arrays_or_refused() {
         r#"local c = require("assay.gitlab").client(BASE, { token = "k" })
         assert.eq(pcall(c.merge_requests.list, c.merge_requests, "g/p",
             { ["not"] = { labels = "x" } }), false)
+        assert.eq(pcall(c.jobs.list, c.jobs, "g/p", { scope = { { a = 1 } } }), false)
         c.jobs:list("g/p", { scope = { "failed", "success" } })
         local url = require("assay.url")
         assert.eq(pcall(url.encode_form, { a = { b = 1 } }), false)"#,
