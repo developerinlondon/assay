@@ -76,6 +76,9 @@ function M.client(opts)
   opts = opts or {}
   local api_key = opts.api_key or env.get("EXCALIDASH_API_KEY")
   local token = opts.token or env.get("EXCALIDASH_TOKEN")
+  if env.isolated and not (api_key or token) then
+    error("excalidash: a key is required: host credentials are off for this VM")
+  end
   local base_url = (opts.base_url or env.get("EXCALIDASH_URL") or ""):gsub("/+$", "")
   -- A browser talks to the dashboard origin, where nginx proxies /api/ to the
   -- backend with the prefix stripped. Point base_url at the backend itself and

@@ -34,3 +34,5 @@ local one = c:get("529900T8BM49AURSDO55")  -- one record, or nil when the LEI is
 `search` filters on the exact legal name (GLEIF matches case-insensitively and on word boundaries);
 use `fuzzy` first when the spelling is uncertain. Results are normalized to the flat registry shape
 shared by the registry modules — downstream code never learns GLEIF's JSON:API envelope.
+
+`search` takes `limit`, a whole number from 1 to 200.

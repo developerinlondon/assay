@@ -179,16 +179,22 @@ fn resolve_policy(
     }
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 #[allow(dead_code)]
 pub fn create_vm(client: reqwest::Client) -> Result<Lua> {
     create_vm_configured(client, None, readonly_from_env())
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 #[allow(dead_code)]
 pub fn create_vm_with_lib_path(client: reqwest::Client, lib_path: String) -> Result<Lua> {
     create_vm_configured(client, Some(lib_path), readonly_from_env())
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 #[allow(dead_code)]
 pub fn create_vm_with_paths(
     client: reqwest::Client,
@@ -197,6 +203,8 @@ pub fn create_vm_with_paths(
     create_vm_configured(client, global_modules_path, readonly_from_env())
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 pub fn create_vm_configured(
     client: reqwest::Client,
     global_modules_path: Option<String>,
@@ -217,16 +225,47 @@ pub fn create_vm_configured(
     )
 }
 
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 pub fn create_vm_with_options(client: reqwest::Client, options: VmOptions) -> Result<Lua> {
     create_vm_with_policy(client, options, None)
 }
 
 /// Same as `create_vm_with_options`, with an explicit policy for embedders
 /// that resolve one themselves instead of through `ASSAY_POLICY_FILE`.
+///
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
 pub fn create_vm_with_policy(
     client: reqwest::Client,
     options: VmOptions,
     policy: Option<std::sync::Arc<policy::Policy>>,
+) -> Result<Lua> {
+    build_vm(client, options, policy, None)
+}
+
+/// A VM isolated from the host's credentials: `env` and `os.getenv` show only
+/// `env_allow` (nothing when it is empty), stdlib clients refuse to be built
+/// without a key, and credential files are not read. Otherwise the same as
+/// `create_vm_with_policy`.
+///
+/// `client` must come from [`builtins::http::client_builder`]; `http.*` and
+/// `http.download` keep caller headers on their origin only with that client.
+#[allow(dead_code)]
+pub fn create_isolated_vm(
+    client: reqwest::Client,
+    options: VmOptions,
+    policy: Option<std::sync::Arc<policy::Policy>>,
+    env_allow: Vec<String>,
+) -> Result<Lua> {
+    build_vm(client, options, policy, Some(env_allow))
+}
+
+fn build_vm(
+    client: reqwest::Client,
+    options: VmOptions,
+    policy: Option<std::sync::Arc<policy::Policy>>,
+    env_allow: Option<Vec<String>>,
 ) -> Result<Lua> {
     let VmOptions {
         global_modules_path,
@@ -242,6 +281,10 @@ pub fn create_vm_with_policy(
     if let Some(policy) = policed.clone() {
         policy::install(&lua, policy);
     }
+    let isolated = env_allow.is_some();
+    if let Some(names) = env_allow {
+        lua.set_app_data(policy::EnvAllow(names.into_iter().collect()));
+    }
     sandbox(&lua).map_err(lua_err)?;
     register_fs_loader(&lua, global_modules_path).map_err(lua_err)?;
     register_stdlib_loader(&lua).map_err(lua_err)?;
@@ -251,6 +294,8 @@ pub fn create_vm_with_policy(
     if let Some(policy) = policed.as_ref() {
         policy::credential::register(&lua, policy).map_err(lua_err)?;
         policy::apply::apply(&lua).map_err(lua_err)?;
+    } else if isolated {
+        policy::apply::guard_os_getenv(&lua).map_err(lua_err)?;
     }
     match mode {
         ExecMode::ReadOnly => builtins::readonly::apply(&lua).map_err(lua_err)?,

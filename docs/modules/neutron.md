@@ -235,3 +235,8 @@ end
 Not mirrored: `GET /api/admin/crm/people/:id/photo` returns an image rather than JSON, so it does
 not fit this client's JSON-in, JSON-out contract. Reach it with `http.get` and the same headers, or
 through `c:request` when only its status matters.
+
+## Arguments
+
+Ids and names are encoded as one path segment; `""`, `"."` and `".."` are refused. `c:request` takes
+the path as written, so it is not for untrusted arguments.

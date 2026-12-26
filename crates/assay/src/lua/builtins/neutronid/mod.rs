@@ -77,8 +77,10 @@ pub fn register_neutronid(lua: &Lua, http: reqwest::Client) -> mlua::Result<()> 
             .and_then(|t| t.get::<Option<String>>("url").ok().flatten())
         {
             Some(u) => u,
-            None => std::env::var("ASSAY_ENGINE_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string()),
+            None => Some("ASSAY_ENGINE_URL")
+                .filter(|name| crate::lua::policy::env_visible(lua, name))
+                .and_then(|name| std::env::var(name).ok())
+                .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
         };
         let mut client = NeutronIdClient::new(url).with_http_client(http.clone());
         if let Some(opts) = opts.as_ref() {

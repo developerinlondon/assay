@@ -16,7 +16,15 @@
 --- @quickref c.experiments:push_results(experiment_id, records) -> data | Push one span plus metrics per record
 --- @quickref c:search_spans(opts?) -> data | Search LLM Observability spans by filter
 
+local url = require("assay.url")
+
 local M = {}
+
+local SPAN_SEARCH = "/spans/events/search"
+local SPAN_FILTERS = "from to query trace_id span_id span_kind span_name ml_app tags"
+local EXPERIMENT_FILTERS = "filter[project_id] filter[dataset_id] filter[id] filter[name] "
+  .. "filter[experiment] filter[metadata] filter[parent_experiment_id] filter[is_deleted] "
+  .. "include[user_data] include[dataset_names] page[cursor] page[limit]"
 
 local V1 = "/api/v2/llm-obs/v1"
 local MAX_WAIT_S = 30
@@ -26,6 +34,9 @@ function M.client(opts)
   local site = opts.site or env.get("DD_SITE") or "datadoghq.com"
   local api_key = opts.api_key or env.get("DD_API_KEY")
   local app_key = opts.app_key or env.get("DD_APP_KEY")
+  if env.isolated and not api_key then
+    error("datadog: a key is required: host credentials are off for this VM")
+  end
   local base_url = (opts.base_url or ("https://api." .. site)):gsub("/+$", "")
   local max_retries = opts.max_retries
   if max_retries == nil then max_retries = 3 end
@@ -39,20 +50,14 @@ function M.client(opts)
     return h
   end
 
-  local function urlencode(str)
-    return tostring(str):gsub("([^%w%-%.%_%~])", function(ch)
-      return string.format("%%%02X", string.byte(ch))
-    end)
-  end
-
   local function build_query(params)
     if not params then return "" end
     local parts = {}
     for k, v in pairs(params) do
       if type(v) == "table" then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(table.concat(v, ","))
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(table.concat(v, ","))
       elseif v ~= nil then
-        parts[#parts + 1] = urlencode(k) .. "=" .. urlencode(v)
+        parts[#parts + 1] = url.encode(k) .. "=" .. url.encode(v)
       end
     end
     table.sort(parts)
@@ -74,15 +79,17 @@ function M.client(opts)
     return math.min(said, MAX_WAIT_S)
   end
 
-  local function retryable(status)
-    return status == 429 or (status >= 500 and status <= 599)
+  -- A 429 was not processed. After a 5xx a write may have happened, so only a
+  -- read is sent again.
+  local function retryable(status, read)
+    return status == 429 or (read and status >= 500 and status <= 599)
   end
 
   -- One request with retries on 429/5xx. Retry-After beats the exponential
   -- guess; both are capped. Exhaustion and other statuses raise with the
   -- status and body, per the module contract.
   local function request(verb, path_str, body, query_params)
-    local url = base_url .. V1 .. path_str .. build_query(query_params)
+    local address = base_url .. V1 .. path_str .. build_query(query_params)
     local send = verb == "GET" and http.get or http.post
     local attempt = 0
     while true do
@@ -92,16 +99,17 @@ function M.client(opts)
       if body ~= nil then call_opts.headers["Content-Type"] = "application/json" end
       local resp
       if body ~= nil then
-        resp = send(url, body, call_opts)
+        resp = send(address, body, call_opts)
       else
-        resp = send(url, call_opts)
+        resp = send(address, call_opts)
       end
       if resp.status >= 200 and resp.status < 300 then
         local parsed = decode(resp)
         if type(parsed) == "table" and parsed.data ~= nil then return parsed.data end
         return parsed
       end
-      if retryable(resp.status) and attempt <= max_retries then
+      local read = verb == "GET" or path_str == SPAN_SEARCH
+      if retryable(resp.status, read) and attempt <= max_retries then
         local wait = retry_after(resp)
           or math.min(retry_delay_s * (2 ^ (attempt - 1)), MAX_WAIT_S)
         if wait > 0 then sleep(wait) end
@@ -121,7 +129,7 @@ function M.client(opts)
   end
 
   local function project_path(project_id, suffix)
-    return "/" .. urlencode(project_id) .. suffix
+    return "/" .. url.segment(project_id) .. suffix
   end
 
   local c = {}
@@ -166,7 +174,7 @@ function M.client(opts)
 
   function c.datasets:versions(project_id, dataset_id)
     local data = get(project_path(project_id,
-      "/datasets/" .. urlencode(dataset_id) .. "/versions"))
+      "/datasets/" .. url.segment(dataset_id) .. "/versions"))
     return data or {}
   end
 
@@ -187,7 +195,7 @@ function M.client(opts)
     local attributes = { records = wire_records }
     if append_opts.deduplicate ~= nil then attributes.deduplicate = append_opts.deduplicate end
     return post(project_path(project_id,
-        "/datasets/" .. urlencode(dataset_id) .. "/records"),
+        "/datasets/" .. url.segment(dataset_id) .. "/records"),
       { data = { type = "datasets", attributes = attributes } })
   end
 
@@ -213,7 +221,8 @@ function M.client(opts)
   end
 
   function c.experiments:list(list_opts)
-    local query_params = list_opts and list_opts.query or nil
+    local query_params = url.only_keys(list_opts and list_opts.query, EXPERIMENT_FILTERS,
+      "datadog: experiments:list")
     local data = get("/experiments", query_params)
     return data or {}
   end
@@ -226,7 +235,7 @@ function M.client(opts)
   end
 
   function c.experiments:push_event(experiment_id, event)
-    return post("/experiments/" .. urlencode(experiment_id) .. "/events",
+    return post("/experiments/" .. url.segment(experiment_id) .. "/events",
       events_body(event.spans, event.metrics))
   end
 
@@ -277,14 +286,15 @@ function M.client(opts)
         metrics[#metrics + 1] = record_metric(metric, span.span_id)
       end
     end
-    return post("/experiments/" .. urlencode(experiment_id) .. "/events",
+    return post("/experiments/" .. url.segment(experiment_id) .. "/events",
       events_body(spans, metrics))
   end
 
   function c:search_spans(search_opts)
     search_opts = search_opts or {}
     local filter = {}
-    for k, v in pairs(search_opts.filter or {}) do filter[k] = v end
+    local given = url.only_keys(search_opts.filter, SPAN_FILTERS, "datadog: search_spans")
+    for k, v in pairs(given or {}) do filter[k] = v end
     for _, field in ipairs({
       "from", "to", "query", "trace_id", "span_id", "span_kind", "span_name", "ml_app", "tags",
     }) do
@@ -302,7 +312,7 @@ function M.client(opts)
         time_offset = search_opts.time_offset,
       }
     end
-    return post("/spans/events/search", { data = { type = "spans", attributes = attributes } })
+    return post(SPAN_SEARCH, { data = { type = "spans", attributes = attributes } })
   end
 
   c.search = c.search_spans

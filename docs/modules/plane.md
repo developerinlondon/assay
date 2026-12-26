@@ -109,3 +109,11 @@ local item = plane.ensure_item(c, project.id, { name = "Publish the Q3 pricing p
 c.cycles:add_items(project.id, cycle.id, { item.id })
 c.links:create(project.id, item.id, { url = "https://github.com/acme/site/issues/42" })
 ```
+
+### Arguments
+
+Ids are encoded as one path segment; `""`, `"."` and `".."` are refused. List calls accept the query
+options `cursor`, `per_page`, `order_by`, `expand`, `fields`, `external_id` and `external_source`.
+
+A string given to `comments:create` is escaped. A comment with `access = "EXTERNAL"` is refused
+unless `comments:create` also gets `{ external = true }` as its fourth argument.

@@ -56,6 +56,23 @@ pub fn register_env(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set("env", env_table)?;
 
+    // Read through the metatable so an assignment cannot replace it.
+    let isolated = lua.app_data_ref::<crate::lua::policy::EnvAllow>().is_some();
+    lua.load(
+        r#"
+        local isolated = ...
+        setmetatable(env, {
+            __index = { isolated = isolated },
+            __newindex = function(t, key, value)
+                if key == "isolated" then error("env.isolated is read-only") end
+                rawset(t, key, value)
+            end,
+            __metatable = false,
+        })
+        "#,
+    )
+    .call::<()>(isolated)?;
+
     lua.load(
         r#"
         function env.get(name)
@@ -68,7 +85,13 @@ pub fn register_env(lua: &Lua) -> mlua::Result<()> {
     .exec()?;
 
     // env.set(key, val) — set env var (nil val = unset)
-    let set_fn = lua.create_function(|_, (key, val): (String, Option<String>)| {
+    let set_fn = lua.create_function(|lua, (key, val): (String, Option<String>)| {
+        // The process environment belongs to the host of an isolated VM.
+        if lua.app_data_ref::<crate::lua::policy::EnvAllow>().is_some() {
+            return Err(mlua::Error::runtime(
+                "env.set: host credentials are off for this VM",
+            ));
+        }
         match val {
             Some(v) => unsafe { std::env::set_var(&key, &v) },
             None => unsafe { std::env::remove_var(&key) },

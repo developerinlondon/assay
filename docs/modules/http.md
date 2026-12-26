@@ -7,6 +7,14 @@ category: Builtins
 HTTP client and server. No `require()` needed. All responses return `{status, body, headers}`.
 Options table supports `{headers = {["X-Key"] = "value"}}`.
 
+Redirects are followed on the same origin (scheme, host, port). A redirect to another origin is
+followed only when every caller header is one of `Accept`, `Accept-Language`, `Content-Type` or
+`User-Agent`, the URL has no username or password, and no request body would be sent again.
+Otherwise the call fails. To follow such a redirect, create a client with
+`http.client({ follow_redirects = false })`, read `headers.location`, and request it without them.
+An embedder that passes its own client to `create_vm` must build it from
+`assay::lua::builtins::http::client_builder()` for this rule to cover `http.*` and `http.download`.
+
 - `http.get(url, opts?)` → `{status, body, headers}` — GET request
 - `http.post(url, body, opts?)` → `{status, body, headers}` — POST request (auto-JSON if table body)
 - `http.put(url, body, opts?)` → `{status, body, headers}` — PUT request

@@ -106,7 +106,8 @@ function M.assume_role_with_web_identity(role_arn, token, opts)
     },
   })
   if resp.status ~= 200 then
-    error("aws.sts.assume_role_with_web_identity: HTTP " .. resp.status .. ": " .. resp.body)
+    error("aws.sts.assume_role_with_web_identity: HTTP " .. resp.status .. ": "
+      .. sigv4.error_summary(resp.body, { session_token = token }))
   end
   return parse_credentials(resp.body, "AssumeRoleWithWebIdentity")
 end
@@ -148,7 +149,8 @@ function M.assume_role(role_arn, opts)
   headers["accept"] = "application/json"
   local resp = http.post(url, body, { headers = headers })
   if resp.status ~= 200 then
-    error("aws.sts.assume_role: HTTP " .. resp.status .. " assuming " .. role_arn .. ": " .. resp.body)
+    error("aws.sts.assume_role: HTTP " .. resp.status .. " assuming " .. role_arn .. ": "
+      .. sigv4.error_summary(resp.body, base))
   end
   return parse_credentials(resp.body, "AssumeRole")
 end
@@ -280,7 +282,13 @@ function M.credentials(opts)
       session_token = opts.session_token,
     }
   else
-    local profile = not opts.no_profile and (opts.profile or env.get("AWS_PROFILE")) or nil
+    -- Profiles and web identity tokens are host files.
+    if env.isolated and (opts.profile
+        or not (env.get("AWS_ACCESS_KEY_ID") and env.get("AWS_SECRET_ACCESS_KEY"))) then
+      error("aws.sts: host credentials are off for this VM: pass access_key and secret_key")
+    end
+    local profile = not env.isolated and not opts.no_profile
+      and (opts.profile or env.get("AWS_PROFILE")) or nil
     if profile then
       local key = "profile:" .. profile
       base = cache_get(key)

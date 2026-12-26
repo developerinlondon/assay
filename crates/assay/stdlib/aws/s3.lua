@@ -10,12 +10,13 @@
 local M = {}
 
 local sigv4 = require("assay.aws.sigv4")
+local urls = require("assay.url")
 
-local function encode(value)
-  local out = tostring(value):gsub("([^A-Za-z0-9%-_.~])", function(ch)
-    return string.format("%%%02X", string.byte(ch))
-  end)
-  return out
+local function bucket_name(bucket)
+  if type(bucket) ~= "string" or not bucket:match("^[%w._-]+$") or bucket == "." or bucket == ".." then
+    error("aws.s3: invalid bucket name: " .. tostring(bucket))
+  end
+  return bucket
 end
 
 local function xml_first(body, tag)
@@ -51,7 +52,7 @@ function M.client(opts)
     url = "https://" .. host
   end
 
-  local function get(path, query)
+  local function get(path, query, wire_path)
     local signed = sigv4.sign({
       access_key = access_key,
       secret_key = secret_key,
@@ -64,7 +65,7 @@ function M.client(opts)
       query = query or "",
       payload = "",
     })
-    local u = url .. path
+    local u = url .. (wire_path or path)
     if query and query ~= "" then u = u .. "?" .. query end
     return http.get(u, { headers = signed })
   end
@@ -74,7 +75,7 @@ function M.client(opts)
   function c:list_buckets()
     local resp = get("/", nil)
     if resp.status ~= 200 then
-      error("aws.s3: GET / HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.s3: GET / HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     local out = {}
     for block in resp.body:gmatch("<Bucket>(.-)</Bucket>") do
@@ -90,20 +91,22 @@ function M.client(opts)
     list_opts = list_opts or {}
     local parts = { "list-type=2" }
     if list_opts.prefix then
-      parts[#parts + 1] = "prefix=" .. encode(list_opts.prefix)
+      parts[#parts + 1] = "prefix=" .. urls.encode(list_opts.prefix)
     end
     if list_opts.max_keys then
-      parts[#parts + 1] = "max-keys=" .. tostring(list_opts.max_keys)
+      local max_keys = urls.id(list_opts.max_keys)
+      if tonumber(max_keys) > 1000 then error("aws.s3: max_keys must be from 1 to 1000") end
+      parts[#parts + 1] = "max-keys=" .. max_keys
     end
     if list_opts.continuation_token then
-      parts[#parts + 1] = "continuation-token=" .. encode(list_opts.continuation_token)
+      parts[#parts + 1] = "continuation-token=" .. urls.encode(list_opts.continuation_token)
     end
     table.sort(parts)
     local query = table.concat(parts, "&")
 
-    local resp = get("/" .. bucket, query)
+    local resp = get("/" .. bucket_name(bucket), query)
     if resp.status ~= 200 then
-      error("aws.s3: GET /" .. bucket .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.s3: GET /" .. bucket .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     local objects = {}
     for block in resp.body:gmatch("<Contents>(.-)</Contents>") do
@@ -124,10 +127,11 @@ function M.client(opts)
   end
 
   function c:head_object(bucket, key)
-    local resp = get("/" .. bucket .. "/" .. key, nil)
+    local resp = get("/" .. bucket_name(bucket) .. "/" .. key, nil,
+      "/" .. bucket .. "/" .. urls.path(key))
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("aws.s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("aws.s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, creds))
     end
     return { status = resp.status, headers = resp.headers }
   end

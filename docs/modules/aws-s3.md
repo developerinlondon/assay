@@ -56,3 +56,8 @@ for _, obj in ipairs(listing.objects) do
   print(obj.key, obj.size)
 end
 ```
+
+### Names and keys
+
+Bucket names may hold letters, digits, `.`, `_` and `-`. Object keys are percent-encoded per part,
+and a `"."` or `".."` part is refused. `max_keys` is a whole number from 1 to 1000.

@@ -13,7 +13,17 @@
 --- @quickref c.objects:head(bucket, key) -> {status, headers}|nil | Get object metadata
 --- @quickref c.objects:copy(src_bucket, src_key, dst_bucket, dst_key) -> true | Copy object between buckets
 
+local urls = require("assay.url")
+local sigv4 = require("assay.aws.sigv4")
+
 local M = {}
+
+local function bucket_name(bucket)
+  if type(bucket) ~= "string" or not bucket:match("^[%w._-]+$") or bucket == "." or bucket == ".." then
+    error("s3: invalid bucket name: " .. tostring(bucket))
+  end
+  return bucket
+end
 
 local EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
@@ -178,6 +188,8 @@ function M.client(opts)
   -- Shared HTTP helpers (captured by all sub-object methods as upvalues)
 
   local function make_url(bucket, key)
+    if bucket then bucket_name(bucket) end
+    if key then key = urls.path(key) end
     if path_style then
       local u = endpoint
       if bucket then u = u .. "/" .. bucket end
@@ -194,6 +206,8 @@ function M.client(opts)
   end
 
   local function build_headers(method_str, bucket, key, query, payload_hash, extra_headers)
+    if bucket then bucket_name(bucket) end
+    if key then urls.path(key) end
     local dt = epoch_to_utc(time())
     local datetime_stamp = utc_datetime_stamp(dt)
 
@@ -273,7 +287,7 @@ function M.client(opts)
     local u = make_url(bucket)
     local resp = http.put(u, body, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: PUT /" .. bucket .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: PUT /" .. bucket .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -283,7 +297,7 @@ function M.client(opts)
     local u = make_url(bucket)
     local resp = http.delete(u, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: DELETE /" .. bucket .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: DELETE /" .. bucket .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -293,7 +307,7 @@ function M.client(opts)
     local u = make_url()
     local resp = http.get(u, { headers = hdrs })
     if resp.status ~= 200 then
-      error("s3: GET / HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: GET / HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     local result = {}
     for block in resp.body:gmatch("<Bucket>(.-)</Bucket>") do
@@ -330,7 +344,7 @@ function M.client(opts)
     local u = make_url(bucket, key)
     local resp = http.put(u, body, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: PUT /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: PUT /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -341,7 +355,7 @@ function M.client(opts)
     local resp = http.get(u, { headers = hdrs })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("s3: GET /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: GET /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return resp.body
   end
@@ -351,7 +365,7 @@ function M.client(opts)
     local u = make_url(bucket, key)
     local resp = http.delete(u, { headers = hdrs })
     if resp.status ~= 200 and resp.status ~= 204 then
-      error("s3: DELETE /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: DELETE /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end
@@ -363,7 +377,9 @@ function M.client(opts)
       query_parts[#query_parts + 1] = "prefix=" .. url_encode(list_opts.prefix)
     end
     if list_opts.max_keys then
-      query_parts[#query_parts + 1] = "max-keys=" .. tostring(list_opts.max_keys)
+      local max_keys = urls.id(list_opts.max_keys)
+      if tonumber(max_keys) > 1000 then error("s3: max_keys must be from 1 to 1000") end
+      query_parts[#query_parts + 1] = "max-keys=" .. max_keys
     end
     if list_opts.continuation_token then
       query_parts[#query_parts + 1] = "continuation-token=" .. url_encode(list_opts.continuation_token)
@@ -373,7 +389,7 @@ function M.client(opts)
     local u = make_url(bucket) .. "?" .. query
     local resp = http.get(u, { headers = hdrs })
     if resp.status ~= 200 then
-      error("s3: GET /" .. bucket .. "?list-type=2 HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: GET /" .. bucket .. "?list-type=2 HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     local objects = {}
     for block in resp.body:gmatch("<Contents>(.-)</Contents>") do
@@ -401,13 +417,13 @@ function M.client(opts)
     local resp = http.get(u, { headers = hdrs })
     if resp.status == 404 then return nil end
     if resp.status ~= 200 then
-      error("s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. resp.body)
+      error("s3: HEAD /" .. bucket .. "/" .. key .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return { status = resp.status, headers = resp.headers }
   end
 
   function c.objects:copy(src_bucket, src_key, dst_bucket, dst_key)
-    local copy_source = "/" .. src_bucket .. "/" .. src_key
+    local copy_source = "/" .. bucket_name(src_bucket) .. "/" .. urls.path(src_key)
     local hdrs = build_headers("PUT", dst_bucket, dst_key, nil, EMPTY_SHA256, {
       ["x-amz-copy-source"] = copy_source,
     })
@@ -415,7 +431,7 @@ function M.client(opts)
     local resp = http.put(u, "", { headers = hdrs })
     if resp.status ~= 200 then
       error("s3: COPY " .. copy_source .. " -> /" .. dst_bucket .. "/" .. dst_key
-        .. " HTTP " .. resp.status .. ": " .. resp.body)
+        .. " HTTP " .. resp.status .. ": " .. sigv4.error_summary(resp.body, opts))
     end
     return true
   end

@@ -33,6 +33,9 @@ function M.client(url, opts)
   if not token then
     token = env.get("OPENCLAW_TOKEN") or env.get("CLAWD_TOKEN")
   end
+  if env.isolated and not token then
+    error("openclaw: a key is required: host credentials are off for this VM")
+  end
 
   local state_dir = opts.state_dir
   if not state_dir then

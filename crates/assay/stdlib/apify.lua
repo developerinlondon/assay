@@ -82,7 +82,7 @@ end
 local function actor_path(actor)
   actor = trim(actor)
   if actor == "" then error("apify: actor id required") end
-  return (actor:gsub("/", "~"))
+  return url.segment((actor:gsub("/", "~")))
 end
 
 local function to_run(data, actor)
@@ -381,7 +381,7 @@ function M.client(opts)
   function c:run_status(run_id, o)
     o = o or {}
     local where = "GET /actor-runs/" .. tostring(run_id)
-    local target = base_url .. "/actor-runs/" .. tostring(run_id)
+    local target = base_url .. "/actor-runs/" .. url.segment(run_id)
     if o.wait_s and o.wait_s > 0 then
       target = target .. "?" .. url.encode_form({ waitForFinish = o.wait_s })
     end
@@ -437,7 +437,7 @@ function M.client(opts)
       if want <= 0 then break end
       local q = { format = "json", clean = (o.clean ~= false), offset = offset, limit = want }
       local where = "GET /datasets/" .. tostring(dataset_id) .. "/items"
-      local target = base_url .. "/datasets/" .. tostring(dataset_id) .. "/items?" .. url.encode_form(q)
+      local target = base_url .. "/datasets/" .. url.segment(dataset_id) .. "/items?" .. url.encode_form(q)
       local resp = http.get(target, { headers = headers() })
       if resp.status ~= 200 then fail(where, resp) end
       local page = decode(resp, where)
@@ -477,7 +477,7 @@ function M.client(opts)
 
   function c:abort(run_id)
     local where = "POST /actor-runs/" .. tostring(run_id) .. "/abort"
-    local resp = http.post(base_url .. "/actor-runs/" .. tostring(run_id) .. "/abort", "", { headers = headers() })
+    local resp = http.post(base_url .. "/actor-runs/" .. url.segment(run_id) .. "/abort", "", { headers = headers() })
     if resp.status ~= 200 then fail(where, resp) end
     return to_run(unwrap(resp, where))
   end

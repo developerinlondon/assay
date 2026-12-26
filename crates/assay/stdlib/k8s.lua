@@ -60,6 +60,9 @@ local function api_base()
 end
 
 local function sa_token()
+  if env.isolated then
+    error("k8s: host credentials are off for this VM: pass opts.token")
+  end
   return fs.read("/var/run/secrets/kubernetes.io/serviceaccount/token")
 end
 
@@ -95,6 +98,9 @@ local function kubeconfig_path(opts)
 end
 
 local function load_kubeconfig(opts)
+  if env.isolated then
+    error("k8s: host credentials are off for this VM: pass opts.base_url and opts.token")
+  end
   local path = kubeconfig_path(opts)
   if _kubecfg and _kubecfg.path == path then return _kubecfg.doc end
   local ok, text = pcall(fs.read, path)

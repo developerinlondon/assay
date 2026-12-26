@@ -13,6 +13,7 @@
 local M = {}
 
 local lp = require("assay.lead_provider")
+local url = require("assay.url")
 
 local DEFAULT_COST_CENTS = 0
 local DEFAULT_POLL_MS = 3000
@@ -142,7 +143,7 @@ function M.client(gate, opts)
   --- One poll. Polling is free — only the submission is metered — so this
   --- deliberately does not go through the gate.
   function c:result(request_id)
-    local target = base_url .. "/async/" .. tostring(request_id)
+    local target = base_url .. "/async/" .. url.segment(request_id)
     local resp = http.get(target, { headers = headers() })
     if resp.status ~= 200 and resp.status ~= 202 then
       fail("GET /async/" .. tostring(request_id), resp)

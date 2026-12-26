@@ -170,3 +170,10 @@ c.comments:create(task.id, "Root cause: … Fix: …")
 The REST API allows 100 requests per minute per token on the Free, Unlimited, and Business plans.
 ClickUp's hosted MCP server is a separate, far tighter budget — 50 calls per 24 hours on Free and
 300 on paid tiers — so automation belongs on the REST API this module speaks.
+
+### Arguments
+
+Ids are encoded as one path segment; `""`, `"."` and `".."` are refused. Each call that takes query
+options accepts only that call's ClickUp parameters and fails on any other key, naming it.
+
+`sharing.token` and `editor_token` are removed from every reply.
