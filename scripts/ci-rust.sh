@@ -4,6 +4,17 @@
 # An empty BASE selects the whole workspace.
 set -eu
 export CARGO_INCREMENTAL=0
+# Agent-provided caches, when the mounts are present: the registry cache
+# persists per agent, and sccache (binary + dir mounted by the agent)
+# shares compiled dependency crates across jobs on the same agent.
+if [ -d /opt/onedev-agent/cache/cargo-home ]; then
+  export CARGO_HOME=/opt/onedev-agent/cache/cargo-home
+fi
+if command -v sccache >/dev/null; then
+  export RUSTC_WRAPPER=sccache
+  export SCCACHE_DIR="${SCCACHE_DIR:-/var/build/onedev-sccache}"
+  mkdir -p "$SCCACHE_DIR"
+fi
 
 sel_file=.ci-select
 nextest_version=0.9.154
